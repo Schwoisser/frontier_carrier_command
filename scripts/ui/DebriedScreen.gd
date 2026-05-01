@@ -162,8 +162,8 @@ func _draw_left(font: Font, y: float) -> void:
 	var st_bef: int = _data.get("supply_tier_before", 1)
 	var st_col := C_ACCENT if st >= st_bef else C_DANGER
 	var st_str := "T%d" % st if st == st_bef else "T%d → T%d" % [st_bef, st]
-	var won := _data.get("outcome", "") == "success"
-	var primary := "DESTROYED" if won else "SURVIVED"
+	var won: bool = str(_data.get("outcome", "")) == "success"
+	var primary: String = "DESTROYED" if won else "SURVIVED"
 	var primary_col := C_ACCENT if won else C_DANGER
 	_stat_line(font, px, sy, pw, "PRIMARY TARGET", primary, primary_col); sy += 18
 	_stat_line(font, px, sy, pw, "SCORE GAINED",
@@ -209,7 +209,7 @@ func _draw_left(font: Font, y: float) -> void:
 				p.status = PilotData.Status.WOUNDED
 			PilotPortrait.draw(self, Vector2(px + 8, ry - 2), p, 0.6)
 			# Tag (Wing letter+idx) — accent or danger if KIA
-			var tag := wr.get("tag", "%s%d" % [_wing_tag_letter(wr.get("wing_type", "?")), i + 1])
+			var tag: String = str(wr.get("tag", "%s%d" % [_wing_tag_letter(str(wr.get("wing_type", "?"))), i + 1]))
 			var tag_col: Color = C_DANGER if dead else C_ACCENT
 			var alpha := 0.55 if dead else 1.0
 			draw_string(font, Vector2(px + 36, ry + 13), tag,

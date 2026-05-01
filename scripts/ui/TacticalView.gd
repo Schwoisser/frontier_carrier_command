@@ -79,9 +79,28 @@ const WING_STATS := {
 const SCOUT_SAFE_DIST := 520.0
 
 const DAMAGE_SCALE       := 0.08
-const COMBAT_INTERVAL    := 1.0
 const REARM_TIME         := 12.0  # base dock time (ordnance reload at full health)
 const REPAIR_TIME_SCALE  := 48.0  # extra seconds added per 100 % damage taken
+
+# ── Firing arcs (radians, half-angle from arc_center) ────────────────────
+# Forward cannons use a narrow 25° cone (12.5° half), missiles a slightly
+# wider 35° cone, capital fore/aft turrets 60° (30° half), broadsides 90°.
+const ARC_NARROW   := 0.21817   # 12.5° — forward cannon half
+const ARC_MISSILE  := 0.30543   # 17.5° — missile launcher half
+const ARC_QUARTER  := 0.52360   # 30°   — capital fore/aft half
+const ARC_BROAD    := 0.78540   # 45°   — capital broadside half
+const ARC_REAR     := 1.57080   # 90°   — wing rear turret half (180° total)
+const ARC_OMNI     := 3.15      # ≥ π   — turret has no blind spot
+
+# Projectile motion
+const MISSILE_SPEED  := 380.0
+const MISSILE_TURN   := 3.0       # rad/s homing turn-rate cap
+const MISSILE_TTL    := 1.8
+const MISSILE_HIT_R  := 14.0
+const TORPEDO_SPEED  := 230.0
+const TORPEDO_TTL    := 3.0
+const TORPEDO_HIT_R  := 16.0
+const TRACER_LIFE    := 0.10
 
 # Ordnance loads  [missiles, ammo, torpedoes]  — 0 = not carried
 const WING_ORDNANCE: Dictionary = {
@@ -95,6 +114,117 @@ const WING_ORDNANCE: Dictionary = {
 	"FRIGATE":       [0,   0,  0],   # capital — no WINCHESTER tracking
 	"DESTROYER":     [0,   0,  0],
 	"CRUISER":       [0,   0,  0],
+}
+
+# ---------------------------------------------------------------------------
+# Hardpoint table — per unit_type, an array of weapon definitions.
+# Each weapon dict (defaults filled by _make_weapons_for):
+#   kind:         "cannon" (hitscan) | "missile" | "torpedo"
+#   ordnance:     "ammo" | "missile" | "torpedo" | "none" (capital — never depletes)
+#   arc_center:   radians offset from forward (0=fore, PI=aft, ±PI/2 = port/star)
+#   arc_half:     half-angle in radians; >= PI is treated as omni
+#   range:        max engagement distance (world units)
+#   cd_max:       reload time in seconds
+#   damage_mul:   multiplier on attacker.attack_power roll (default 1.0)
+#   bias_capital: extra damage_mul vs capital-class targets (default 1.0)
+#   bias_fighter: extra damage_mul vs fighter-class targets (default 1.0)
+#   hp_x, hp_y:   SVG-space hardpoint anchor (for muzzle flash; default 0,0)
+# ---------------------------------------------------------------------------
+const WEAPONS_TABLE: Dictionary = {
+	# ── Player wings ───────────────────────────────────────────────────────
+	"SCOUT": [
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 110.0, "cd_max": 0.45, "damage_mul": 0.55, "hp_y": -3.0},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 220.0, "cd_max": 3.5,  "damage_mul": 1.0,  "hp_y": -3.0},
+	],
+	"FIGHTER": [
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 130.0, "cd_max": 0.45, "damage_mul": 0.6, "hp_y": -4.0},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 230.0, "cd_max": 3.0,  "damage_mul": 1.0, "hp_y": -4.0},
+	],
+	"HEAVY_FIGHTER": [
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 150.0, "cd_max": 0.40, "damage_mul": 0.7, "hp_y": -5.0},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 240.0, "cd_max": 2.8,  "damage_mul": 1.0, "hp_y": -5.0},
+		# Rear turret — light defensive cannon, 180° rear arc
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 120.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_y":  4.0},
+	],
+	"BOMBER": [
+		# Heavy forward cannon — anti-capital bias (penetrates armor)
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 170.0, "cd_max": 0.7,  "damage_mul": 0.85, "bias_capital": 1.6, "hp_y": -6.0},
+		# Torpedo — long range, heavy, narrow arc
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": 0.17453,     "range": 280.0, "cd_max": 5.5,  "damage_mul": 1.0,  "bias_capital": 1.3, "hp_y": -6.0},
+		# Rear turret — light, anti-fighter bias
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 110.0, "cd_max": 0.65, "damage_mul": 0.35, "bias_fighter": 1.5, "hp_y":  6.0},
+	],
+	"GUNSHIP": [
+		# 4 omni turrets at corners — covers any direction
+		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x":  4.0, "hp_y": -2.0},
+		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -4.0, "hp_y": -2.0},
+		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x":  4.0, "hp_y":  2.0},
+		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -4.0, "hp_y":  2.0},
+	],
+	"SHUTTLE": [],
+	"RECON": [
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 110.0, "cd_max": 0.55, "damage_mul": 0.55, "hp_y": -3.0},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 200.0, "cd_max": 4.0,  "damage_mul": 1.0,  "hp_y": -3.0},
+	],
+	# ── Player capital wings (fore/aft, broadside blind on Frigate) ───────
+	"FRIGATE": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_BROAD, "range": 155.0, "cd_max": 0.9, "damage_mul": 0.7, "hp_y": -8.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,  "arc_half": ARC_BROAD, "range": 130.0, "cd_max": 1.0, "damage_mul": 0.5, "hp_y":  8.0},
+	],
+	"DESTROYER": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 175.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_y": -10.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,   "arc_half": ARC_BROAD,   "range": 175.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x":  6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 175.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 175.0, "cd_max": 1.0,  "damage_mul": 0.4,  "hp_y":  10.0},
+	],
+	"CRUISER": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 205.0, "cd_max": 1.0, "damage_mul": 0.55, "hp_y": -14.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_y":  14.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y":  6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y":  6.0},
+	],
+	# ── Enemy capitals (lowercase keys match unit_type) ───────────────────
+	"frigate": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_BROAD, "range": 110.0, "cd_max": 0.9, "damage_mul": 0.65, "hp_y": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,  "arc_half": ARC_BROAD, "range":  95.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_y":  6.0},
+	],
+	"destroyer": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 155.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_y": -8.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 155.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x":  5.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 155.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x": -5.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 155.0, "cd_max": 1.0,  "damage_mul": 0.4,  "hp_y":  8.0},
+	],
+	"cruiser": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 220.0, "cd_max": 1.0, "damage_mul": 0.55, "hp_y": -12.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_y":  12.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y":  6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y":  6.0},
+	],
+	"carrier": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_y": -14.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_y":  14.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x": -10.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x":  10.0},
+	],
+	# Player carrier — keyed separately to differentiate from enemy "carrier"
+	"PLAYER_CARRIER": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_y": -14.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_y":  14.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x": -10.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x":  10.0},
+	],
+	# Defense station — 4 omni point-defense turrets (no rotation, fortified)
+	"station": [
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x":  6.0, "hp_y": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x": -6.0, "hp_y": -6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x":  6.0, "hp_y":  6.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x": -6.0, "hp_y":  6.0},
+	],
+	"transport": [],
 }
 
 # Carrier reload costs per full wing resupply (fraction of carrier stores)
@@ -164,6 +294,9 @@ class TUnit:
 	var destination:     Vector2 = Vector2.ZERO
 	var is_stealth:      bool    = false
 
+	# Hardpoints — populated from WEAPONS_TABLE on spawn / relaunch
+	var weapons: Array = []   # Array[Dictionary] — see WEAPONS_TABLE for shape
+
 	# Trail (scouts + fighters)
 	var trail: Array = []
 	const TRAIL_MAX := 14
@@ -182,7 +315,6 @@ var _carrier_id      := -1
 var _primary_id      := -1
 var _selected_id     := -1      # selected wing id
 
-var _combat_timer := 0.0
 var _pulse        := 0.0
 var _paused       := false
 var _mission_time := 0.0    # seconds since mission start (paused with _paused)
@@ -194,6 +326,15 @@ var _last_known: Dictionary = {}
 var _flashes: Array = []
 var _explosions: Array = []   # [{pos, ttl, life, scale, capital, debris[]}]
 var _jump_flashes: Array = [] # [{pos, ttl, life}] — F8 jump-in flash
+
+# Cannon tracers — short fading lines from shooter to target at fire-time.
+# Each: {from: Vector2, to: Vector2, ttl: float, life: float, col: Color}
+var _tracers: Array = []
+
+# Simulated projectiles (missiles / torpedoes). Each:
+# {kind: "missile"|"torpedo", pos, vel, target_id, team, ttl, life,
+#  attacker_id, damage_mul, bias_capital, bias_fighter, attack_power, defense_seed}
+var _projectiles: Array = []
 
 # Full-screen red vignette when carrier takes damage
 var _carrier_hit_flash: float = 0.0
@@ -321,10 +462,13 @@ func _process(delta: float) -> void:
 			_move_enemy(unit, delta)
 		unit.push_trail()
 
-	_combat_timer += delta
-	if _combat_timer >= COMBAT_INTERVAL:
-		_combat_timer -= COMBAT_INTERVAL
-		_resolve_combat()
+	_update_weapons(delta)
+	_advance_projectiles(delta)
+
+	# Decay tracers
+	_tracers = _tracers.filter(func(tr): return tr.ttl > 0.0)
+	for tr in _tracers:
+		tr.ttl -= delta
 
 	# Decay flashes
 	_flashes = _flashes.filter(func(f): return f.ttl > 0.0)
@@ -611,6 +755,40 @@ func _draw_world() -> void:
 		draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(-32, 26),
 			lk_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.55))
+
+	# Projectiles — missiles (dot + 6-dot fading trail) and torpedoes (wave-line)
+	for p: Dictionary in _projectiles:
+		var psp := w2s(p["pos"] as Vector2)
+		var pcol: Color = C_FRIENDLY if int(p["team"]) == 0 else C_ENEMY
+		var pdim := Color(pcol.r * 0.55, pcol.g * 0.55, pcol.b * 0.55)
+		var vel: Vector2 = p["vel"]
+		var back := -vel.normalized()
+		if String(p["kind"]) == "missile":
+			# 6-dot trail behind, sized 1.0→0.4, opacity 1→0.16; first 3 in unit
+			# colour, last 3 dimmed (mirrors unit trail look from SPRITES.md F1)
+			for k in 6:
+				var tr_p := psp + back * (4.0 + k * 5.0) * cam_zoom
+				var r: float = 1.0 - k * 0.12
+				var op: float = 1.0 - k * 0.14
+				var c: Color = pcol if k < 3 else pdim
+				draw_circle(tr_p, r, Color(c.r, c.g, c.b, op))
+			draw_circle(psp, 1.6, pcol)
+		else:
+			# Torpedo: 2 px solid line, slight wave (SPRITES.md F2)
+			var tail := psp + back * 14.0 * cam_zoom
+			draw_line(tail, psp, pcol, 2.0)
+			# Tiny wave kink — perpendicular jitter at midpoint
+			var perp := Vector2(-back.y, back.x)
+			var mid := (tail + psp) * 0.5 + perp * sin(_pulse * 4.0) * 1.5
+			draw_line(tail, mid, Color(pcol.r, pcol.g, pcol.b, 0.6), 1.4)
+			draw_line(mid, psp, Color(pcol.r, pcol.g, pcol.b, 0.6), 1.4)
+
+	# Cannon tracers — short fading line shooter→target
+	for tr: Dictionary in _tracers:
+		var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
+		var tc: Color = tr["col"]
+		draw_line(w2s(tr["from"] as Vector2), w2s(tr["to"] as Vector2),
+			Color(tc.r, tc.g, tc.b, t_alpha), 1.0)
 
 	# Hit flashes — F3 burst: cross + diagonals + bright center
 	for f in _flashes:
@@ -1384,6 +1562,7 @@ func _spawn_carrier() -> void:
 	u.attack_range = 160.0
 	u.detect_range = 280.0
 	u.initial_hull = u.hull
+	_populate_weapons(u)
 	_units[u.id] = u
 	_carrier_id = u.id
 
@@ -1436,6 +1615,7 @@ func _spawn_wings() -> void:
 		u.missiles   = ord[0]; u.max_missiles   = ord[0]
 		u.ammo       = ord[1]; u.max_ammo       = ord[1]
 		u.torpedoes  = ord[2]; u.max_torpedoes  = ord[2]
+		_populate_weapons(u)
 		_units[u.id] = u
 
 
@@ -1456,6 +1636,7 @@ func _launch_wing(wing: TUnit) -> void:
 	wing.missiles  = wing.max_missiles
 	wing.ammo      = wing.max_ammo
 	wing.torpedoes = wing.max_torpedoes
+	_reset_weapon_cooldowns(wing)
 	print("[Tactical] Wing %s launched from hangar." % wing.unit_type)
 
 
@@ -1511,6 +1692,7 @@ func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit
 	u.patrol_radius = stats[5]
 	u.patrol_angle = rng.randf() * TAU
 	u.ai_state = "patrol"
+	_populate_weapons(u)
 	_units[u.id] = u
 	return u
 
@@ -1721,52 +1903,266 @@ func _steer_toward(unit: TUnit, dest: Vector2, delta: float) -> void:
 # Combat
 # ---------------------------------------------------------------------------
 
-func _resolve_combat() -> void:
-	for attacker in _units.values():
+func _update_weapons(delta: float) -> void:
+	# Per-frame weapon tick: decrement cooldowns, fire eligible weapons.
+	for attacker: TUnit in _units.values():
 		if attacker.hull <= 0.0 or attacker.docked:
 			continue
-		var targets := _find_targets_in_range(attacker)
-		for defender in targets:
-			if defender.hull <= 0.0 or defender.docked:
+		if attacker.weapons.is_empty():
+			continue
+		for w: Dictionary in attacker.weapons:
+			if w["cd"] > 0.0:
+				w["cd"] = maxf(0.0, w["cd"] - delta)
+			if w["cd"] > 0.0:
 				continue
-
-			# Skill modifier for wing attackers
-			var skill_mult := 1.0
-			if attacker.is_wing and attacker.wing_idx >= 0 \
-					and attacker.wing_idx < GameManager.wings.size():
-				var wd: WingData = GameManager.wings[attacker.wing_idx]
-				if wd.pilot and wd.pilot.is_available():
-					skill_mult = wd.pilot.skill_level / 3.0
-
-			# Wings must have ordnance to fire; skip if dry
-			if attacker.is_wing and _wing_is_dry(attacker):
+			if not _weapon_can_fire(attacker, w):
 				continue
+			var tgt := _find_target_for_weapon(attacker, w)
+			if tgt == null:
+				continue
+			_fire_weapon(attacker, w, tgt)
 
-			var att_roll: float = randf() * attacker.attack_power * skill_mult
-			var def_roll: float = randf() * defender.defense
-			var dmg     := maxf(0.0, att_roll - def_roll) * DAMAGE_SCALE
 
-			if dmg > 0.001:
-				# Consume one ordnance charge for wing attackers
-				if attacker.is_wing:
-					_consume_ordnance(attacker)
-					if _wing_is_dry(attacker):
-						_assign_order(attacker, WingOrder.RTB)
-						_notif("%s — WINCHESTER, RTB" % attacker.unit_type.to_upper(), 3.0)
+# In-arc test. arc_center is offset from forward (0=fore, PI=aft, ±PI/2=side).
+# arc_half is half the cone width; >= PI is treated as omni (always true).
+func _in_arc(facing: float, from_pos: Vector2, target_pos: Vector2,
+		arc_center: float, arc_half: float) -> bool:
+	if arc_half >= PI:
+		return true
+	var diff := target_pos - from_pos
+	if diff.length_squared() < 0.001:
+		return true
+	var rel := wrapf(diff.angle() - facing - arc_center, -PI, PI)
+	return absf(rel) <= arc_half
 
-				defender.hull -= dmg
-				_flashes.append({"pos": defender.position, "ttl": 0.28})
-				if defender.is_carrier and defender.team == 0:
-					_carrier_hit_flash = maxf(_carrier_hit_flash, 0.45)
-					SoundManager.combat_hit()
-				if defender.hull <= 0.0:
-					defender.hull = 0.0
-					attacker.kills += 1
-					_spawn_explosion(defender)
-					print("[Tactical] %s destroyed (team %d, primary=%s)" % [
-						defender.unit_type, defender.team,
-						str(defender.is_primary_target)
-					])
+
+func _weapon_can_fire(unit: TUnit, w: Dictionary) -> bool:
+	match String(w.get("ordnance", "none")):
+		"ammo":     return unit.ammo > 0
+		"missile":  return unit.missiles > 0
+		"torpedo":  return unit.torpedoes > 0
+		"none":     return true
+	return false
+
+
+func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
+	var range: float = float(w["range"])
+	var arc_c: float = float(w["arc_center"])
+	var arc_h: float = float(w["arc_half"])
+	var best: TUnit = null
+	var best_d: float = range + 1.0
+	for cand: TUnit in _units.values():
+		if cand.team == attacker.team or cand.hull <= 0.0 or cand.docked:
+			continue
+		# Friendly attackers are restricted to fog-visible enemies; enemies
+		# always "see" all friendlies (no symmetric fog).
+		if attacker.team == 0 and cand.team == 1 \
+				and not _visible_enemy_ids.has(cand.id):
+			continue
+		var d: float = attacker.position.distance_to(cand.position)
+		if d > range:
+			continue
+		if not _in_arc(attacker.facing, attacker.position, cand.position, arc_c, arc_h):
+			continue
+		if d < best_d:
+			best_d = d
+			best = cand
+	return best
+
+
+func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
+	w["cd"] = float(w["cd_max"])
+	# Drain ordnance counter
+	match String(w.get("ordnance", "none")):
+		"ammo":    attacker.ammo = maxi(0, attacker.ammo - 1)
+		"missile": attacker.missiles = maxi(0, attacker.missiles - 1)
+		"torpedo": attacker.torpedoes = maxi(0, attacker.torpedoes - 1)
+	# WINCHESTER trigger (wings only, after the drain)
+	if attacker.is_wing and _wing_is_dry(attacker):
+		_assign_order(attacker, WingOrder.RTB)
+		_notif("%s — WINCHESTER, RTB" % attacker.unit_type.to_upper(), 3.0)
+	# Branch on weapon kind
+	match String(w["kind"]):
+		"cannon":
+			_apply_cannon_damage(attacker, w, target)
+		"missile":
+			_spawn_projectile(attacker, w, target, "missile", MISSILE_SPEED, MISSILE_TTL)
+		"torpedo":
+			_spawn_projectile(attacker, w, target, "torpedo", TORPEDO_SPEED, TORPEDO_TTL)
+
+
+# Returns the damage-bias multiplier appropriate to the target's class.
+func _bias_for_target(w: Dictionary, target: TUnit) -> float:
+	var capital_target := target.is_carrier or target.is_station \
+		or target.unit_type == "carrier" \
+		or target.unit_type == "cruiser" \
+		or target.unit_type == "destroyer" \
+		or target.unit_type == "frigate" \
+		or target.unit_type == "CRUISER" \
+		or target.unit_type == "DESTROYER" \
+		or target.unit_type == "FRIGATE"
+	if capital_target:
+		return float(w.get("bias_capital", 1.0))
+	# Wing-class (small craft) target
+	if target.is_wing:
+		return float(w.get("bias_fighter", 1.0))
+	return 1.0
+
+
+func _skill_mult(attacker: TUnit) -> float:
+	if attacker.is_wing and attacker.wing_idx >= 0 \
+			and attacker.wing_idx < GameManager.wings.size():
+		var wd: WingData = GameManager.wings[attacker.wing_idx]
+		if wd.pilot and wd.pilot.is_available():
+			return wd.pilot.skill_level / 3.0
+	return 1.0
+
+
+# Roll damage given attacker stats, weapon multipliers, and a defender. Pure;
+# returns 0 if defense beats attack.
+func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
+	var dmul: float = float(w.get("damage_mul", 1.0))
+	var bias: float = _bias_for_target(w, defender)
+	var att_roll: float = randf() * attacker.attack_power * _skill_mult(attacker) * dmul * bias
+	var def_roll: float = randf() * defender.defense
+	return maxf(0.0, att_roll - def_roll) * DAMAGE_SCALE
+
+
+func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> void:
+	var dmg := _roll_damage(attacker, w, defender)
+	# Tracer always renders, even on a glancing miss
+	var muzzle := _hardpoint_world(attacker, w)
+	var col: Color = C_FRIENDLY if attacker.team == 0 else C_ENEMY
+	_tracers.append({
+		"from": muzzle, "to": defender.position,
+		"ttl": TRACER_LIFE, "life": TRACER_LIFE, "col": col,
+	})
+	if dmg > 0.001:
+		_apply_damage(attacker, defender, dmg)
+
+
+func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
+	defender.hull -= dmg
+	_flashes.append({"pos": defender.position, "ttl": 0.28})
+	if defender.is_carrier and defender.team == 0:
+		_carrier_hit_flash = maxf(_carrier_hit_flash, 0.45)
+		SoundManager.combat_hit()
+	if defender.hull <= 0.0:
+		defender.hull = 0.0
+		attacker.kills += 1
+		_spawn_explosion(defender)
+		print("[Tactical] %s destroyed (team %d, primary=%s)" % [
+			defender.unit_type, defender.team,
+			str(defender.is_primary_target)
+		])
+
+
+func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
+		kind: String, speed: float, ttl: float) -> void:
+	var muzzle := _hardpoint_world(attacker, w)
+	var aim := (target.position - muzzle)
+	if aim.length_squared() < 0.001:
+		aim = Vector2(cos(attacker.facing), sin(attacker.facing))
+	var vel: Vector2 = aim.normalized() * speed
+	_projectiles.append({
+		"kind": kind,
+		"pos": muzzle,
+		"vel": vel,
+		"speed": speed,
+		"target_id": target.id,
+		"attacker_id": attacker.id,
+		"team": attacker.team,
+		"ttl": ttl, "life": ttl,
+		"damage_mul": float(w.get("damage_mul", 1.0)),
+		"bias_capital": float(w.get("bias_capital", 1.0)),
+		"bias_fighter": float(w.get("bias_fighter", 1.0)),
+	})
+
+
+func _advance_projectiles(delta: float) -> void:
+	if _projectiles.is_empty():
+		return
+	var alive: Array = []
+	for p: Dictionary in _projectiles:
+		p["ttl"] = float(p["ttl"]) - delta
+		if p["ttl"] <= 0.0:
+			continue
+		var pos: Vector2 = p["pos"]
+		var vel: Vector2 = p["vel"]
+		var speed: float = float(p["speed"])
+		# Missiles home weakly toward live target; torpedoes fly straight
+		if String(p["kind"]) == "missile":
+			var tid: int = int(p["target_id"])
+			if tid in _units:
+				var t: TUnit = _units[tid]
+				if t.hull > 0.0 and not t.docked:
+					var desired := (t.position - pos).normalized() * speed
+					var cur_a := vel.angle()
+					var des_a := desired.angle()
+					var d_a := wrapf(des_a - cur_a, -PI, PI)
+					var max_step: float = MISSILE_TURN * delta
+					var step: float = clampf(d_a, -max_step, max_step)
+					vel = vel.rotated(step)
+		pos += vel * delta
+		p["pos"] = pos
+		p["vel"] = vel
+		# Impact check
+		var tid2: int = int(p["target_id"])
+		var hit_r: float = MISSILE_HIT_R if String(p["kind"]) == "missile" else TORPEDO_HIT_R
+		if tid2 in _units:
+			var tgt: TUnit = _units[tid2]
+			if tgt.hull > 0.0 and not tgt.docked \
+					and pos.distance_to(tgt.position) <= hit_r:
+				_apply_projectile_impact(p, tgt)
+				continue
+		alive.append(p)
+	_projectiles = alive
+
+
+func _apply_projectile_impact(p: Dictionary, defender: TUnit) -> void:
+	var attacker_id: int = int(p["attacker_id"])
+	if not (attacker_id in _units):
+		# Attacker died mid-flight — still resolve, but skill_mult will be 1.0
+		var fake := TUnit.new()
+		fake.attack_power = 1.0
+		fake.team = int(p["team"])
+		_apply_damage(fake, defender, _roll_damage_synthetic(p, defender))
+		return
+	var attacker: TUnit = _units[attacker_id]
+	# Synthesize a weapon dict for the bias/dmul lookup
+	var fake_w := {
+		"damage_mul": float(p["damage_mul"]),
+		"bias_capital": float(p["bias_capital"]),
+		"bias_fighter": float(p["bias_fighter"]),
+	}
+	var dmg := _roll_damage(attacker, fake_w, defender)
+	if dmg > 0.001:
+		_apply_damage(attacker, defender, dmg)
+
+
+func _roll_damage_synthetic(p: Dictionary, defender: TUnit) -> float:
+	# Fallback when the attacker no longer exists. Use stored multipliers
+	# against a baseline 1.0 attack_power so something still gets applied.
+	var dmul: float = float(p["damage_mul"])
+	var bias: float = 1.0
+	var capital_target := defender.is_carrier or defender.is_station \
+		or defender.unit_type in ["carrier", "cruiser", "destroyer", "frigate"]
+	if capital_target:
+		bias = float(p["bias_capital"])
+	elif defender.is_wing:
+		bias = float(p["bias_fighter"])
+	var att_roll: float = randf() * 1.0 * dmul * bias
+	var def_roll: float = randf() * defender.defense
+	return maxf(0.0, att_roll - def_roll) * DAMAGE_SCALE
+
+
+# World-space hardpoint position for tracer/projectile spawn.
+func _hardpoint_world(unit: TUnit, w: Dictionary) -> Vector2:
+	var fwd  := Vector2(cos(unit.facing), sin(unit.facing))
+	var perp := Vector2(-sin(unit.facing), cos(unit.facing))
+	var hx: float = float(w.get("hp_x", 0.0))
+	var hy: float = float(w.get("hp_y", 0.0))
+	return _svg_pt(unit.position, fwd, perp, hx, hy)
 
 
 func _spawn_explosion(unit: TUnit) -> void:
@@ -1801,33 +2197,44 @@ func _jump_in(pos: Vector2) -> void:
 	_jump_flashes.append({"pos": pos, "ttl": 0.10, "life": 0.10})
 
 
+# Build a fresh weapons array from WEAPONS_TABLE — duplicates the templates
+# so each unit gets its own cooldown state.
+func _make_weapons_for(table_key: String) -> Array:
+	var entries: Array = WEAPONS_TABLE.get(table_key, [])
+	var result: Array = []
+	for e: Dictionary in entries:
+		var w := e.duplicate()
+		w["cd"] = 0.0
+		if not w.has("damage_mul"):   w["damage_mul"]   = 1.0
+		if not w.has("bias_capital"): w["bias_capital"] = 1.0
+		if not w.has("bias_fighter"): w["bias_fighter"] = 1.0
+		if not w.has("hp_x"):         w["hp_x"]         = 0.0
+		if not w.has("hp_y"):         w["hp_y"]         = 0.0
+		result.append(w)
+	return result
+
+
+func _populate_weapons(u: TUnit) -> void:
+	var key: String = "PLAYER_CARRIER" if (u.is_carrier and u.team == 0) else u.unit_type
+	u.weapons = _make_weapons_for(key)
+
+
+# Reset every weapon's cooldown to 0 (called on wing relaunch).
+func _reset_weapon_cooldowns(u: TUnit) -> void:
+	for w: Dictionary in u.weapons:
+		w["cd"] = 0.0
+
+
 func _wing_is_dry(wing: TUnit) -> bool:
-	# Shuttle has no ordnance — never dry
-	if wing.max_missiles == 0 and wing.max_ammo == 0 and wing.max_torpedoes == 0:
+	# A wing is dry when no weapon can fire — every ordnance counter the
+	# wing's hardpoints depend on is at 0. Shuttles / capital wings have
+	# only "none"-ordnance weapons (or no weapons), and are never dry.
+	if wing.weapons.is_empty():
 		return false
-	# Bomber: dry when both torpedoes and ammo are out
-	if wing.max_torpedoes > 0:
-		return wing.torpedoes <= 0 and wing.ammo <= 0
-	# Gunship: dry when ammo out
-	if wing.max_missiles == 0:
-		return wing.ammo <= 0
-	# Fighter/Scout/Heavy: dry when both missiles and ammo are out
-	return wing.missiles <= 0 and wing.ammo <= 0
-
-
-func _consume_ordnance(wing: TUnit) -> void:
-	# Bomber uses torpedoes against capitals, ammo otherwise
-	if wing.max_torpedoes > 0:
-		if wing.torpedoes > 0:
-			wing.torpedoes -= 1
-		else:
-			wing.ammo = maxi(0, wing.ammo - 1)
-		return
-	# Others: missiles first, then ammo
-	if wing.missiles > 0:
-		wing.missiles -= 1
-	else:
-		wing.ammo = maxi(0, wing.ammo - 1)
+	for w: Dictionary in wing.weapons:
+		if _weapon_can_fire(wing, w):
+			return false
+	return true
 
 
 # ---------------------------------------------------------------------------
@@ -3010,6 +3417,7 @@ func _spawn_defend() -> void:
 	st.defense = 0.60
 	st.attack_range = 180.0
 	st.detect_range = 0.0
+	_populate_weapons(st)
 	_units[st.id] = st
 	_station_id = st.id
 	# Wave definitions — three escalating waves

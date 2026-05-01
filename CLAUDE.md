@@ -117,13 +117,51 @@ Each wing carries limited ordnance tracked in `TUnit` fields (`missiles`, `ammo`
 - `RELOAD_TORPS = 0.06` per full torpedo reload (fraction of `GameManager.torpedoes`)
 - `FUEL_COST_RTB = 0.01` fuel per RTB regardless of ordnance
 
-Consumption (per successful hit in `_resolve_combat`):
-- Scout/Fighter/Heavy Fighter: missiles first, then ammo
-- Bomber: torpedoes first, then ammo
-- Gunship: ammo only
-- Shuttle: never fires, never depletes
+Consumption is per-weapon — each hardpoint declares which counter it drains via the `ordnance` field (`"ammo" | "missile" | "torpedo" | "none"`). See **Hardpoints / Firing Arcs** below for the per-type tables.
 
-When dry (`_wing_is_dry()`), the wing is automatically ordered to RTB and a "WINCHESTER" notification fires. The wing panel shows MSL/TORP/AMMO bars and a red WINCHESTER label when exhausted. The inspect tooltip also shows ordnance counts.
+When dry (`_wing_is_dry()` — true only when *every* hardpoint cannot fire), the wing is automatically ordered to RTB and a "WINCHESTER" notification fires. The wing panel shows MSL/TORP/AMMO bars and a red WINCHESTER label when exhausted. The inspect tooltip also shows ordnance counts.
+
+## Hardpoints / Firing Arcs
+
+Combat is per-frame, projectile-aware. There is no `_resolve_combat()` 1Hz tick — `_update_weapons(delta)` ticks each hardpoint individually and `_advance_projectiles(delta)` flies missiles/torpedoes. The `COMBAT_INTERVAL` constant is gone.
+
+Every spawned unit (wing, capital, station, enemy) gets its `weapons: Array` populated from `WEAPONS_TABLE` (`scripts/ui/TacticalView.gd`). Each entry is a dict:
+
+```
+{
+	kind: "cannon" | "missile" | "torpedo",
+	ordnance: "ammo" | "missile" | "torpedo" | "none",
+	arc_center: float,      # rad offset from facing (0 = fore, ±PI/2 = beam, PI = aft)
+	arc_half: float,        # half-angle (radians); >= PI = omni
+	range: float,
+	cd_max: float, cd: float,
+	damage_mul: float,      # multiplier on the attack roll
+	bias_capital: float,    # >1 favors capital targets (default 1.0)
+	bias_fighter: float,    # >1 favors small-craft targets (default 1.0)
+	hp_x, hp_y: float,      # SVG-space mount point for muzzle/projectile origin
+}
+```
+
+Standard arc constants: `ARC_NARROW` (12.5°, fighter cannon), `ARC_MISSILE` (17.5°), `ARC_QUARTER` (30°, capital fore/aft), `ARC_BROAD` (45°, capital broadside), `ARC_REAR` (90°, wing rear turret = 180° rear coverage), `ARC_OMNI` (≥π, no blind spot).
+
+| Unit | Hardpoints |
+|---|---|
+| Scout | nose cannon (fore narrow), nose missile |
+| Fighter | nose cannon, nose missile |
+| Heavy Fighter | nose cannon, nose missile, **rear turret** (180° rear) |
+| Bomber | **heavy fore cannon** (`bias_capital 1.6`), nose torpedo, **rear turret** (`bias_fighter 1.5`) |
+| Gunship | 4× omni cannon turrets |
+| Shuttle | none |
+| Recon | nose cannon, nose missile |
+| Frigate (player + enemy) | fore cannon (45° half) + aft cannon (45° half) — broadside blind |
+| Destroyer (player + enemy) | fore (30°), port (45°), starboard (45°), aft (30°) — full ring |
+| Cruiser (player + enemy) | fore, aft, 2× port, 2× starboard (all 30–45° half) — long range, heaviest coverage |
+| Enemy carrier | fore, aft, port, starboard (all 30° half) — large diagonal blind spots |
+| Player carrier / station | 4× omni turrets |
+
+**Cannon (hitscan):** resolves damage immediately when the target is in `arc + range`, spawns a fading tracer line in `_tracers`. **Missile (simulated):** spawns into `_projectiles`, homes at `MISSILE_TURN = 3.0 rad/s` toward the target id, ttl 1.8 s, hit radius 14 px. **Torpedo:** straight-line, slow (230 px/s), ttl 3.0 s, hit radius 16 px, no homing.
+
+Friendly attackers can only target enemies in `_visible_enemy_ids` (fog of war respected); enemies always see friendlies. Carrier/station/transport/escort hardpoints have `ordnance: "none"` and never deplete carrier stores.
 
 ## Loadout System
 
