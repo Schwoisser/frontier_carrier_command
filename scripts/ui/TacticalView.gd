@@ -533,8 +533,9 @@ func _process(delta: float) -> void:
 	if _jump_points.size() > 0 and _mission_state == "active":
 		_encounter_timer -= delta
 		if _encounter_timer <= 0.0:
-			_encounter_timer = randf_range(22.0, 50.0)
-			_maybe_stealth_encounter()
+			_encounter_timer = 180.0
+			if randf() < 0.03:
+				_maybe_stealth_encounter()
 
 	# Notification timer
 	if _notif_ttl > 0.0:
@@ -1588,7 +1589,7 @@ func _spawn_all() -> void:
 	_spawn_carrier()
 	_spawn_wings()
 	_setup_jump_points()
-	_encounter_timer = randf_range(22.0, 45.0)
+	_encounter_timer = 180.0
 
 	var fleet := _mission.enemy_fleet_snapshot if _mission \
 		else {"cruisers": 1, "destroyers": 2, "frigates": 2}
