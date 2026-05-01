@@ -53,26 +53,31 @@ const C_TRANSPORT := Color(0.38, 0.72, 1.00)
 const DOCK_RANGE := 45.0
 
 # ---------------------------------------------------------------------------
-# Unit stat tables  [speed, attack_power, defense, attack_range, detect_range, patrol_radius]
+# Unit stat tables
+#   ENEMY_STATS [speed, attack_power, defense, attack_range,
+#                detect_range, patrol_radius, accel, turn_rate]
+#   WING_STATS  [speed, attack_power_base, defense, attack_range,
+#                accel, turn_rate]
+# accel  — units/s² that velocity ramps toward facing*speed
+# turn_rate — radians/s cap on |Δfacing| per second
 # ---------------------------------------------------------------------------
 const ENEMY_STATS := {
-	"carrier":   [  0.0, 0.90, 0.85, 180.0,   0.0,  10.0 ],
-	"cruiser":   [ 35.0, 0.80, 0.65, 220.0, 320.0, 100.0 ],
-	"destroyer": [ 85.0, 0.60, 0.40, 155.0, 420.0, 220.0 ],
-	"frigate":   [125.0, 0.40, 0.25, 110.0, 460.0, 350.0 ],
+	"carrier":   [  0.0, 0.90, 0.85, 180.0,   0.0,  10.0,   0.0, 0.15 ],
+	"cruiser":   [ 35.0, 0.80, 0.65, 220.0, 320.0, 100.0,  20.0, 0.30 ],
+	"destroyer": [ 85.0, 0.60, 0.40, 155.0, 420.0, 220.0,  90.0, 0.55 ],
+	"frigate":   [125.0, 0.40, 0.25, 110.0, 460.0, 350.0, 180.0, 0.85 ],
 }
 const WING_STATS := {
-	# [speed, attack_power_base, defense, attack_range]
-	"SCOUT":         [230.0, 0.25, 0.20,  90.0 ],
-	"FIGHTER":       [175.0, 0.55, 0.30, 120.0 ],
-	"HEAVY_FIGHTER": [145.0, 0.72, 0.38, 140.0 ],
-	"BOMBER":        [115.0, 1.30, 0.18, 105.0 ],
-	"GUNSHIP":       [105.0, 0.65, 0.52, 130.0 ],
-	"SHUTTLE":       [135.0, 0.10, 0.20,  60.0 ],
-	"RECON":         [260.0, 0.28, 0.18, 100.0 ],
-	"FRIGATE":       [ 90.0, 0.55, 0.40, 155.0 ],
-	"DESTROYER":     [ 70.0, 0.72, 0.58, 175.0 ],
-	"CRUISER":       [ 45.0, 1.10, 0.76, 205.0 ],
+	"SCOUT":         [230.0, 0.25, 0.20,  90.0, 700.0, 4.00 ],
+	"FIGHTER":       [175.0, 0.55, 0.30, 120.0, 500.0, 3.50 ],
+	"HEAVY_FIGHTER": [145.0, 0.72, 0.38, 140.0, 380.0, 3.00 ],
+	"BOMBER":        [115.0, 1.30, 0.18, 105.0, 220.0, 1.80 ],
+	"GUNSHIP":       [105.0, 0.65, 0.52, 130.0, 220.0, 2.20 ],
+	"SHUTTLE":       [135.0, 0.10, 0.20,  60.0, 280.0, 2.50 ],
+	"RECON":         [260.0, 0.28, 0.18, 100.0, 700.0, 4.00 ],
+	"FRIGATE":       [ 90.0, 0.55, 0.40, 155.0,  60.0, 0.70 ],
+	"DESTROYER":     [ 70.0, 0.72, 0.58, 175.0,  40.0, 0.50 ],
+	"CRUISER":       [ 45.0, 1.10, 0.76, 205.0,  25.0, 0.35 ],
 }
 
 # Safe distance for RECON wings on SCOUT order (just above max enemy detect range)
@@ -255,6 +260,11 @@ class TUnit:
 
 	var position: Vector2 = Vector2.ZERO
 	var facing: float = 0.0    # radians
+
+	# Physics
+	var velocity: Vector2 = Vector2.ZERO
+	var accel: float = 600.0   # units/s²
+	var turn_rate: float = 3.0 # rad/s
 
 	var hull: float = 1.0
 	var speed: float = 60.0
@@ -466,6 +476,8 @@ func _process(delta: float) -> void:
 		else:
 			_move_enemy(unit, delta)
 		unit.push_trail()
+
+	_apply_separation(delta)
 
 	_update_weapons(delta)
 	_advance_projectiles(delta)
@@ -1610,7 +1622,9 @@ func _spawn_carrier() -> void:
 	u.position = Vector2(500.0, WORLD_H * 0.5)
 	u.facing = 0.0
 	u.hull = GameManager.carrier_hull_pct
-	u.speed = 55.0
+	u.speed = 35.0
+	u.accel = 18.0
+	u.turn_rate = 0.18
 	u.attack_power = 0.45
 	u.defense = 0.75
 	u.attack_range = 160.0
@@ -1664,6 +1678,8 @@ func _spawn_wings() -> void:
 		u.attack_power = stats[1] * strength
 		u.defense = stats[2]
 		u.attack_range = stats[3]
+		u.accel = stats[4]
+		u.turn_rate = stats[5]
 		u.detect_range = 680.0 if type_key == "RECON" else 500.0
 		var ord: Array = WING_ORDNANCE.get(type_key, [0, 0, 0])
 		u.missiles   = ord[0]; u.max_missiles   = ord[0]
@@ -1695,6 +1711,7 @@ func _launch_wing(wing: TUnit) -> void:
 		randf_range(-80.0, -20.0), randf_range(-50.0, 50.0)
 	)
 	wing.facing   = 0.0
+	wing.velocity = Vector2.ZERO
 	wing.order    = WingOrder.ESCORT
 	wing.strike_target_id = -1
 	# Rearm on relaunch
@@ -1755,6 +1772,8 @@ func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit
 	u.detect_range = stats[4]
 	u.patrol_center = pos
 	u.patrol_radius = stats[5]
+	u.accel = stats[6]
+	u.turn_rate = stats[7]
 	u.patrol_angle = rng.randf() * TAU
 	u.ai_state = "patrol"
 	_populate_weapons(u)
@@ -1797,7 +1816,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 				var carrier: TUnit = _units[_carrier_id]
 				var threat: TUnit = _nearest_enemy_to_carrier(carrier, ESCORT_THREAT_RANGE)
 				if threat != null:
-					_steer_toward(wing, threat.position, delta)
+					_engage_target(wing, threat, delta)
 				else:
 					var slot_offset := Vector2(
 						-90.0 - wing.wing_idx * 30.0,
@@ -1807,14 +1826,15 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 					if wing.position.distance_to(dest) > 15.0:
 						_steer_toward(wing, dest, delta)
 					else:
-						wing.facing = carrier.facing
+						wing.facing = _rotate_toward(wing.facing, carrier.facing,
+							wing.turn_rate * delta)
 
 		WingOrder.INTERCEPT:
 			var tgt := _nearest_visible_enemy(wing.position, ["destroyer", "frigate"])
 			if tgt == null:
 				tgt = _nearest_visible_enemy(wing.position, [])
 			if tgt:
-				_steer_toward(wing, tgt.position, delta)
+				_engage_target(wing, tgt, delta)
 			else:
 				# No visible target — head to nearest last-known position
 				var lk := _nearest_last_known_pos(wing.position, ["destroyer", "frigate"])
@@ -1834,8 +1854,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 			var tgt_id := wing.strike_target_id if wing.strike_target_id != -1 else _primary_id
 			if tgt_id in _units and (_units[tgt_id] as TUnit).hull > 0.0:
 				if _visible_enemy_ids.has(tgt_id):
-					# Target visible — attack directly
-					_steer_toward(wing, (_units[tgt_id] as TUnit).position, delta)
+					_engage_target(wing, _units[tgt_id], delta)
 				elif _last_known.has(tgt_id):
 					# Target in fog — head to last known position
 					var lk_pos: Vector2 = _last_known[tgt_id]["pos"] as Vector2
@@ -1907,10 +1926,11 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 
 func _move_enemy(unit: TUnit, delta: float) -> void:
 	if unit.speed < 1.0:
-		# Stationary (carrier) — just face nearest threat
+		# Stationary (carrier) — slowly track nearest threat with hull rotation.
 		var tgt := _nearest_friendly_in_range(unit.position, unit.attack_range * 2.0)
 		if tgt:
-			unit.facing = (tgt.position - unit.position).angle()
+			var desired := (tgt.position - unit.position).angle()
+			unit.facing = _rotate_toward(unit.facing, desired, unit.turn_rate * delta)
 		return
 
 	match unit.ai_state:
@@ -1950,22 +1970,113 @@ func _move_enemy(unit: TUnit, delta: float) -> void:
 			if dist > unit.attack_range * 1.15:
 				unit.ai_state = "pursue"
 			else:
-				# Orbit at ~70% attack range
+				# Orbit at ~70% attack range — _steer_toward applies turn-rate
+				# limit so the arc smooths automatically.
 				var ideal_dist := unit.attack_range * 0.70
 				var orbit_angle := (unit.position - tgt.position).angle() + delta * 0.9
 				var orbit_dest  := tgt.position + Vector2(cos(orbit_angle), sin(orbit_angle)) * ideal_dist
-				_steer_toward(unit, orbit_dest, delta * 0.6)
-			unit.facing = (tgt.position - unit.position).angle()
+				_steer_toward(unit, orbit_dest, delta)
 
 
 func _steer_toward(unit: TUnit, dest: Vector2, delta: float) -> void:
+	# Stationary units (stations, idle escort targets) never move.
+	if unit.speed <= 0.0 and unit.accel <= 0.0:
+		return
 	var diff := dest - unit.position
 	var dist := diff.length()
-	if dist < 1.0:
+	if dist < 0.5:
+		# At destination — bleed velocity toward zero, integrate.
+		unit.velocity = unit.velocity.move_toward(Vector2.ZERO, unit.accel * delta)
+		unit.position += unit.velocity * delta
 		return
-	unit.facing = diff.angle()
-	var step := minf(unit.speed * delta, dist)
-	unit.position += diff.normalized() * step
+	var desired_heading := diff.angle()
+	unit.facing = _rotate_toward(unit.facing, desired_heading, unit.turn_rate * delta)
+	# Thrust along current facing — momentum lags the heading so the unit banks
+	# through the turn instead of snapping.
+	var thrust_dir := Vector2.RIGHT.rotated(unit.facing)
+	var desired_vel := thrust_dir * unit.speed
+	unit.velocity = unit.velocity.move_toward(desired_vel, unit.accel * delta)
+	unit.position += unit.velocity * delta
+
+
+func _rotate_toward(current: float, target: float, max_step: float) -> float:
+	var diff := wrapf(target - current, -PI, PI)
+	if absf(diff) <= max_step:
+		return target
+	return current + signf(diff) * max_step
+
+
+func _orbit_target(wing: TUnit, target: TUnit, radius: float, ang_speed: float, delta: float) -> void:
+	var ang := (wing.position - target.position).angle()
+	ang += delta * ang_speed
+	var dest := target.position + Vector2(cos(ang), sin(ang)) * radius
+	_steer_toward(wing, dest, delta)
+
+
+func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
+	# Approach until within engagement envelope, then orbit at cannon range so
+	# the wing's firing arc keeps sweeping over the target rather than ramming it.
+	var cr := _best_cannon_range(wing)
+	if wing.position.distance_to(target.position) > cr * 1.1:
+		_steer_toward(wing, target.position, delta)
+		return
+	# Alternate orbit direction by wing index so a flight doesn't all stack up.
+	var dir := 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+	_orbit_target(wing, target, cr * 0.85, 1.0 * dir, delta)
+
+
+func _best_cannon_range(unit: TUnit) -> float:
+	var r := 0.0
+	for w in unit.weapons:
+		if w.get("kind", "") == "cannon":
+			r = maxf(r, float(w.get("range", 0.0)))
+	if r <= 0.0:
+		return 120.0
+	return r
+
+
+func _separation_radius(u: TUnit) -> float:
+	if u.is_carrier:
+		return 60.0
+	if u.team == 1 and u.unit_type == "carrier":
+		return 60.0
+	if u.is_station:
+		return 28.0
+	if u.is_escort_target or u.unit_type == "transport":
+		return 28.0
+	if u.is_wing:
+		match u.unit_type:
+			"FRIGATE", "DESTROYER", "CRUISER":
+				return 32.0
+			_:
+				return 18.0
+	# Enemy non-carrier capitals
+	return 32.0
+
+
+func _apply_separation(delta: float) -> void:
+	# O(N²) soft repulsion. N is small (live unit count rarely exceeds ~40).
+	var movers: Array = []
+	for u: TUnit in _units.values():
+		if u.hull <= 0.0 or u.docked:
+			continue
+		movers.append(u)
+	for a: TUnit in movers:
+		if a.speed <= 0.0:
+			continue
+		var ra := _separation_radius(a)
+		var nudge := Vector2.ZERO
+		for b: TUnit in movers:
+			if b == a:
+				continue
+			var off := a.position - b.position
+			var d := off.length()
+			var min_d := ra + _separation_radius(b)
+			if d > 0.01 and d < min_d:
+				nudge += off.normalized() * (min_d - d)
+		if nudge != Vector2.ZERO:
+			var max_push := a.speed * 0.6
+			a.velocity += nudge.limit_length(max_push * delta * 4.0)
 
 
 # ---------------------------------------------------------------------------
@@ -3262,6 +3373,8 @@ func _call_resupply() -> void:
 	t.facing = 0.0
 	t.hull = 1.0
 	t.speed = 110.0
+	t.accel = 80.0
+	t.turn_rate = 1.0
 	t.attack_power = 0.0
 	t.defense = 0.20
 	t.attack_range = 0.0
@@ -3560,6 +3673,8 @@ func _spawn_defend() -> void:
 	st.hull = 1.0
 	st.initial_hull = 1.0
 	st.speed = 0.0
+	st.accel = 0.0
+	st.turn_rate = 0.0
 	st.attack_power = 0.55
 	st.defense = 0.60
 	st.attack_range = 180.0
@@ -3615,6 +3730,8 @@ func _spawn_escort(is_resupply: bool) -> void:
 	et.hull = 1.0
 	et.initial_hull = 1.0
 	et.speed = 95.0 if is_resupply else 110.0
+	et.accel = 60.0
+	et.turn_rate = 0.8
 	et.attack_power = 0.0
 	et.defense = 0.15
 	et.attack_range = 0.0

@@ -225,6 +225,18 @@ DebriefScreen no longer hosts a refit/upgrade panel — all between-mission spen
 
 Right-clicking on a friendly wing opens the §16 **order rosette** at the cursor — a 6-slice radial menu (slice indices match `WingOrder` enum, so labels arc clockwise from top: ESCORT/ATTACK/STRIKE/PATROL/RECALL/RECON). Drag onto a slice and release to issue; Esc cancels. Hotkeys 1-6 remain bound and work without opening the rosette.
 
+## Movement Physics
+
+All units carry momentum. Each `TUnit` has `velocity: Vector2`, `accel: float` (units/s²), and `turn_rate: float` (rad/s). `_steer_toward(unit, dest, delta)` rotates `facing` toward the destination at most `turn_rate * delta`, ramps `velocity` toward `Vector2.RIGHT.rotated(facing) * speed` at `accel * delta`, then integrates `position`. There is no separate "set facing instantly" path — every facing change goes through `_rotate_toward` which respects the cap.
+
+Per-class `accel` and `turn_rate` live in `WING_STATS` (`[speed, atk, def, range, accel, turn_rate]`) and `ENEMY_STATS` (`[speed, atk, def, range, detect, patrol_radius, accel, turn_rate]`). Wings turn fast (3–4 rad/s), capitals are sluggish (frigate 0.7, cruiser 0.35, carrier 0.15–0.18). Stations and idle escort targets have `speed = accel = 0` and don't move.
+
+`_apply_separation(delta)` runs once per frame after movement: O(N²) soft repulsion between live, undocked units. Per-class radii: small craft 18, capital wings/enemy capitals 32, transports/escort targets 28, carriers 60. The push is applied as a velocity nudge capped at `speed * 0.6 * delta * 4`, so it never dwarfs intended motion. Stationary units are skipped.
+
+Friendly engagement uses `_engage_target(wing, target, delta)` — approach until within `1.1 × _best_cannon_range(wing)`, then `_orbit_target` at `0.85 × cannon_range`. Direction alternates by `wing_idx` parity so a flight doesn't stack on the same orbit angle. The combination of turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
+
+`velocity`, `accel`, `turn_rate` are mission-only state (like ordnance counters). Not persisted in saves. `_launch_wing` zeroes `velocity` so a re-launched wing doesn't carry pre-dock momentum.
+
 ## Fog of War (last-known)
 
 - `_last_known: Dictionary` (enemy id → `{pos, facing, type}`) updated each frame when enemy is visible
