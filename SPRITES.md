@@ -44,9 +44,9 @@ Each entry: name, silhouette, scale relative to a 32 px tile, distinguishing det
 | 5 | **Gunship** | Diamond ~12 px diagonal with 4 small tick marks projecting outward from each vertex. Reads as "bristling with guns." |
 | 6 | **Shuttle** | Rounded square ~10 px with 2 px corner radius. No nose tick — utility, non-combat. |
 | 7 | **Recon** | Plus / cross sign ~10 px, with a single dot at the center. Spindly, sensor-heavy silhouette. |
-| 8 | **Frigate (escort)** | Elongated diamond ~18 px long × 6 px wide. Sleek, narrow, lance-like. |
-| 9 | **Destroyer (escort)** | Rectangular diamond — ~20 px long × 10 px wide. Two small notches mid-side suggesting turret housings. |
-| 10 | **Cruiser (escort)** | Large rectangle ~26 × 12 px with a single bright accent line running its length (the "spine"). |
+| 8 | **Frigate (escort)** | Elongated hex hull ~20 × 7 px (SVG 40 × 14), nose tick out front, central spine, two amidships hardpoint ticks projecting outboard, two engine bloom pips at stern. Lance-like, sleek but unmistakably a capital. |
+| 9 | **Destroyer (escort)** | Chamfered octagonal hull ~28 × 11 px (SVG 56 × 22). Spine line, single deck divider, four turret pips arrayed in two pairs, small filled bridge square at center. Nose tick. Reads chunky and gun-heavy. |
+| 10 | **Cruiser (escort)** | Long chamfered octagonal hull ~38 × 15 px (SVG 76 × 30). Bright thick spine, two deck dividers splitting the hull into three sections, six turret pips (two per section), filled bridge bar at midships. Strong nose tick. Apex friendly capital — clearly the largest non-carrier silhouette. |
 
 **Selection ring**: any selected wing gets a 1.5 px dashed circle, ~28 px diameter, in pure `#38EB7B`, slowly rotating in animation.
 
@@ -72,9 +72,9 @@ Drawn at the same scale as their player counterparts but always in danger red, n
 
 | Ship | Description |
 |------|-------------|
-| **Frigate** | Small dashed-outline diamond ~14 px. The dashes flicker — when in stealth mode, the outline is only 50 % visible. |
-| **Destroyer** | Small solid diamond ~16 px with a 1 px crosshair in the center. |
-| **Cruiser** | Large solid square ~24 px with rounded interior pattern (smaller square inside). |
+| **Frigate** | Elongated dashed diamond ~20 × 9 px (SVG 40 × 18). Inner crosshair tick at center. Stealth mode: dashes flicker in/out of phase. |
+| **Destroyer** | Larger solid elongated diamond ~28 × 13 px (SVG 56 × 26) with a central crosshair and two small inner pips at ±6 amidships (turret housings). |
+| **Cruiser** | Long boxy rectangle ~22 × 32 px (SVG 44 × 64) — fortress feel. Two horizontal bulkhead lines split the hull into fore / mid / aft compartments; central inner crosshair; four small filled-square pips at the corners. Bold 1.6 px outer stroke. |
 | **Carrier** | Large square ~32 px with a bold cross dividing it into 4 quadrants. The boss silhouette. |
 
 **Ghost variant** (fog-of-war last-known): same shape, 45 % opacity gray `#597D6E`, with a small `?` glyph floating beside it.

@@ -8,12 +8,20 @@ extends Node
 #   2. HQ-adjacent sector under heavy enemy push   → DEFEND (critical)
 #   3. Enemy cruiser entrenched in reachable sector → STRIKE
 #   4. Destroyer screen blocking advance            → SWEEP
-#   5. Supply tier < 3 and corridor contested       → ESCORT_RESUPPLY
+#   5. Supply tier < 3 and corridor contested       → ESCORT_RESUPPLY (gated)
 #   6. Enemy frigates probing friendly border       → INTERCEPT
 #   7. Friendly sector losing ground                → DEFEND
-#   8. Unknown or low-intel enemy sector            → RECON
+#   8. Unknown or low-intel enemy sector            → RECON (gated)
 #   9. Fallback                                     → RECON nearest contested
+#
+# ESCORT_RESUPPLY and RECON are gated by ESCORT_PICK_CHANCE / RECON_PICK_CHANCE
+# at dispatch time so the player sees them less often when higher-priority
+# combat missions don't fire — the per-type _try_* helpers stay deterministic
+# for unit tests.
 # ---------------------------------------------------------------------------
+
+const ESCORT_PICK_CHANCE := 0.35
+const RECON_PICK_CHANCE  := 0.30
 
 
 func generate_mission() -> MissionData:
@@ -38,8 +46,9 @@ func generate_mission() -> MissionData:
 	mission = _try_sweep(sectors, hq_idx)
 	if mission: return mission
 
-	mission = _try_escort_resupply(sectors, hq_idx)
-	if mission: return mission
+	if randf() < ESCORT_PICK_CHANCE:
+		mission = _try_escort_resupply(sectors, hq_idx)
+		if mission: return mission
 
 	mission = _try_intercept(sectors, hq_idx)
 	if mission: return mission
@@ -47,8 +56,9 @@ func generate_mission() -> MissionData:
 	mission = _try_defend(sectors, hq_idx)
 	if mission: return mission
 
-	mission = _try_recon(sectors, hq_idx)
-	if mission: return mission
+	if randf() < RECON_PICK_CHANCE:
+		mission = _try_recon(sectors, hq_idx)
+		if mission: return mission
 
 	return _fallback_recon(sectors, hq_idx)
 

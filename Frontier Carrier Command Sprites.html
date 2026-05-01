@@ -1304,29 +1304,50 @@ const wings = [
       <circle cx="0" cy="0" r="1.8" fill="${ACC}"/>
     </svg>`},
 
-  // Frigate (escort) — elongated diamond
-  {n:'08', name:'Frigate', s:'~18×6 px',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <polygon points="0,-18 6,0 0,18 -6,0" fill="none" stroke="${ACC}" stroke-width="1.4"/>
-      <line x1="0" y1="-18" x2="0" y2="-22" stroke="${ACC}" stroke-width="1"/>
+  // Frigate (escort) — sleek elongated hex hull, hardpoint pips, engine pips
+  {n:'08', name:'Frigate', s:'~20×7 px',
+    svg:`<svg class="spr" width="100" height="100" viewBox="-50 -50 100 100">
+      <polygon points="0,-20 7,-13 7,13 0,20 -7,13 -7,-13"
+               fill="rgba(56,235,123,0.10)" stroke="${ACC}" stroke-width="1.4"/>
+      <line x1="0" y1="-17" x2="0" y2="17" stroke="${ACC}" stroke-width="1.0"/>
+      <line x1="0" y1="-20" x2="0" y2="-25" stroke="${ACC}" stroke-width="1.0"/>
+      <line x1="7" y1="0" x2="10" y2="0" stroke="${ACC}" stroke-width="0.9"/>
+      <line x1="-7" y1="0" x2="-10" y2="0" stroke="${ACC}" stroke-width="0.9"/>
+      <circle cx="2.5" cy="18" r="1.2" fill="${ACC}"/>
+      <circle cx="-2.5" cy="18" r="1.2" fill="${ACC}"/>
     </svg>`},
 
-  // Destroyer — rectangular diamond + 2 mid-side notches
-  {n:'09', name:'Destroyer', s:'~20×10 px',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <polygon points="0,-20 10,0 0,20 -10,0" fill="none" stroke="${ACC}" stroke-width="1.4"/>
-      <line x1="-10" y1="0" x2="-14" y2="-2" stroke="${ACC}" stroke-width="1"/>
-      <line x1="-10" y1="0" x2="-14" y2="2" stroke="${ACC}" stroke-width="1"/>
-      <line x1="10" y1="0" x2="14" y2="-2" stroke="${ACC}" stroke-width="1"/>
-      <line x1="10" y1="0" x2="14" y2="2" stroke="${ACC}" stroke-width="1"/>
+  // Destroyer — chamfered octagon, deck divider, 4 turret pips, bridge
+  {n:'09', name:'Destroyer', s:'~28×11 px',
+    svg:`<svg class="spr" width="120" height="120" viewBox="-60 -60 120 120">
+      <polygon points="0,-28 8,-22 11,-12 11,12 8,22 0,28 -8,22 -11,12 -11,-12 -8,-22"
+               fill="rgba(56,235,123,0.10)" stroke="${ACC}" stroke-width="1.6"/>
+      <line x1="0" y1="-25" x2="0" y2="25" stroke="${ACC}" stroke-width="1.0"/>
+      <line x1="-11" y1="0" x2="11" y2="0" stroke="${ACC}" stroke-width="0.9"/>
+      <line x1="0" y1="-28" x2="0" y2="-34" stroke="${ACC}" stroke-width="1.0"/>
+      <circle cx="6" cy="-12" r="1.6" fill="${ACC}"/>
+      <circle cx="-6" cy="-12" r="1.6" fill="${ACC}"/>
+      <circle cx="6" cy="12" r="1.6" fill="${ACC}"/>
+      <circle cx="-6" cy="12" r="1.6" fill="${ACC}"/>
+      <rect x="-2" y="-3" width="4" height="6" fill="${ACC}"/>
     </svg>`},
 
-  // Cruiser — large rectangle with bright spine line
-  {n:'10', name:'Cruiser', s:'~26×12 px',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <rect x="-6" y="-22" width="12" height="44" fill="rgba(56,235,123,0.10)" stroke="${ACC}" stroke-width="1.4"/>
-      <line x1="0" y1="-22" x2="0" y2="22" stroke="${ACC}" stroke-width="1.2"/>
-      <line x1="0" y1="-22" x2="0" y2="-26" stroke="${ACC}" stroke-width="1"/>
+  // Cruiser — long chamfered octagon, thick spine, 2 deck dividers, 6 turret pips, bridge bar
+  {n:'10', name:'Cruiser', s:'~38×15 px',
+    svg:`<svg class="spr" width="160" height="160" viewBox="-80 -80 160 160">
+      <polygon points="0,-38 10,-30 15,-18 15,18 10,30 0,38 -10,30 -15,18 -15,-18 -10,-30"
+               fill="rgba(56,235,123,0.12)" stroke="${ACC}" stroke-width="1.6"/>
+      <line x1="0" y1="-34" x2="0" y2="34" stroke="${ACC}" stroke-width="1.4"/>
+      <line x1="-15" y1="-12" x2="15" y2="-12" stroke="${ACC}" stroke-width="0.9"/>
+      <line x1="-15" y1="12" x2="15" y2="12" stroke="${ACC}" stroke-width="0.9"/>
+      <line x1="0" y1="-38" x2="0" y2="-44" stroke="${ACC}" stroke-width="1.2"/>
+      <circle cx="8" cy="-22" r="1.8" fill="${ACC}"/>
+      <circle cx="-8" cy="-22" r="1.8" fill="${ACC}"/>
+      <circle cx="8" cy="0" r="1.8" fill="${ACC}"/>
+      <circle cx="-8" cy="0" r="1.8" fill="${ACC}"/>
+      <circle cx="8" cy="22" r="1.8" fill="${ACC}"/>
+      <circle cx="-8" cy="22" r="1.8" fill="${ACC}"/>
+      <rect x="-3" y="-5" width="6" height="10" fill="${ACC}"/>
     </svg>`},
 ];
 
@@ -1410,22 +1431,33 @@ document.getElementById('carriers').innerHTML = carriers.map(c=>{
 
 /* ============ ENEMY ============ */
 const enemy = [
-  {n:'E1', name:'Frigate', s:'14 px · stealth',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
+  {n:'E1', name:'Frigate', s:'~20×9 px · stealth',
+    svg:`<svg class="spr" width="100" height="100" viewBox="-50 -50 100 100">
       <g class="flicker">
-        <polygon points="0,-14 14,0 0,14 -14,0" fill="none" stroke="${RED}" stroke-width="1.4" stroke-dasharray="3 3"/>
+        <polygon points="0,-20 9,0 0,20 -9,0" fill="none" stroke="${RED}" stroke-width="1.4" stroke-dasharray="3 3"/>
+        <line x1="-3" y1="0" x2="3" y2="0" stroke="${RED}" stroke-width="0.9"/>
+        <line x1="0" y1="-3" x2="0" y2="3" stroke="${RED}" stroke-width="0.9"/>
       </g>
     </svg>`},
-  {n:'E2', name:'Destroyer', s:'16 px',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <polygon points="0,-16 16,0 0,16 -16,0" fill="rgba(235,56,56,0.18)" stroke="${RED}" stroke-width="1.4"/>
-      <line x1="-4" y1="0" x2="4" y2="0" stroke="${RED}" stroke-width="1"/>
-      <line x1="0" y1="-4" x2="0" y2="4" stroke="${RED}" stroke-width="1"/>
+  {n:'E2', name:'Destroyer', s:'~28×13 px',
+    svg:`<svg class="spr" width="120" height="120" viewBox="-60 -60 120 120">
+      <polygon points="0,-28 13,0 0,28 -13,0" fill="rgba(235,56,56,0.18)" stroke="${RED}" stroke-width="1.5"/>
+      <line x1="-7" y1="0" x2="7" y2="0" stroke="${RED}" stroke-width="1.0"/>
+      <line x1="0" y1="-7" x2="0" y2="7" stroke="${RED}" stroke-width="1.0"/>
+      <rect x="5" y="-1.5" width="3" height="3" fill="${RED}"/>
+      <rect x="-8" y="-1.5" width="3" height="3" fill="${RED}"/>
     </svg>`},
-  {n:'E3', name:'Cruiser', s:'24 px',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <rect x="-12" y="-12" width="24" height="24" fill="rgba(235,56,56,0.18)" stroke="${RED}" stroke-width="1.4"/>
-      <rect x="-6" y="-6" width="12" height="12" fill="none" stroke="${RED}" stroke-width="1"/>
+  {n:'E3', name:'Cruiser', s:'~22×32 px · fortress',
+    svg:`<svg class="spr" width="160" height="160" viewBox="-60 -80 120 160">
+      <rect x="-22" y="-32" width="44" height="64" fill="rgba(235,56,56,0.20)" stroke="${RED}" stroke-width="1.6"/>
+      <line x1="-22" y1="-12" x2="22" y2="-12" stroke="${RED}" stroke-width="1.0"/>
+      <line x1="-22" y1="12" x2="22" y2="12" stroke="${RED}" stroke-width="1.0"/>
+      <line x1="-5" y1="0" x2="5" y2="0" stroke="${RED}" stroke-width="1.0"/>
+      <line x1="0" y1="-5" x2="0" y2="5" stroke="${RED}" stroke-width="1.0"/>
+      <rect x="-17" y="-27" width="4" height="4" fill="${RED}"/>
+      <rect x="13" y="-27" width="4" height="4" fill="${RED}"/>
+      <rect x="-17" y="23" width="4" height="4" fill="${RED}"/>
+      <rect x="13" y="23" width="4" height="4" fill="${RED}"/>
     </svg>`},
   {n:'E4', name:'Carrier', s:'32 px BOSS',
     svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
@@ -1435,19 +1467,19 @@ const enemy = [
     </svg>`},
   // Ghost variants
   {n:'G1', name:'Frigate (Ghost)', s:'last-known',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <polygon points="0,-14 14,0 0,14 -14,0" fill="none" stroke="${DIM}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.45"/>
-      <text x="16" y="-12" fill="${DIM}" font-size="11" font-family="JetBrains Mono">?</text>
+    svg:`<svg class="spr" width="100" height="100" viewBox="-50 -50 100 100">
+      <polygon points="0,-20 9,0 0,20 -9,0" fill="none" stroke="${DIM}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.45"/>
+      <text x="14" y="-16" fill="${DIM}" font-size="11" font-family="JetBrains Mono">?</text>
     </svg>`},
   {n:'G2', name:'Destroyer (Ghost)', s:'last-known',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <polygon points="0,-16 16,0 0,16 -16,0" fill="none" stroke="${DIM}" stroke-width="1.2" opacity="0.45"/>
-      <text x="18" y="-12" fill="${DIM}" font-size="11" font-family="JetBrains Mono">?</text>
+    svg:`<svg class="spr" width="120" height="120" viewBox="-60 -60 120 120">
+      <polygon points="0,-28 13,0 0,28 -13,0" fill="none" stroke="${DIM}" stroke-width="1.2" opacity="0.45"/>
+      <text x="18" y="-22" fill="${DIM}" font-size="11" font-family="JetBrains Mono">?</text>
     </svg>`},
   {n:'G3', name:'Cruiser (Ghost)', s:'last-known',
-    svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">
-      <rect x="-12" y="-12" width="24" height="24" fill="none" stroke="${DIM}" stroke-width="1.2" opacity="0.45"/>
-      <text x="14" y="-10" fill="${DIM}" font-size="11" font-family="JetBrains Mono">?</text>
+    svg:`<svg class="spr" width="160" height="160" viewBox="-60 -80 120 160">
+      <rect x="-22" y="-32" width="44" height="64" fill="none" stroke="${DIM}" stroke-width="1.2" opacity="0.45"/>
+      <text x="26" y="-26" fill="${DIM}" font-size="11" font-family="JetBrains Mono">?</text>
     </svg>`},
   {n:'G4', name:'Carrier (Ghost)', s:'last-known',
     svg:`<svg class="spr" width="80" height="80" viewBox="-32 -32 64 64">

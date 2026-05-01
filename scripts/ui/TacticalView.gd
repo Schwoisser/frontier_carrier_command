@@ -78,6 +78,9 @@ const WING_STATS := {
 # Safe distance for RECON wings on SCOUT order (just above max enemy detect range)
 const SCOUT_SAFE_DIST := 520.0
 
+# ESCORT order: any visible enemy within this radius of the carrier is engaged
+const ESCORT_THREAT_RANGE := 600.0
+
 const DAMAGE_SCALE       := 0.08
 const REARM_TIME         := 12.0  # base dock time (ordnance reload at full health)
 const REPAIR_TIME_SCALE  := 48.0  # extra seconds added per 100 % damage taken
@@ -1770,15 +1773,19 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 		WingOrder.ESCORT:
 			if _carrier_id in _units:
 				var carrier: TUnit = _units[_carrier_id]
-				var slot_offset := Vector2(
-					-90.0 - wing.wing_idx * 30.0,
-					(wing.wing_idx - 1.5) * 65.0
-				)
-				var dest := carrier.position + slot_offset
-				if wing.position.distance_to(dest) > 15.0:
-					_steer_toward(wing, dest, delta)
+				var threat: TUnit = _nearest_enemy_to_carrier(carrier, ESCORT_THREAT_RANGE)
+				if threat != null:
+					_steer_toward(wing, threat.position, delta)
 				else:
-					wing.facing = carrier.facing
+					var slot_offset := Vector2(
+						-90.0 - wing.wing_idx * 30.0,
+						(wing.wing_idx - 1.5) * 65.0
+					)
+					var dest := carrier.position + slot_offset
+					if wing.position.distance_to(dest) > 15.0:
+						_steer_toward(wing, dest, delta)
+					else:
+						wing.facing = carrier.facing
 
 		WingOrder.INTERCEPT:
 			var tgt := _nearest_visible_enemy(wing.position, ["destroyer", "frigate"])
@@ -2615,30 +2622,61 @@ func _blip_wing(sp: Vector2, facing: float, wtype: String, col: Color) -> void:
 			draw_circle(sp, 1.8 * _SVG_S, col)
 
 		"FRIGATE":
-			# Elongated diamond, nose forward
+			# Elongated hex hull, central spine, hardpoint pips, engine bloom
 			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -18), Vector2(6, 0), Vector2(0, 18), Vector2(-6, 0)
-			], col, 1.2)
-			_svg_line(sp, fwd, perp, 0, -18, 0, -22, col, 1.0)
+				Vector2(0, -20), Vector2(7, -13), Vector2(7, 13),
+				Vector2(0,  20), Vector2(-7, 13), Vector2(-7, -13)
+			], col, 1.4, fill_10)
+			_svg_line(sp, fwd, perp, 0, -17, 0, 17, col, 1.0)
+			_svg_line(sp, fwd, perp, 0, -20, 0, -25, col, 1.0)
+			_svg_line(sp, fwd, perp,  7, 0,  10, 0, col, 0.9)
+			_svg_line(sp, fwd, perp, -7, 0, -10, 0, col, 0.9)
+			draw_circle(_svg_pt(sp, fwd, perp,  2.5, 18), 1.2 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp, -2.5, 18), 1.2 * _SVG_S * 2.0, col)
 
 		"DESTROYER":
-			# Rectangular diamond + 2-line notches mid-side
+			# Chamfered octagon hull, spine, deck divider, 4 turret pips, bridge
 			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -20), Vector2(10, 0), Vector2(0, 20), Vector2(-10, 0)
-			], col, 1.2)
-			_svg_line(sp, fwd, perp, -10, 0, -14, -2, col, 0.9)
-			_svg_line(sp, fwd, perp, -10, 0, -14,  2, col, 0.9)
-			_svg_line(sp, fwd, perp,  10, 0,  14, -2, col, 0.9)
-			_svg_line(sp, fwd, perp,  10, 0,  14,  2, col, 0.9)
+				Vector2(0, -28), Vector2(8, -22), Vector2(11, -12),
+				Vector2(11,  12), Vector2(8,  22), Vector2(0,  28),
+				Vector2(-8,  22), Vector2(-11, 12), Vector2(-11, -12),
+				Vector2(-8, -22)
+			], col, 1.6, fill_10)
+			_svg_line(sp, fwd, perp, 0, -25, 0, 25, col, 1.0)
+			_svg_line(sp, fwd, perp, -11, 0, 11, 0, col, 0.9)
+			_svg_line(sp, fwd, perp, 0, -28, 0, -34, col, 1.0)
+			draw_circle(_svg_pt(sp, fwd, perp,  6, -12), 1.6 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp, -6, -12), 1.6 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp,  6,  12), 1.6 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp, -6,  12), 1.6 * _SVG_S * 2.0, col)
+			_svg_poly(sp, fwd, perp, [
+				Vector2(-2, -3), Vector2(2, -3),
+				Vector2(2,  3),  Vector2(-2, 3)
+			], col, 0.8, col)
 
 		"CRUISER":
-			# Long rectangle with bright central spine
+			# Long chamfered octagon, thick spine, 2 deck dividers,
+			# 6 turret pips, bridge bar — apex friendly escort
 			_svg_poly(sp, fwd, perp, [
-				Vector2(-6, -22), Vector2(6, -22),
-				Vector2(6, 22),   Vector2(-6, 22)
-			], col, 1.2, fill_10)
-			_svg_line(sp, fwd, perp, 0, -22, 0, 22, col, 1.0)
-			_svg_line(sp, fwd, perp, 0, -22, 0, -26, col, 1.0)
+				Vector2(0, -38), Vector2(10, -30), Vector2(15, -18),
+				Vector2(15,  18), Vector2(10,  30), Vector2(0,  38),
+				Vector2(-10, 30), Vector2(-15, 18), Vector2(-15, -18),
+				Vector2(-10, -30)
+			], col, 1.6, fill_10)
+			_svg_line(sp, fwd, perp, 0, -34, 0, 34, col, 1.4)
+			_svg_line(sp, fwd, perp, -15, -12, 15, -12, col, 0.9)
+			_svg_line(sp, fwd, perp, -15,  12, 15,  12, col, 0.9)
+			_svg_line(sp, fwd, perp, 0, -38, 0, -44, col, 1.2)
+			draw_circle(_svg_pt(sp, fwd, perp,  8, -22), 1.8 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp, -8, -22), 1.8 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp,  8,   0), 1.8 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp, -8,   0), 1.8 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp,  8,  22), 1.8 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp, -8,  22), 1.8 * _SVG_S * 2.0, col)
+			_svg_poly(sp, fwd, perp, [
+				Vector2(-3, -5), Vector2(3, -5),
+				Vector2(3,  5),  Vector2(-3, 5)
+			], col, 0.8, col)
 
 		_:
 			draw_circle(sp, 5.0, col)
@@ -2777,42 +2815,72 @@ func _blip_enemy_carrier(sp: Vector2, col: Color) -> void:
 	_svg_line(sp, fwd, perp, 0, -16, 0, 16, col, 1.4)
 
 
-# Enemy cruiser — 24-unit square with inner 12-unit square.
+# Enemy cruiser — boxy fortress rectangle 44×64 SVG with bulkhead lines,
+# central crosshair, and 4 corner pips suggesting heavy turret mounts.
 func _blip_cruiser(sp: Vector2, col: Color) -> void:
 	var fwd := _CAP_FWD
 	var perp := _CAP_PERP
-	var fill_18 := Color(col.r, col.g, col.b, 0.18 * col.a)
+	var fill_20 := Color(col.r, col.g, col.b, 0.20 * col.a)
 	_svg_poly(sp, fwd, perp, [
-		Vector2(-12, -12), Vector2(12, -12),
-		Vector2(12,  12),  Vector2(-12, 12),
-	], col, 1.4, fill_18)
+		Vector2(-22, -32), Vector2(22, -32),
+		Vector2( 22,  32), Vector2(-22, 32),
+	], col, 1.6, fill_20)
+	# Bulkhead dividers — fore / mid / aft compartments
+	_svg_line(sp, fwd, perp, -22, -12, 22, -12, col, 1.0)
+	_svg_line(sp, fwd, perp, -22,  12, 22,  12, col, 1.0)
+	# Central crosshair
+	_svg_line(sp, fwd, perp, -5, 0, 5, 0, col, 1.0)
+	_svg_line(sp, fwd, perp, 0, -5, 0, 5, col, 1.0)
+	# 4 corner turret pips
 	_svg_poly(sp, fwd, perp, [
-		Vector2(-6, -6), Vector2(6, -6),
-		Vector2(6,  6),  Vector2(-6, 6),
-	], col, 1.0)
+		Vector2(-17, -27), Vector2(-13, -27),
+		Vector2(-13, -23), Vector2(-17, -23),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2( 13, -27), Vector2( 17, -27),
+		Vector2( 17, -23), Vector2( 13, -23),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-17,  23), Vector2(-13,  23),
+		Vector2(-13,  27), Vector2(-17,  27),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2( 13,  23), Vector2( 17,  23),
+		Vector2( 17,  27), Vector2( 13,  27),
+	], col, 0.8, col)
 
 
-# Enemy destroyer — 16-unit diamond + central crosshair.
+# Enemy destroyer — elongated 56×26 SVG diamond with central crosshair and
+# two amidships turret pips.
 func _blip_destroyer(sp: Vector2, col: Color) -> void:
 	var fwd := _CAP_FWD
 	var perp := _CAP_PERP
 	var fill_18 := Color(col.r, col.g, col.b, 0.18 * col.a)
 	_svg_poly(sp, fwd, perp, [
-		Vector2(0, -16), Vector2(16, 0),
-		Vector2(0,  16), Vector2(-16, 0),
-	], col, 1.4, fill_18)
-	_svg_line(sp, fwd, perp, -4, 0, 4, 0, col, 1.0)
-	_svg_line(sp, fwd, perp, 0, -4, 0, 4, col, 1.0)
+		Vector2(0, -28), Vector2(13, 0),
+		Vector2(0,  28), Vector2(-13, 0),
+	], col, 1.5, fill_18)
+	_svg_line(sp, fwd, perp, -7, 0, 7, 0, col, 1.0)
+	_svg_line(sp, fwd, perp, 0, -7, 0, 7, col, 1.0)
+	_svg_poly(sp, fwd, perp, [
+		Vector2( 5, -1.5), Vector2( 8, -1.5),
+		Vector2( 8,  1.5), Vector2( 5,  1.5),
+	], col, 0.6, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-8, -1.5), Vector2(-5, -1.5),
+		Vector2(-5,  1.5), Vector2(-8,  1.5),
+	], col, 0.6, col)
 
 
-# Enemy frigate — dashed-outline diamond. Stealth mode: visibility cycles in
-# and out of phase, so the silhouette flickers between fully visible and gone.
+# Enemy frigate — elongated 40×18 SVG dashed diamond with inner crosshair.
+# Stealth mode: visibility cycles in and out of phase, so the silhouette
+# flickers between fully visible and gone.
 func _blip_frigate(sp: Vector2, col: Color, stealth: bool = false) -> void:
 	var fwd := _CAP_FWD
 	var perp := _CAP_PERP
 	var diamond := [
-		Vector2(0, -14), Vector2(14, 0),
-		Vector2(0,  14), Vector2(-14, 0),
+		Vector2(0, -20), Vector2(9, 0),
+		Vector2(0,  20), Vector2(-9, 0),
 	]
 	if stealth:
 		var stealth_phase: float = float(sin(_pulse * 0.65 + sp.y * 0.004))
@@ -2822,8 +2890,12 @@ func _blip_frigate(sp: Vector2, col: Color, stealth: bool = false) -> void:
 			* (0.5 + stealth_phase * 0.5)
 		var fc := Color(col.r, col.g, col.b, 0.20 + flicker * 0.55)
 		_svg_dashed_poly(sp, fwd, perp, diamond, fc, 1.2, 3.0, 3.0)
+		_svg_line(sp, fwd, perp, -3, 0, 3, 0, fc, 0.9)
+		_svg_line(sp, fwd, perp, 0, -3, 0, 3, fc, 0.9)
 		return
 	_svg_dashed_poly(sp, fwd, perp, diamond, col, 1.4, 3.0, 3.0)
+	_svg_line(sp, fwd, perp, -3, 0, 3, 0, col, 0.9)
+	_svg_line(sp, fwd, perp, 0, -3, 0, 3, col, 0.9)
 
 
 func _blip_transport(sp: Vector2) -> void:
@@ -3247,6 +3319,19 @@ func _consume_carrier_ammo_on_dock(wing: TUnit) -> void:
 		t_frac * RELOAD_TORPS,
 		a_frac * RELOAD_MUNITIONS
 	)
+
+
+func _nearest_enemy_to_carrier(carrier: TUnit, max_range: float) -> TUnit:
+	var best: TUnit = null
+	var best_d := max_range
+	for u in _units.values():
+		if u.team != 1 or u.hull <= 0.0 or not _visible_enemy_ids.has(u.id):
+			continue
+		var d := carrier.position.distance_to(u.position)
+		if d < best_d:
+			best_d = d
+			best = u
+	return best
 
 
 func _nearest_visible_enemy(from: Vector2, prefer_types: Array) -> TUnit:
