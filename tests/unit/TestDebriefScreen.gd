@@ -1,7 +1,7 @@
 extends "res://tests/TestBase.gd"
 
 # =============================================================================
-#  TestDebriedScreen — covers the pure helpers in DebriedScreen.gd:
+#  TestDebriefScreen — covers the pure helpers in DebriefScreen.gd:
 #    * outcome → won/primary/verdict mapping (regression for Variant inference
 #      bug at line 165–166: `_data.get("outcome", "") == "success"` returned
 #      Variant, breaking ternary inference on the next line)
@@ -19,7 +19,7 @@ const C_DIM      := Color(0.35, 0.52, 0.43)
 
 
 func _init() -> void:
-	super("DebriedScreen")
+	super("DebriefScreen")
 
 
 func run() -> void:
@@ -174,7 +174,7 @@ func _test_ctrl_col() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Mirror of the wing-tag derivation at DebriedScreen.gd:212.
+# Mirror of the wing-tag derivation at DebriefScreen.gd:212.
 # Regression: `Dictionary.get()` returns Variant — assigning to `var tag :=`
 # without an explicit type annotation infers Variant and trips the
 # "Untyped Variant inference" warning (warning treated as error). The fix

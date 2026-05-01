@@ -969,26 +969,20 @@ func _draw_hud() -> void:
 	if _rosette_open and _rosette_wing_id in _units:
 		_draw_rosette(font, _units[_rosette_wing_id] as TUnit)
 
-	# ── PAUSED overlay ── F10: ACC wash + dim slab + 3-px letter-spaced text
+	# ── PAUSED indicator ── small chip above the bottom bar; no screen dim
 	if _paused:
-		draw_rect(Rect2(0, 0, 1280, 720), Color(0.22, 0.92, 0.48, 0.04))
-		draw_rect(Rect2(0, 0, 1280, 720), Color(0.039, 0.059, 0.102, 0.60))
-		# Letter-spaced banner (manual char placement to mirror SVG letter-spacing)
 		var letters := ["—", " ", "P", "A", "U", "S", "E", "D", " ", "—"]
-		var step := 16.0
-		var lbl_w := step * float(letters.size() - 1) + 14.0
+		var step := 9.0
+		var lbl_w := step * float(letters.size() - 1) + 8.0
 		var lbl_x := 640.0 - lbl_w * 0.5
-		# Bracket frame around the banner
-		draw_rect(Rect2(lbl_x - 22, 336, lbl_w + 44, 36),
+		var chip_y := 624.0
+		draw_rect(Rect2(lbl_x - 12, chip_y, lbl_w + 24, 20),
 			Color(0.03, 0.06, 0.04, 0.85))
-		draw_rect(Rect2(lbl_x - 22, 336, lbl_w + 44, 36),
+		draw_rect(Rect2(lbl_x - 12, chip_y, lbl_w + 24, 20),
 			C_ACCENT, false, 1.0)
-		draw_line(Vector2(lbl_x - 22, 336), Vector2(lbl_x - 22, 372), C_ACCENT, 2.0)
 		for i in letters.size():
-			draw_string(font, Vector2(lbl_x + float(i) * step, 360),
-				letters[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 16, C_ACCENT)
-		draw_string(font, Vector2(560, 392), "SPACE TO RESUME",
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+			draw_string(font, Vector2(lbl_x + float(i) * step, chip_y + 14),
+				letters[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
 
 	# ── §11 status readouts: SECTOR (BL) · MISSION TIMER (BR) ─────────────
 	# Drawn above the wing-order panel band so they remain visible.
@@ -1119,21 +1113,25 @@ func _draw_ordnance_row(font: Font, wing: TUnit, x: float, y: float) -> void:
 # Persistent left panel — always shows all wings with HP and status.
 func _draw_hangar_panel(font: Font) -> void:
 	# Roster panel per SPRITES.md §7: 200×32 rows — sprite cell, bay-code +
-	# type ident, hp pill, order/status code on the right.
+	# type ident, hp pill, order/status code on the right. The carrier sits at
+	# the top of the panel as its own selectable row.
 	_hangar_row_rects.clear()
 	var all_wings: Array = []
 	for unit: TUnit in _units.values():
 		if unit.is_wing and unit.hull > 0.0:
 			all_wings.append(unit)
-	if all_wings.is_empty():
-		return
 	all_wings.sort_custom(func(a: TUnit, b: TUnit) -> bool: return a.wing_idx < b.wing_idx)
+
+	var carrier: TUnit = _units[_carrier_id] if _carrier_id in _units else null
+	var row_count := all_wings.size() + (1 if carrier != null else 0)
+	if row_count == 0:
+		return
 
 	const ROW_H   := 32.0
 	const ROW_GAP := 4.0
 	const PANEL_W := 224.0
 	const PAD     := 6.0
-	var panel_h   := PAD + all_wings.size() * (ROW_H + ROW_GAP)
+	var panel_h   := PAD + row_count * (ROW_H + ROW_GAP)
 	var px        := 0.0
 	var py        := 44.0   # below top status bar
 
@@ -1143,6 +1141,48 @@ func _draw_hangar_panel(font: Font) -> void:
 		C_HUD_BDR, 1.0)
 
 	var ry := py + PAD
+
+	# Carrier row (always at top)
+	if carrier != null:
+		var crow := Rect2(px, ry, PANEL_W, ROW_H)
+		_hangar_row_rects[carrier.id] = crow
+		var c_sel := carrier.id == _selected_id
+		var c_hov := carrier.id == _hangar_hover_id
+		var crow_bg: Color
+		if c_sel:
+			crow_bg = Color(0.06, 0.22, 0.12)
+		elif c_hov:
+			crow_bg = Color(0.05, 0.15, 0.09)
+		else:
+			crow_bg = Color(0.04, 0.10, 0.07)
+		draw_rect(crow, crow_bg)
+		draw_rect(crow, C_HUD_BDR, false, 1.0)
+		if c_sel:
+			draw_rect(crow, C_ACCENT, false, 1.0)
+		# Carrier icon — small square+cross (matches enemy_carrier convention)
+		var c_center := Vector2(px + 16.0, ry + 16.0)
+		draw_rect(Rect2(c_center.x - 7.0, c_center.y - 5.0, 14.0, 10.0),
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.18))
+		draw_rect(Rect2(c_center.x - 7.0, c_center.y - 5.0, 14.0, 10.0),
+			C_ACCENT, false, 1.2)
+		draw_line(c_center + Vector2(-9.0, 0.0), c_center + Vector2(9.0, 0.0),
+			C_ACCENT, 0.9)
+		draw_line(Vector2(px + 32.0, ry + 4.0), Vector2(px + 32.0, ry + ROW_H - 4.0),
+			C_HUD_BDR, 1.0)
+		draw_string(font, Vector2(px + 38.0, ry + 14.0), "CV1",
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
+		draw_string(font, Vector2(px + 60.0, ry + 14.0), "CARRIER",
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
+		_draw_resbar_track(px + 38.0, ry + 20.0, 90, 6, carrier.hull,
+			_pct_col(carrier.hull))
+		var wp_str: String = "WP%d" % carrier.waypoints.size() \
+			if carrier.waypoints.size() > 0 else "HOLD"
+		var wp_col := C_ACCENT if carrier.waypoints.size() > 0 else C_DIM
+		var wpx := px + PANEL_W - 6.0 - float(wp_str.length()) * 6.5
+		draw_string(font, Vector2(wpx, ry + 20.0), wp_str,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, wp_col)
+		ry += ROW_H + ROW_GAP
+
 	for unit: TUnit in all_wings:
 		var row := Rect2(px, ry, PANEL_W, ROW_H)
 		_hangar_row_rects[unit.id] = row

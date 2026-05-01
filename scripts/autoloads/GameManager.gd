@@ -13,9 +13,9 @@ enum CarrierClass { ESCORT, FLEET, SUPER }
 var carrier_class: CarrierClass = CarrierClass.ESCORT
 
 const CARRIER_STATS := {
-	CarrierClass.ESCORT: {"bays": 6,  "attack": 0.45, "defense": 0.75},
-	CarrierClass.FLEET:  {"bays": 8,  "attack": 0.60, "defense": 0.82},
-	CarrierClass.SUPER:  {"bays": 12, "attack": 0.80, "defense": 0.90},
+	CarrierClass.ESCORT: {"bays": 6,  "escorts": 2, "attack": 0.45, "defense": 0.75},
+	CarrierClass.FLEET:  {"bays": 8,  "escorts": 4, "attack": 0.60, "defense": 0.82},
+	CarrierClass.SUPER:  {"bays": 12, "escorts": 6, "attack": 0.80, "defense": 0.90},
 }
 # Successful missions required to unlock each upgrade (cumulative per tier)
 const CARRIER_UPGRADE_MISSIONS := 10
@@ -39,7 +39,7 @@ var wings: Array = []                   # Array[WingData]
 var deployed_wing_indices: Array = []   # Array[int] — start flying immediately
 var reserve_wing_indices:  Array = []   # Array[int] — start docked, launch on demand
 var current_mission: MissionData = null # set on accept, read by BriefingScreen
-var debrief_data: Dictionary   = {}    # populated by TacticalView, read by DebriedScreen
+var debrief_data: Dictionary   = {}    # populated by TacticalView, read by DebriefScreen
 
 # ---------------------------------------------------------------------------
 # Pilot name / callsign pools (used during roster generation)
@@ -102,17 +102,29 @@ func carrier_bay_count() -> int:
 	return CARRIER_STATS[carrier_class]["bays"]
 
 
+func carrier_escort_count() -> int:
+	return CARRIER_STATS[carrier_class]["escorts"]
+
+
 # Pre-fill deployed_wing_indices with all operational wings that fit in the bay.
 # Called by BriefingScreen before transitioning to LoadoutScreen.
 func set_default_loadout() -> void:
 	deployed_wing_indices.clear()
 	reserve_wing_indices.clear()
 	var bays_used := 0
+	var escorts_used := 0
 	for i in wings.size():
 		var w: WingData = wings[i]
-		if w.is_operational() and bays_used + w.bay_slots_used() <= carrier_bay_count():
-			deployed_wing_indices.append(i)
-			bays_used += w.bay_slots_used()
+		if not w.is_operational():
+			continue
+		if w.is_capital():
+			if escorts_used + w.escort_slots_used() <= carrier_escort_count():
+				deployed_wing_indices.append(i)
+				escorts_used += w.escort_slots_used()
+		else:
+			if bays_used + w.bay_slots_used() <= carrier_bay_count():
+				deployed_wing_indices.append(i)
+				bays_used += w.bay_slots_used()
 
 
 func can_upgrade_carrier() -> bool:

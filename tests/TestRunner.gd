@@ -26,7 +26,7 @@ func _ready() -> void:
 		load("res://tests/unit/TestRearm.gd").new(),
 		load("res://tests/unit/TestCombatPause.gd").new(),
 		load("res://tests/unit/TestNewFeatures.gd").new(),
-		load("res://tests/unit/TestDebriedScreen.gd").new(),
+		load("res://tests/unit/TestDebriefScreen.gd").new(),
 		load("res://tests/unit/TestWeapons.gd").new(),
 	]
 

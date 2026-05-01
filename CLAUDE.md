@@ -37,7 +37,7 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | `LoadoutScreen.tscn` | `LoadoutScreen.gd` | Wing selection (DEPLOY/RESERVE/STANDBY), bay budget |
 | `JumpTransition.tscn` | `JumpTransition.gd` | 2.5 s hyperspace animation |
 | `TacticalView.tscn` | `TacticalView.gd` | Real-time RTS combat (main gameplay) |
-| `DebriedScreen.tscn` | `DebriedScreen.gd` | Mission debrief, resupply shop, war update |
+| `DebriefScreen.tscn` | `DebriefScreen.gd` | Mission debrief and war update (refit/shop lives in LoadoutScreen) |
 | *(node)* | `WarMapDisplay.gd` | Reusable war map renderer (used by BaseScreen) |
 
 ## Data Classes
@@ -66,28 +66,33 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 
 ## Carrier Progression
 
-| Class | Bays | Attack | Defense | Unlock |
-|---|---|---|---|---|
-| Escort Carrier | 6 | 0.45 | 0.75 | Start |
-| Fleet Carrier | 8 | 0.60 | 0.82 | 10 missions |
-| Supercarrier | 12 | 0.80 | 0.90 | 20 missions |
+| Class | Bays | Escort slots | Attack | Defense | Unlock |
+|---|---|---|---|---|---|
+| Escort Carrier | 6 | 2 | 0.45 | 0.75 | Start |
+| Fleet Carrier | 8 | 4 | 0.60 | 0.82 | 10 missions |
+| Supercarrier | 12 | 6 | 0.80 | 0.90 | 20 missions |
 
 Threshold: `missions_succeeded >= 10 * (carrier_class + 1)`
 
+Bays house small craft (Scout/Fighter/HF/Bomber/Gunship/Shuttle/Recon).
+Escort slots house capital ships (Frigate/Destroyer/Cruiser) that fly
+alongside the carrier and are tracked by `GameManager.carrier_escort_count()`
+and `WingData.ESCORT_SLOTS`.
+
 ## Wing Types
 
-| Type | Blip | Bay slots | Role | Ordnance | Unlock |
+| Type | Blip | Slots | Role | Ordnance | Unlock |
 |---|---|---|---|---|---|
-| Scout | tiny dot+trail | 1 | Recon, reveals stealth | 4 missiles + 12 ammo | Start |
-| Fighter | small triangle | 1 | Anti-fighter, missiles | 8 missiles + 20 ammo | Start |
-| Heavy Fighter | triangle+wings | 2 | Dual role | 10 missiles + 24 ammo | Start |
-| Bomber | blunt wide triangle | 2 | Anti-capital, torpedoes | 6 torpedoes + 16 ammo | Start |
-| Gunship | diamond+ticks | 2 | Suppression, area denial | 36 ammo | Start |
-| Shuttle | rounded square | 1 | Utility | none (never fires) | Start |
-| Recon | cross/plus dot | 1 | Long-range scout, stays outside sensor range | 6 missiles + 14 ammo | Shop 300 pts |
-| Frigate | elongated diamond | 3 | Escort capital, anti-fighter screen | none (never dry) | Shop 700 pts |
-| Destroyer | rect diamond | 4 | Escort capital, anti-wing firepower | none (never dry) | Shop 1100 pts |
-| Cruiser | large rect+line | 6 | Heavy escort | none (never dry) | Fleet Carrier, 2000 pts |
+| Scout | tiny dot+trail | 1 bay | Recon, reveals stealth | 4 missiles + 12 ammo | Start |
+| Fighter | small triangle | 1 bay | Anti-fighter, missiles | 8 missiles + 20 ammo | Start |
+| Heavy Fighter | triangle+wings | 2 bays | Dual role | 10 missiles + 24 ammo | Start |
+| Bomber | blunt wide triangle | 2 bays | Anti-capital, torpedoes | 6 torpedoes + 16 ammo | Start |
+| Gunship | diamond+ticks | 2 bays | Suppression, area denial | 36 ammo | Start |
+| Shuttle | rounded square | 1 bay | Utility | none (never fires) | Start |
+| Recon | cross/plus dot | 1 bay | Long-range scout, stays outside sensor range | 6 missiles + 14 ammo | Shop 300 pts |
+| Frigate | elongated diamond | 1 escort | Escort capital, anti-fighter screen | none (never dry) | Shop 700 pts |
+| Destroyer | rect diamond | 2 escort | Escort capital, anti-wing firepower | none (never dry) | Shop 1100 pts |
+| Cruiser | large rect+line | 3 escort | Heavy escort | none (never dry) | Fleet Carrier, 2000 pts |
 
 ## Capital Ship Types (enemy)
 
@@ -178,12 +183,22 @@ Friendly attackers can only target enemies in `_visible_enemy_ids` (fog of war r
 
 Bay budget counts both deployed and reserve slots. At least one wing (deployed or reserve) required to launch.
 
-**Wing shop** (SHOP tab on the right panel):
+**Wing shop** (SHOP tab on the right panel) — two sections:
+
+*REFIT & UPGRADES* (top of shop):
+- Refill missing craft: `60` pts per craft (only shown when wing is below `craft_count`)
+- Model upgrade Obsolete→Outdated: `120` pts; Outdated→Current: `200` pts
+- Capacity upgrade (+1 craft slot): `180` pts
+- Replace KIA pilot: `80` pts (only shown when wing has no living pilot)
+
+*PURCHASE WINGS* (below):
 - Buy new wings with `GameManager.score` points
 - Costs: Scout 150, Shuttle 200, Fighter 250, Gunship 450, Heavy Fighter 400, Bomber 500
-- Purchase blocked when insufficient score or no free bay space
+- Purchase blocked when insufficient score or no free bay space (capitals use escort budget)
 - Bought wing gets a fresh pilot, current model variant, random craft count from `STARTING_CRAFT`
 - Auto-added to `deployed_wing_indices` if space allows; appears immediately in the roster
+
+DebriefScreen no longer hosts a refit/upgrade panel — all between-mission spending happens in the LoadoutScreen shop.
 
 **TacticalView wings panel** (top-left, always visible):
 - Shows all wings (airborne and docked) with HP bar and status in each row

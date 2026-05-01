@@ -51,12 +51,19 @@ const FUEL_COST_RTB     := 0.01
 const SCOUT_SAFE_DIST   := 520.0
 const RECON_DETECT      := 680.0
 
-# Wing bay slots
+# Wing bay slots — capitals consume ESCORT_SLOTS instead of bays.
 const BAY_SLOTS := {
 	"SCOUT": 1, "FIGHTER": 1, "HEAVY_FIGHTER": 2, "BOMBER": 2,
 	"GUNSHIP": 2, "SHUTTLE": 1, "RECON": 1,
-	"FRIGATE": 3, "DESTROYER": 4, "CRUISER": 6,
+	"FRIGATE": 0, "DESTROYER": 0, "CRUISER": 0,
 }
+
+const ESCORT_SLOTS := {
+	"FRIGATE": 1, "DESTROYER": 2, "CRUISER": 3,
+}
+
+# Carrier escort capacity per class (0=Escort, 1=Fleet, 2=Super)
+const CARRIER_ESCORTS := [2, 4, 6]
 
 # Wing min carrier class (0 = any)
 const WING_MIN_CLASS := {"CRUISER": 1}
@@ -331,10 +338,19 @@ func _test_non_recon_no_retreat() -> void:
 # ---------------------------------------------------------------------------
 
 func _test_new_wing_bay_slots() -> void:
-	eq("RECON = 1 bay",      BAY_SLOTS["RECON"]      as int, 1)
-	eq("FRIGATE = 3 bays",   BAY_SLOTS["FRIGATE"]    as int, 3)
-	eq("DESTROYER = 4 bays", BAY_SLOTS["DESTROYER"]  as int, 4)
-	eq("CRUISER = 6 bays",   BAY_SLOTS["CRUISER"]    as int, 6)
+	eq("RECON = 1 bay",            BAY_SLOTS["RECON"]      as int, 1)
+	# Capitals do not occupy hangar bays — they fly alongside the carrier.
+	eq("FRIGATE consumes 0 bays",   BAY_SLOTS["FRIGATE"]   as int, 0)
+	eq("DESTROYER consumes 0 bays", BAY_SLOTS["DESTROYER"] as int, 0)
+	eq("CRUISER consumes 0 bays",   BAY_SLOTS["CRUISER"]   as int, 0)
+	# Escort-slot costs scale with capital size
+	eq("FRIGATE = 1 escort slot",   ESCORT_SLOTS["FRIGATE"]   as int, 1)
+	eq("DESTROYER = 2 escort slots", ESCORT_SLOTS["DESTROYER"] as int, 2)
+	eq("CRUISER = 3 escort slots",  ESCORT_SLOTS["CRUISER"]   as int, 3)
+	# Carrier classes scale escort capacity
+	eq("Escort carrier = 2 escort slots",  CARRIER_ESCORTS[0], 2)
+	eq("Fleet carrier = 4 escort slots",   CARRIER_ESCORTS[1], 4)
+	eq("Super carrier = 6 escort slots",   CARRIER_ESCORTS[2], 6)
 
 
 func _test_new_wing_ordnance_never_dry() -> void:

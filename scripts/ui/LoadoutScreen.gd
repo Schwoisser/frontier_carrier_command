@@ -65,6 +65,13 @@ const WING_COSTS: Dictionary = {
 	WingData.WingType.CRUISER:      2000,
 }
 
+# Refit / upgrade costs (point spend per wing — moved here from DebriefScreen)
+const COST_REFILL_PER_CRAFT := 60     # per missing craft when refilling a wing
+const COST_MODEL_OBS_TO_OUT := 120    # obsolete → outdated
+const COST_MODEL_OUT_TO_CUR := 200    # outdated → current
+const COST_CRAFT_ADD        := 180    # +1 max_craft permanent cap
+const COST_PILOT_REPLACE    :=  80    # new pilot for empty slot
+
 # Minimum carrier class required to buy (0=any, 1=Fleet+, 2=Super only)
 const WING_MIN_CLASS: Dictionary = {
 	WingData.WingType.CRUISER: 1,   # Fleet Carrier or better
@@ -103,6 +110,10 @@ var _buy_hover:    int         = -1
 var _shop_scroll:      float = 0.0
 var _shop_max_scroll:  float = 0.0
 var _shop_visible_rect:  Rect2 = Rect2()
+
+# Refit (per-wing upgrade) row hit-rects in the shop tab
+var _refit_btn_rects: Array = []   # [{rect: Rect2, item: Dictionary}]
+var _refit_hover:    int    = -1
 
 # Upgrade-tab state
 var _upgrade_accept_btn := Rect2()
@@ -155,8 +166,10 @@ func _draw_title(font: Font) -> void:
 
 
 func _draw_wing_list(font: Font) -> void:
-	var bays_total  := GameManager.carrier_bay_count()
-	var bays_used   := _bays_used()
+	var bays_total    := GameManager.carrier_bay_count()
+	var bays_used     := _bays_used()
+	var escorts_total := GameManager.carrier_escort_count()
+	var escorts_used  := _escorts_used()
 	_row_rects.clear()
 
 	# Draw column header hint
@@ -171,8 +184,13 @@ func _draw_wing_list(font: Font) -> void:
 		var deployed  := GameManager.deployed_wing_indices.has(i)
 		var reserve   := GameManager.reserve_wing_indices.has(i)
 		var available := w.is_operational()
-		var fits      := deployed or reserve or \
-			(bays_used + w.bay_slots_used() <= bays_total)
+		var fits: bool
+		if w.is_capital():
+			fits = deployed or reserve or \
+				(escorts_used + w.escort_slots_used() <= escorts_total)
+		else:
+			fits = deployed or reserve or \
+				(bays_used + w.bay_slots_used() <= bays_total)
 
 		var row := Rect2(LIST_X, ry, LIST_W, ROW_H - ROW_PAD)
 		_row_rects[i] = row
@@ -228,8 +246,14 @@ func _draw_wing_list(font: Font) -> void:
 		draw_string(font, Vector2(bx + 22, by - 8),
 			w.type_label().to_upper(),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt_col)
-		draw_string(font, Vector2(bx + 22, by + 8),
-			"%d BAY SLOT%s" % [w.bay_slots_used(), "S" if w.bay_slots_used() > 1 else ""],
+		var slot_label: String
+		if w.is_capital():
+			slot_label = "%d ESCORT SLOT%s" % [w.escort_slots_used(),
+				"S" if w.escort_slots_used() > 1 else ""]
+		else:
+			slot_label = "%d BAY SLOT%s" % [w.bay_slots_used(),
+				"S" if w.bay_slots_used() > 1 else ""]
+		draw_string(font, Vector2(bx + 22, by + 8), slot_label,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
 		# Craft count bar
@@ -272,7 +296,8 @@ func _draw_wing_list(font: Font) -> void:
 			else:
 				status_str = "WOUNDED";   status_col = C_WARN
 		elif not fits:
-			status_str = "BAY FULL";      status_col = C_WARN
+			status_str = "ESCORT FULL" if w.is_capital() else "BAY FULL"
+			status_col = C_WARN
 		elif deployed:
 			status_str = "DEPLOY";        status_col = C_ACCENT
 		elif reserve:
@@ -371,6 +396,17 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 	var pill_col := C_DANGER if bay_pct >= 1.0 \
 		else (C_WARN if bay_pct >= 0.75 else C_ACCENT)
 	_draw_bay_pill(rx + 8, ry, bays_used, bays_total, pill_col)
+	ry += 28.0
+
+	# Escort budget pill (capital ships)
+	var escorts_total := GameManager.carrier_escort_count()
+	var escorts_used  := _escorts_used()
+	_draw_kv_band(rx + 8, ry + 4, RIGHT_W - 16, "ESCORT BUDGET")
+	ry += 22.0
+	var esc_pct := float(escorts_used) / float(maxi(escorts_total, 1))
+	var esc_col := C_DANGER if esc_pct >= 1.0 \
+		else (C_WARN if esc_pct >= 0.75 else C_ACCENT)
+	_draw_bay_pill(rx + 8, ry, escorts_used, escorts_total, esc_col)
 	ry += 28.0
 
 	# Selected wings summary
@@ -579,19 +615,82 @@ func _draw_loadout_carrier_blip(cx: float, cy: float, cls: int, col: Color) -> v
 
 func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 	_buy_btn_rects.clear()
-	var bays_total := GameManager.carrier_bay_count()
-	var bays_free  := bays_total - _bays_used()
+	_refit_btn_rects.clear()
+	var bays_total    := GameManager.carrier_bay_count()
+	var bays_free     := bays_total - _bays_used()
+	var escorts_total := GameManager.carrier_escort_count()
+	var escorts_free  := escorts_total - _escorts_used()
 
 	# kv-band header
 	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "WING SHOP")
 	ry += 24.0
-	# kv-rows for score + free bays
+	# kv-rows for score + free bays + free escort slots
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "SCORE",
 		"%d PTS" % GameManager.score, C_ACCENT)
 	ry += 16.0
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE BAYS",
 		"%d / %d" % [bays_free, bays_total],
 		C_WARN if bays_free == 0 else C_TEXT)
+	ry += 16.0
+	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE ESCORTS",
+		"%d / %d" % [escorts_free, escorts_total],
+		C_WARN if escorts_free == 0 else C_TEXT)
+	ry += 22.0
+
+	# REFIT & UPGRADES — per-wing maintenance buys (refill, model, +cap, pilot)
+	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "REFIT & UPGRADES")
+	ry += 22.0
+	var refit_items := _build_refit_items()
+	const REFIT_ROW_H := 26.0
+	const REFIT_MAX_ROWS := 6
+	if refit_items.is_empty():
+		draw_string(font, Vector2(rx + 12, ry + 14),
+			"// NO UPGRADES AVAILABLE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		ry += 22.0
+	else:
+		var shown: int = mini(refit_items.size(), REFIT_MAX_ROWS)
+		for i in shown:
+			var item: Dictionary = refit_items[i]
+			var cost: int  = item["cost"]
+			var afford     := GameManager.score >= cost
+			var hovered    := _refit_hover == i
+			var rrow := Rect2(rx + 6, ry, RIGHT_W - 12, REFIT_ROW_H - 2)
+			var rbg: Color
+			var rbdr: Color
+			if hovered and afford:
+				rbg  = Color(0.10, 0.38, 0.22, 0.22); rbdr = C_ACCENT
+			elif afford:
+				rbg  = Color(0.04, 0.08, 0.06, 0.85); rbdr = C_BORDER
+			else:
+				rbg  = Color(0.03, 0.05, 0.04, 0.7)
+				rbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.35)
+			draw_rect(rrow, rbg)
+			draw_rect(rrow, rbdr, false, 0.8)
+			if hovered and afford:
+				draw_rect(Rect2(rrow.position.x, rrow.position.y, 2.0, rrow.size.y),
+					C_ACCENT)
+			var ttxt := C_TEXT if afford else C_DIM
+			draw_string(font, Vector2(rx + 12, ry + 16),
+				str(item["label"]), HORIZONTAL_ALIGNMENT_LEFT,
+				int(RIGHT_W - 110), 10, ttxt)
+			var cost_str := "%d" % cost
+			var cost_col := C_ACCENT if afford else C_DIM
+			var cs_size := font.get_string_size(cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+			draw_string(font, Vector2(rx + RIGHT_W - 38 - cs_size.x, ry + 17),
+				cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, cost_col)
+			draw_string(font, Vector2(rx + RIGHT_W - 36, ry + 17),
+				"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+			_refit_btn_rects.append({"rect": rrow, "item": item})
+			ry += REFIT_ROW_H
+		if refit_items.size() > shown:
+			draw_string(font, Vector2(rx + 12, ry + 12),
+				"// +%d more" % (refit_items.size() - shown),
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+			ry += 14.0
+		ry += 6.0
+
+	# PURCHASE WINGS header — separates refit list from new-wing cards
+	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "PURCHASE WINGS")
 	ry += 22.0
 
 	# Visible scroll viewport spans from here down to the panel bottom edge.
@@ -616,11 +715,13 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 		row_idx += 1
 
 		var cost: int  = WING_COSTS[wtype]
-		var slots: int = WingData.BAY_SLOTS.get(wtype, 1)
+		var is_cap     := WingData.ESCORT_SLOTS.has(wtype)
+		var slots: int = WingData.ESCORT_SLOTS.get(wtype, 0) if is_cap \
+			else WingData.BAY_SLOTS.get(wtype, 1)
 		var min_class: int = WING_MIN_CLASS.get(wtype, 0)
 		var class_ok   := int(GameManager.carrier_class) >= min_class
 		var can_afford := GameManager.score >= cost
-		var has_bays   := bays_free >= slots
+		var has_bays   := (escorts_free >= slots) if is_cap else (bays_free >= slots)
 		var can_buy    := can_afford and has_bays and class_ok
 
 		# Only render rows fully inside the viewport. Scroll step is one row,
@@ -673,8 +774,9 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 		draw_string(font, Vector2(rx + 40, row_y + 32),
 			WING_ROLE.get(wtype, ""),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+		var slot_unit := "ESCORT" if is_cap else "BAY"
 		draw_string(font, Vector2(rx + 40, row_y + 46),
-			"%d BAY%s" % [slots, "S" if slots > 1 else ""],
+			"%d %s%s" % [slots, slot_unit, "S" if slots > 1 else ""],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
 
 		# Cost — right-aligned, large numeric, tiny PTS suffix
@@ -690,7 +792,7 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 		if not class_ok:
 			status_msg = "FLEET CARRIER REQ."
 		elif not has_bays and can_afford:
-			status_msg = "NO BAY SPACE"
+			status_msg = "NO ESCORT SPACE" if is_cap else "NO BAY SPACE"
 		elif not can_afford:
 			status_msg = "%d PTS SHORT" % (cost - GameManager.score)
 		if status_msg != "":
@@ -840,8 +942,15 @@ func _input(event: InputEvent) -> void:
 			if (_buy_btn_rects[wtype] as Rect2).has_point(p):
 				_buy_hover = wtype
 				break
+		var prev_rh := _refit_hover
+		_refit_hover = -1
+		for ri in _refit_btn_rects.size():
+			if ((_refit_btn_rects[ri] as Dictionary)["rect"] as Rect2).has_point(p):
+				_refit_hover = ri
+				break
 		if prev_lh != _launch_hover or prev_bh != _back_hover \
-				or prev_bh2 != _buy_hover or prev_uh != _upgrade_accept_hover:
+				or prev_bh2 != _buy_hover or prev_uh != _upgrade_accept_hover \
+				or prev_rh != _refit_hover:
 			queue_redraw()
 
 	if event is InputEventMouseButton and event.pressed and _shop_mode \
@@ -906,23 +1015,39 @@ func _handle_row_click(p: Vector2) -> void:
 			# RESERVE → STANDBY
 			reserve.erase(wing_idx)
 		else:
-			# STANDBY → DEPLOY (only if bays permit)
-			if _bays_used() + w.bay_slots_used() <= GameManager.carrier_bay_count():
-				deployed.append(wing_idx)
+			# STANDBY → DEPLOY (only if bay/escort budget permits)
+			if w.is_capital():
+				if _escorts_used() + w.escort_slots_used() <= GameManager.carrier_escort_count():
+					deployed.append(wing_idx)
+			else:
+				if _bays_used() + w.bay_slots_used() <= GameManager.carrier_bay_count():
+					deployed.append(wing_idx)
 		queue_redraw()
 		return
 
 
 func _handle_shop_click(p: Vector2) -> void:
+	# Refit rows take priority — they sit above the wing-purchase scroll area.
+	for ri in _refit_btn_rects.size():
+		var entry: Dictionary = _refit_btn_rects[ri]
+		if (entry["rect"] as Rect2).has_point(p):
+			_apply_refit(entry["item"] as Dictionary)
+			return
 	for wtype: int in _buy_btn_rects:
 		if not (_buy_btn_rects[wtype] as Rect2).has_point(p):
 			continue
 		var cost: int  = WING_COSTS.get(wtype, 999)
-		var slots: int = WingData.BAY_SLOTS.get(wtype, 1)
+		var is_cap     := WingData.ESCORT_SLOTS.has(wtype)
+		var slots: int = WingData.ESCORT_SLOTS.get(wtype, 0) if is_cap \
+			else WingData.BAY_SLOTS.get(wtype, 1)
 		if GameManager.score < cost:
 			return
-		if GameManager.carrier_bay_count() - _bays_used() < slots:
-			return
+		if is_cap:
+			if GameManager.carrier_escort_count() - _escorts_used() < slots:
+				return
+		else:
+			if GameManager.carrier_bay_count() - _bays_used() < slots:
+				return
 		_buy_wing(wtype, cost)
 		queue_redraw()
 		return
@@ -931,18 +1056,21 @@ func _handle_shop_click(p: Vector2) -> void:
 func _buy_wing(wtype: int, cost: int) -> void:
 	GameManager.score -= cost
 
-	# Find the next free bay index
-	var used_bays: Dictionary = {}
+	var is_cap := WingData.ESCORT_SLOTS.has(wtype)
+	# Find the next free bay/escort index (independent sequences)
+	var used_idx: Dictionary = {}
 	for w: WingData in GameManager.wings:
-		for b in w.bay_slots_used():
-			used_bays[w.bay_index + b] = true
-	var bay_cursor := 0
-	while used_bays.has(bay_cursor):
-		bay_cursor += 1
+		if w.is_capital() == is_cap:
+			var span: int = w.escort_slots_used() if is_cap else w.bay_slots_used()
+			for b in maxi(span, 1):
+				used_idx[w.bay_index + b] = true
+	var idx_cursor := 0
+	while used_idx.has(idx_cursor):
+		idx_cursor += 1
 
 	var w := WingData.new()
 	w.wing_type   = wtype as WingData.WingType
-	w.bay_index   = bay_cursor
+	w.bay_index   = idx_cursor
 	var range_arr: Array = WingData.STARTING_CRAFT.get(wtype, [2, 3])
 	var cnt: int = randi_range(range_arr[0], range_arr[1])
 	w.craft_count = cnt
@@ -962,10 +1090,14 @@ func _buy_wing(wtype: int, cost: int) -> void:
 
 	GameManager.wings.append(w)
 
-	# Auto-deploy if bay space allows
+	# Auto-deploy if budget allows
 	var new_idx := GameManager.wings.size() - 1
-	if _bays_used() + w.bay_slots_used() <= GameManager.carrier_bay_count():
-		GameManager.deployed_wing_indices.append(new_idx)
+	if w.is_capital():
+		if _escorts_used() + w.escort_slots_used() <= GameManager.carrier_escort_count():
+			GameManager.deployed_wing_indices.append(new_idx)
+	else:
+		if _bays_used() + w.bay_slots_used() <= GameManager.carrier_bay_count():
+			GameManager.deployed_wing_indices.append(new_idx)
 
 	print("[Loadout] Bought %s wing for %d pts." % [w.type_label(), cost])
 
@@ -974,12 +1106,96 @@ func _buy_wing(wtype: int, cost: int) -> void:
 # Helpers
 # ---------------------------------------------------------------------------
 
+func _build_refit_items() -> Array:
+	# One row per available refit action — refill missing craft, restore model
+	# variant, raise max-craft cap, replace KIA pilot.
+	var items: Array = []
+	for i in GameManager.wings.size():
+		var w: WingData = GameManager.wings[i]
+		# Refill craft (cost scales with missing count)
+		if w.craft_count < w.max_craft:
+			var missing: int = w.max_craft - w.craft_count
+			items.append({
+				"kind": "refill", "wing_idx": i,
+				"label": "[%s] Refill %d→%d craft" % [
+					w.type_label(), w.craft_count, w.max_craft],
+				"cost": COST_REFILL_PER_CRAFT * missing,
+			})
+		# Model upgrade
+		if w.model_variant > 0:
+			var mc: int = COST_MODEL_OUT_TO_CUR if w.model_variant == 1 \
+				else COST_MODEL_OBS_TO_OUT
+			var to_lbl: String = "Current" if w.model_variant == 1 else "Outdated"
+			items.append({
+				"kind": "model", "wing_idx": i,
+				"label": "[%s] Model: %s → %s" % [
+					w.type_label(), w.model_label(), to_lbl],
+				"cost": mc,
+			})
+		# +1 max_craft cap (bounded by STARTING_CRAFT max)
+		var cap: int = WingData.STARTING_CRAFT[w.wing_type][1]
+		if w.max_craft < cap:
+			items.append({
+				"kind": "cap", "wing_idx": i,
+				"label": "[%s] +1 max craft (%d/%d)" % [
+					w.type_label(), w.max_craft, cap],
+				"cost": COST_CRAFT_ADD,
+			})
+		# Replacement pilot
+		if w.pilot == null:
+			items.append({
+				"kind": "pilot", "wing_idx": i,
+				"label": "[%s] Assign replacement pilot" % w.type_label(),
+				"cost": COST_PILOT_REPLACE,
+			})
+	return items
+
+
+func _apply_refit(item: Dictionary) -> void:
+	var cost: int = item["cost"]
+	if GameManager.score < cost:
+		return
+	var idx: int = item["wing_idx"]
+	if idx < 0 or idx >= GameManager.wings.size():
+		return
+	GameManager.score -= cost
+	var w: WingData = GameManager.wings[idx]
+	match str(item["kind"]):
+		"refill":
+			w.craft_count = w.max_craft
+		"model":
+			w.model_variant = maxi(0, w.model_variant - 1)
+		"cap":
+			w.max_craft  += 1
+			w.craft_count = mini(w.craft_count + 1, w.max_craft)
+		"pilot":
+			var used_names: Dictionary = {}
+			var used_cs:    Dictionary = {}
+			for ow: WingData in GameManager.wings:
+				if ow.pilot:
+					used_names[ow.pilot.pilot_name] = true
+					used_cs[ow.pilot.callsign]      = true
+			var rng := RandomNumberGenerator.new()
+			rng.randomize()
+			w.pilot = GameManager._new_pilot(rng, used_names, used_cs)
+	queue_redraw()
+
+
 func _bays_used() -> int:
 	var total := 0
 	for i: int in GameManager.deployed_wing_indices:
 		total += (GameManager.wings[i] as WingData).bay_slots_used()
 	for i: int in GameManager.reserve_wing_indices:
 		total += (GameManager.wings[i] as WingData).bay_slots_used()
+	return total
+
+
+func _escorts_used() -> int:
+	var total := 0
+	for i: int in GameManager.deployed_wing_indices:
+		total += (GameManager.wings[i] as WingData).escort_slots_used()
+	for i: int in GameManager.reserve_wing_indices:
+		total += (GameManager.wings[i] as WingData).escort_slots_used()
 	return total
 
 

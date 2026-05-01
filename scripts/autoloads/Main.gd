@@ -7,7 +7,7 @@ const SCENE_BASE     := "res://scenes/BaseScreen.tscn"
 const SCENE_BRIEFING := "res://scenes/BriefingScreen.tscn"
 const SCENE_LOADOUT  := "res://scenes/LoadoutScreen.tscn"
 const SCENE_TACTICAL := "res://scenes/TacticalView.tscn"
-const SCENE_DEBRIEF  := "res://scenes/DebriedScreen.tscn"
+const SCENE_DEBRIEF  := "res://scenes/DebriefScreen.tscn"
 const SCENE_JUMP     := "res://scenes/JumpTransition.tscn"
 
 # Fade durations

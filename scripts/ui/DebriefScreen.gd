@@ -4,15 +4,12 @@ const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 
 # =============================================================================
-#  DebriedScreen — mission debrief + equipment shop
-#  Left panel : mission outcome, pilot / wing reports, war state changes
-#  Right panel: equipment shop (spend score on upgrades)
+#  DebriefScreen — mission debrief
+#  Single full-width panel: mission outcome, pilot / wing reports, war state.
+#  Refit/upgrades and shop now live in LoadoutScreen.
 # =============================================================================
 
-const LEFT_W    := 620.0
-const DIVIDER_X := 628.0
-const RIGHT_X   := 638.0
-const RIGHT_W   := 634.0
+const LEFT_W    := 1248.0   # full-width single panel — refit/upgrades moved to LoadoutScreen shop
 const SCREEN_H  := 720.0
 
 # ---------------------------------------------------------------------------
@@ -41,21 +38,10 @@ const C_BUY_BDR  := Color(0.28, 0.65, 1.00)
 const C_BUY_TXT  := Color(0.55, 0.85, 1.00)
 const C_BUY_CANT := Color(0.20, 0.22, 0.24)
 
-# Equipment costs
-const COST_MODEL_OBS_TO_OUT := 120   # obsolete → outdated
-const COST_MODEL_OUT_TO_CUR := 200   # outdated  → current
-const COST_CRAFT_ADD        := 180   # +1 max_craft
-const COST_PILOT_REPLACE    :=  80   # new pilot for empty slot
-
 # ---------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------
 var _data: Dictionary = {}
-
-# Shop
-var _shop_items: Array  = []   # [{text, cost, action: Callable}]
-var _shop_btns:  Array  = []   # Array[Rect2]
-var _shop_hover: int    = -1
 
 # Continue button
 var _btn_cont       := Rect2()
@@ -70,7 +56,6 @@ var _pulse := 0.0
 
 func _ready() -> void:
 	_data = GameManager.debrief_data
-	_rebuild_shop()
 	set_process_input(true)
 
 
@@ -91,9 +76,6 @@ func _draw() -> void:
 	var head_y := _draw_head(font)
 
 	_draw_left(font, head_y)
-	draw_line(Vector2(DIVIDER_X, head_y), Vector2(DIVIDER_X, SCREEN_H - 56),
-		C_BORDER, 1.5)
-	_draw_right(font, head_y)
 	_draw_continue(font)
 
 
@@ -275,87 +257,6 @@ func _draw_left(font: Font, y: float) -> void:
 
 
 # ---------------------------------------------------------------------------
-# Right panel — equipment shop
-# ---------------------------------------------------------------------------
-
-func _draw_right(font: Font, y: float) -> void:
-	_shop_btns.clear()
-
-	var px := RIGHT_X
-	var pw := RIGHT_W - 8.0
-
-	# REFIT panel — chrome + kv-band header
-	var panel_h := SCREEN_H - 56 - y - 12.0
-	_draw_panel_chrome(px, y, pw, panel_h)
-	_draw_kv_band(px, y, pw, "REFIT & UPGRADES")
-	var ry := y + 22.0
-
-	# Score header — kv-row
-	_stat_line(font, px, ry, pw, "AVAILABLE",
-		"%d PTS" % GameManager.score, C_ACCENT)
-	ry += 22.0
-	# Dashed inline divider
-	var dx := px + 8.0
-	while dx < px + pw - 8.0:
-		var x2 := minf(dx + 5.0, px + pw - 8.0)
-		draw_line(Vector2(dx, ry), Vector2(x2, ry), C_BORDER, 0.8)
-		dx += 9.0
-	ry += 10.0
-
-	if _shop_items.is_empty():
-		draw_string(font, Vector2(px + 12, ry + 14),
-			"// NO UPGRADES AVAILABLE",
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-		return
-
-	const ROW_H := 36.0
-	for i in _shop_items.size():
-		if ry + ROW_H > y + panel_h - 6.0:
-			break
-		var item: Dictionary = _shop_items[i]
-		var cost: int = item.get("cost", 0)
-		var can_afford := GameManager.score >= cost
-		var is_hover   := _shop_hover == i
-
-		# Row chrome — shop-item style
-		var row := Rect2(px + 6, ry, pw - 12, ROW_H - 4)
-		var rbg: Color
-		var rbdr: Color
-		if is_hover and can_afford:
-			rbg  = Color(0.10, 0.38, 0.22, 0.22)
-			rbdr = C_ACCENT
-		elif can_afford:
-			rbg  = Color(0.04, 0.08, 0.06, 0.85)
-			rbdr = C_BORDER
-		else:
-			rbg  = Color(0.03, 0.05, 0.04, 0.7)
-			rbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.35)
-		draw_rect(row, rbg)
-		draw_rect(row, rbdr, false, 0.8)
-		if is_hover and can_afford:
-			draw_rect(Rect2(row.position.x, row.position.y, 2.0, row.size.y), C_ACCENT)
-
-		# Item text
-		var item_col := C_TEXT if can_afford else C_DIM
-		draw_string(font, Vector2(px + 14, ry + 14),
-			item.get("text", ""), HORIZONTAL_ALIGNMENT_LEFT, pw - 100, 10, item_col)
-
-		# Cost (right-aligned, large) + tiny PTS suffix
-		var cost_str := "%d" % cost
-		var cost_col := C_ACCENT if can_afford else C_DIM
-		var cost_size := font.get_string_size(cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
-		draw_string(font, Vector2(px + pw - 38 - cost_size.x, ry + 16),
-			cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, cost_col)
-		draw_string(font, Vector2(px + pw - 38, ry + 16),
-			"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-
-		# Hidden BUY hit-rect — whole row hot-tracks
-		_shop_btns.append(row)
-
-		ry += ROW_H
-
-
-# ---------------------------------------------------------------------------
 # Continue button
 # ---------------------------------------------------------------------------
 
@@ -398,13 +299,7 @@ func _input(event: InputEvent) -> void:
 		var p: Vector2 = event.position
 		var prev_cont := _cont_hover
 		_cont_hover   = _btn_cont.has_point(p)
-		var prev_shop := _shop_hover
-		_shop_hover   = -1
-		for i in _shop_btns.size():
-			if _shop_btns[i].has_point(p):
-				_shop_hover = i
-				break
-		if prev_cont != _cont_hover or prev_shop != _shop_hover:
+		if prev_cont != _cont_hover:
 			queue_redraw()
 
 	if event is InputEventMouseButton and event.pressed \
@@ -413,95 +308,6 @@ func _input(event: InputEvent) -> void:
 		if _btn_cont.has_point(p):
 			get_node("/root/Main").go_to(GameManager.State.BASE)
 			return
-		for i in _shop_btns.size():
-			if _shop_btns[i].has_point(p):
-				var item: Dictionary = _shop_items[i]
-				if GameManager.score >= item.get("cost", 0):
-					(item.get("action") as Callable).call()
-				return
-
-
-# ---------------------------------------------------------------------------
-# Shop item builders
-# ---------------------------------------------------------------------------
-
-func _rebuild_shop() -> void:
-	_shop_items.clear()
-	for i in GameManager.wings.size():
-		var w: WingData = GameManager.wings[i]
-
-		# Model upgrade
-		if w.model_variant > 0:
-			var cost := COST_MODEL_OUT_TO_CUR if w.model_variant == 1 \
-				else COST_MODEL_OBS_TO_OUT
-			var to_lbl: String = ["Current", "Outdated"][w.model_variant - 1]
-			_shop_items.append({
-				"text":   "[%s]  Model: %s → %s" % [w.type_label(), w.model_label(), to_lbl],
-				"cost":   cost,
-				"action": func(): _buy_model(i),
-			})
-
-		# +1 max_craft (cap at STARTING_CRAFT max for this type)
-		var cap: int = WingData.STARTING_CRAFT[w.wing_type][1]
-		if w.max_craft < cap:
-			_shop_items.append({
-				"text":   "[%s]  +1 max craft  (%d / %d)" % [
-					w.type_label(), w.max_craft, cap],
-				"cost":   COST_CRAFT_ADD,
-				"action": func(): _buy_craft(i),
-			})
-
-		# Replace KIA / missing pilot
-		if w.pilot == null:
-			_shop_items.append({
-				"text":   "[%s]  Assign replacement pilot" % w.type_label(),
-				"cost":   COST_PILOT_REPLACE,
-				"action": func(): _buy_pilot(i),
-			})
-
-
-func _buy_model(wing_idx: int) -> void:
-	var w: WingData = GameManager.wings[wing_idx]
-	var cost := COST_MODEL_OUT_TO_CUR if w.model_variant == 1 else COST_MODEL_OBS_TO_OUT
-	if GameManager.score < cost:
-		return
-	GameManager.score -= cost
-	w.model_variant -= 1
-	print("[Debrief] Upgraded %s model to %s" % [w.type_label(), w.model_label()])
-	_rebuild_shop()
-	queue_redraw()
-
-
-func _buy_craft(wing_idx: int) -> void:
-	if GameManager.score < COST_CRAFT_ADD:
-		return
-	GameManager.score -= COST_CRAFT_ADD
-	var w: WingData = GameManager.wings[wing_idx]
-	w.max_craft   += 1
-	w.craft_count  = mini(w.craft_count + 1, w.max_craft)
-	print("[Debrief] Restored craft to %s (%d/%d)" % [
-		w.type_label(), w.craft_count, w.max_craft])
-	_rebuild_shop()
-	queue_redraw()
-
-
-func _buy_pilot(wing_idx: int) -> void:
-	if GameManager.score < COST_PILOT_REPLACE:
-		return
-	GameManager.score -= COST_PILOT_REPLACE
-	var used_names: Dictionary = {}
-	var used_cs: Dictionary = {}
-	for w in GameManager.wings:
-		if w.pilot:
-			used_names[w.pilot.pilot_name] = true
-			used_cs[w.pilot.callsign]      = true
-	var rng := RandomNumberGenerator.new()
-	rng.randomize()
-	GameManager.wings[wing_idx].pilot = GameManager._new_pilot(rng, used_names, used_cs)
-	var p: PilotData = GameManager.wings[wing_idx].pilot
-	print("[Debrief] New pilot assigned: %s '%s'" % [p.pilot_name, p.callsign])
-	_rebuild_shop()
-	queue_redraw()
 
 
 # ---------------------------------------------------------------------------

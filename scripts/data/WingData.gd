@@ -3,7 +3,8 @@ extends Resource
 
 enum WingType { SCOUT, FIGHTER, HEAVY_FIGHTER, BOMBER, GUNSHIP, SHUTTLE, RECON, FRIGATE, DESTROYER, CRUISER }
 
-# Bay slots consumed by each wing type
+# Bay slots consumed by each wing type (capitals fly alongside the carrier and
+# don't consume hangar bays — see ESCORT_SLOTS).
 const BAY_SLOTS: Dictionary = {
 	WingType.SCOUT:        1,
 	WingType.FIGHTER:      1,
@@ -12,9 +13,16 @@ const BAY_SLOTS: Dictionary = {
 	WingType.GUNSHIP:      2,
 	WingType.SHUTTLE:      1,
 	WingType.RECON:        1,
-	WingType.FRIGATE:      3,
-	WingType.DESTROYER:    4,
-	WingType.CRUISER:      6,
+	WingType.FRIGATE:      0,
+	WingType.DESTROYER:    0,
+	WingType.CRUISER:      0,
+}
+
+# Escort slots consumed by capital wings (separate budget from bays).
+const ESCORT_SLOTS: Dictionary = {
+	WingType.FRIGATE:      1,
+	WingType.DESTROYER:    2,
+	WingType.CRUISER:      3,
 }
 
 # Starting craft count range [min, max]
@@ -41,8 +49,18 @@ const STARTING_CRAFT: Dictionary = {
 @export var model_variant: int = 0
 
 
+func is_capital() -> bool:
+	return wing_type == WingType.FRIGATE \
+		or wing_type == WingType.DESTROYER \
+		or wing_type == WingType.CRUISER
+
+
 func bay_slots_used() -> int:
 	return BAY_SLOTS.get(wing_type, 1)
+
+
+func escort_slots_used() -> int:
+	return ESCORT_SLOTS.get(wing_type, 0)
 
 
 func stats_modifier() -> float:
