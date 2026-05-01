@@ -9,7 +9,10 @@ extends Node
 # =============================================================================
 
 const SAVE_PATH    := "user://save.json"
-const SAVE_VERSION := 1
+# v2: drops enemy_strength / friendly_strength from sectors. Strength is now
+# derived from enemy_fleet / friendly_fleet via SectorData.recompute_strength
+# on load. v1 saves are still readable — the floats on disk are ignored.
+const SAVE_VERSION := 2
 
 
 func has_save() -> bool:
@@ -91,9 +94,10 @@ func load_game() -> bool:
 		return false
 
 	var data: Dictionary = parsed
-	if data.get("version", 0) != SAVE_VERSION:
+	var ver: int = int(data.get("version", 0))
+	if ver != SAVE_VERSION and ver != 1:
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
-			data.get("version", 0), SAVE_VERSION])
+			ver, SAVE_VERSION])
 		return false
 
 	var g: Dictionary = data.get("game", {})
@@ -121,7 +125,9 @@ func load_game() -> bool:
 
 	WarStateManager.sectors.clear()
 	for sd in w.get("sectors", []):
-		WarStateManager.sectors.append(_des_sector(sd))
+		var s := _des_sector(sd)
+		s.recompute_strength()
+		WarStateManager.sectors.append(s)
 
 	print("[Save] Loaded — tick %d  score %d  %d sectors  %d wings" % [
 		WarStateManager.war_tick_count,
@@ -163,6 +169,8 @@ func _ser_wing(w: WingData) -> Dictionary:
 
 
 func _ser_sector(s: SectorData) -> Dictionary:
+	# enemy_strength / friendly_strength are derived from the fleet dicts and
+	# recomputed on load; not persisted (v2 schema).
 	return {
 		"sector_name":      s.sector_name,
 		"pos_x":            s.position.x,
@@ -173,8 +181,6 @@ func _ser_sector(s: SectorData) -> Dictionary:
 		"is_enemy_origin":  s.is_enemy_origin,
 		"enemy_fleet":      s.enemy_fleet.duplicate(),
 		"friendly_fleet":   s.friendly_fleet.duplicate(),
-		"enemy_strength":   s.enemy_strength,
-		"friendly_strength": s.friendly_strength,
 		"adjacent_indices": Array(s.adjacent_indices),
 	}
 
@@ -217,8 +223,8 @@ func _des_sector(d: Dictionary) -> SectorData:
 	s.strategic_value   = int(d.get("strategic_value", 1))
 	s.is_hq             = d.get("is_hq",            false)
 	s.is_enemy_origin   = d.get("is_enemy_origin",  false)
-	s.enemy_strength    = d.get("enemy_strength",    0.0)
-	s.friendly_strength = d.get("friendly_strength", 0.0)
+	# Strength floats are derived from fleets — recompute_strength runs after
+	# the fleet dicts are restored below.
 
 	# Fleet dicts — ensure integer values after JSON round-trip
 	var ef: Dictionary = d.get("enemy_fleet", {})
@@ -233,4 +239,6 @@ func _des_sector(d: Dictionary) -> SectorData:
 	for idx in d.get("adjacent_indices", []):
 		s.adjacent_indices.append(int(idx))
 
+	# Strength floats are derived from the fleet dicts (v2 schema).
+	s.recompute_strength()
 	return s

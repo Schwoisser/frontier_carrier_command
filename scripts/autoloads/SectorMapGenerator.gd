@@ -231,34 +231,42 @@ static func _rightmost(positions: Array[Vector2]) -> int:
 	return best
 
 
-static func _seed_friendly_fleet(s: SectorData, rng: RandomNumberGenerator,
+static func _seed_friendly_fleet(s: SectorData, _rng: RandomNumberGenerator,
 		dist: int, is_hq: bool) -> void:
-	if is_hq:
-		s.friendly_fleet = {"frigates": 1, "destroyers": 2, "cruisers": 1, "carriers": 1}
-	elif dist <= 1:
-		s.friendly_fleet = {"frigates": 1, "destroyers": rng.randi_range(1, 2),
-							"cruisers": 0, "carriers": 0}
-	else:
-		s.friendly_fleet = {"frigates": rng.randi_range(0, 1), "destroyers": rng.randi_range(0, 1),
-							"cruisers": 0, "carriers": 0}
+	# Cap-shaped initial fleet.
+	#   Anchor (HQ): 100 % of cap on every class.
+	#   1 hop away:  60 % rounded, all classes.
+	#   Further:     30 % on frigates only.
 	s.enemy_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.friendly_fleet = _cap_shaped_fleet(s, dist, is_hq)
 
 
-static func _seed_enemy_fleet(s: SectorData, rng: RandomNumberGenerator,
+static func _seed_enemy_fleet(s: SectorData, _rng: RandomNumberGenerator,
 		dist: int, is_origin: bool) -> void:
-	if is_origin:
-		s.enemy_fleet = {"frigates": 2, "destroyers": 2, "cruisers": 2, "carriers": 1}
-	elif dist <= 1:
-		s.enemy_fleet = {"frigates": 1, "destroyers": rng.randi_range(1, 2),
-						 "cruisers": rng.randi_range(0, 1), "carriers": 0}
-	else:
-		s.enemy_fleet = {"frigates": rng.randi_range(1, 2), "destroyers": rng.randi_range(0, 1),
-						 "cruisers": 0, "carriers": 0}
+	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.enemy_fleet = _cap_shaped_fleet(s, dist, is_origin)
+
+
+static func _seed_contested_fleet(s: SectorData, _rng: RandomNumberGenerator) -> void:
+	# Contested sectors start empty — fleets converge on them via migration.
+	s.enemy_fleet    = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
 	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
 
 
-static func _seed_contested_fleet(s: SectorData, rng: RandomNumberGenerator) -> void:
-	s.enemy_fleet    = {"frigates": rng.randi_range(0, 1), "destroyers": rng.randi_range(0, 1),
-						"cruisers": 0, "carriers": 0}
-	s.friendly_fleet = {"frigates": rng.randi_range(0, 1), "destroyers": rng.randi_range(0, 1),
-						"cruisers": 0, "carriers": 0}
+static func _cap_shaped_fleet(s: SectorData, dist: int, is_anchor: bool) -> Dictionary:
+	var caps: Dictionary = s.garrison_cap()
+	if is_anchor:
+		return _scale_caps(caps, 1.0, false)
+	elif dist <= 1:
+		return _scale_caps(caps, 0.6, false)
+	else:
+		return _scale_caps(caps, 0.3, true)
+
+
+static func _scale_caps(caps: Dictionary, frac: float, frigates_only: bool) -> Dictionary:
+	var out := {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	for k: String in caps:
+		if frigates_only and k != "frigates":
+			continue
+		out[k] = int(round(float(caps[k]) * frac))
+	return out

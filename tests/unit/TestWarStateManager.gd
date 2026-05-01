@@ -9,7 +9,7 @@ func run() -> void:
 	_test_ticks_for_damage()
 	_test_evaluate_flip()
 	_test_recompute_supply_tier()
-	_test_modify_strength()
+	_test_apply_mission_kills()
 	_test_count_control()
 
 
@@ -103,20 +103,30 @@ func _test_recompute_supply_tier() -> void:
 	wsm.free()
 
 
-func _test_modify_strength() -> void:
+func _test_apply_mission_kills() -> void:
+	# apply_mission_kills replaces the old _modify_strength: it decrements the
+	# sector's enemy_fleet by the killed counts and recomputes derived strength.
 	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
 	var s := SectorData.new()
-	s.friendly_strength = 5.0
-	s.enemy_strength    = 3.0
+	s.control = SectorData.SectorControl.ENEMY
+	s.enemy_fleet = {"frigates": 3, "destroyers": 2, "cruisers": 1, "carriers": 0}
+	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.recompute_strength()
+	wsm.sectors = [s]
 
-	wsm._modify_strength(s, true,  2.0)
-	approx("add 2 to friendly", s.friendly_strength, 7.0)
+	wsm.apply_mission_kills(0, {"frigates": 1, "destroyers": 1})
+	eq("apply_mission_kills decrements frigates",   int(s.enemy_fleet["frigates"]),   2)
+	eq("apply_mission_kills decrements destroyers", int(s.enemy_fleet["destroyers"]), 1)
+	# Strength: 2*1 + 1*2 + 1*4 = 8.0
+	approx("apply_mission_kills recomputes strength", s.enemy_strength, 8.0)
 
-	wsm._modify_strength(s, false, -1.0)
-	approx("subtract 1 from enemy (floor 0)", s.enemy_strength, 2.0)
+	# Floor at zero
+	wsm.apply_mission_kills(0, {"frigates": 99})
+	eq("apply_mission_kills floors at 0", int(s.enemy_fleet["frigates"]), 0)
 
-	wsm._modify_strength(s, false, -99.0)
-	approx("enemy floor at 0.0", s.enemy_strength, 0.0)
+	# Out-of-range index is a no-op
+	wsm.apply_mission_kills(99, {"frigates": 1})
+	eq("apply_mission_kills oob is no-op", int(s.enemy_fleet["destroyers"]), 1)
 	wsm.free()
 
 

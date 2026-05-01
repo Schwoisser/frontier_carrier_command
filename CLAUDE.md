@@ -58,11 +58,56 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 
 ## War Simulation
 
+Sector fleets are the source of truth. Each `SectorData` carries
+`enemy_fleet` and `friendly_fleet` dicts (`frigates / destroyers / cruisers /
+carriers`); `enemy_strength` / `friendly_strength` are *derived only* via
+`recompute_strength()` (weights F×1, D×2, C×4, K×6). No code path writes the
+strength floats directly.
+
+**Per-sector soft cap** (`SectorData.garrison_cap()`):
+
+```
+caps = {
+	frigates:   strategic_value * 2,
+	destroyers: strategic_value,
+	cruisers:   max(0, strategic_value - 1),
+	carriers:   1 if strategic_value >= 4 else 0,
+}
+# HQ / enemy_origin: +1 cruiser, ensure at least 1 carrier slot
+```
+
+**Per-tick production** (`WarStateManager._produce_fleets()`): every
+controlled sector gets `production_points = strategic_value * 2`. Spent
+cheapest-first against under-cap classes using
+`{frigates:1, destroyers:2, cruisers:4, carriers:8}`. Contested sectors
+produce nothing. SV1 sectors fill their 2-frigate cap in one tick and a
+destroyer the next; SV4–5 sectors saturate cheaper classes first then
+eventually produce a carrier (cost 8) once they free a 10-pt budget.
+
+**Migration** (`_migrate_to_front()`): for each contested sector, every
+adjacent same-side sector with at least 1 frigate transfers 1 frigate
+forward (one transfer per donor per tick). Only frigates migrate — capitals
+stay anchored.
+
+**Mission casualties** feed back via
+`WarStateManager.apply_mission_kills(sector_idx, killed)`, called by
+`GameManager.return_to_base(hull, sector_idx, enemy_killed)` *before* the
+war tick. `TacticalView` increments `_enemy_killed_by_class` whenever an
+enemy capital dies (mapped via `_ENEMY_TYPE_TO_CLASS`). The dict is also
+stashed in `debrief_data["enemy_killed"]` for DebriefScreen's "ENEMY
+DESTROYED" stat row.
+
+Tick order each war tick: `_produce_fleets` → `_migrate_to_front` →
+`_resolve_pressure` (flip eval) → `_recompute_supply_tier` → `_check_hq`.
+
 - Ticks on `return_to_base()` — tick count scales with carrier hull damage
   - 90–100% hull → 1 tick, 60–89% → 2, 30–59% → 4, <30% → 7
-- Enemy expands toward high-value sectors; sectors flip when strength imbalance hits threshold
+- Sectors flip when one side's strength exceeds the other × `FLIP_RATIO` (1.8)
 - `supply_tier` derived from sectors held; affects replacement model quality
 - Losing HQ sector = game over
+
+`enemy_fleet` / `friendly_fleet` are persisted by `SaveManager` (v2 schema);
+strength floats are recomputed on load and not written.
 
 ## Carrier Progression
 
@@ -236,6 +281,15 @@ Per-class `accel` and `turn_rate` live in `WING_STATS` (`[speed, atk, def, range
 Friendly engagement uses `_engage_target(wing, target, delta)` — approach until within `1.1 × _best_cannon_range(wing)`, then `_orbit_target` at `0.85 × cannon_range`. Direction alternates by `wing_idx` parity so a flight doesn't stack on the same orbit angle. The combination of turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
 
 `velocity`, `accel`, `turn_rate` are mission-only state (like ordnance counters). Not persisted in saves. `_launch_wing` zeroes `velocity` so a re-launched wing doesn't carry pre-dock momentum.
+
+## Hazards
+
+Each mission scatters 2–4 **nebulas** and 1–3 **asteroid fields** across the tactical arena (carrier corridor `x < 1300` is kept clear). Generated in `_spawn_hazards()`, stored in `_hazards: Array` as dicts (`{kind, center, radius, ...}`). Mission-only — not persisted.
+
+- **Nebulas**: irregular gas-cloud blobs (union of overlapping circles). Sensor range is multiplied by `NEBULA_SENSOR_MULT = 0.5` for both teams when either the observer or target is inside one. `_in_nebula(pos)` is the lookup.
+- **Asteroid fields**: circular regions of small dot blips. Capitals (player carrier, escort wings FRIGATE/DESTROYER/CRUISER, enemy frigate/destroyer/cruiser/carrier — checked by `_is_capital`) get a strong repulsion push in `_apply_separation` whenever they enter the field's radius (+`ASTEROID_PUSH_MARGIN`). Small craft fly through unimpeded.
+
+Hazards are drawn early in `_draw_world` (after grid, before units) and shown faintly on the minimap.
 
 ## Fog of War (last-known)
 

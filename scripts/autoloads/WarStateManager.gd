@@ -14,9 +14,18 @@ var campaign_seed: int = 0
 var campaign_size: int = 30      # number of sectors
 
 # Thresholds for sector control flip
-const FLIP_RATIO      := 1.8    # attacker needs this multiple of strength to flip
-const ENEMY_REINFORCE := 0.4    # enemy adds this fraction of strength per tick near origin
-const FRIENDLY_REINFORCE_BASE := 0.3  # friendly reinforcement at tier 4
+const FLIP_RATIO := 1.8          # attacker needs this multiple of strength to flip
+
+# Production cost per ship class (production points spent at the sector tick).
+const PRODUCTION_COSTS := {
+	"frigates":   1,
+	"destroyers": 2,
+	"cruisers":   4,
+	"carriers":   8,
+}
+# Cheapest-first order — used by _produce_for_sector.
+const PRODUCTION_ORDER: Array = ["frigates", "destroyers", "cruisers", "carriers"]
+
 
 func start_campaign(size: int, seed_val: int) -> void:
 	campaign_size = size
@@ -30,8 +39,8 @@ func start_campaign(size: int, seed_val: int) -> void:
 func tick(times: int = 1) -> void:
 	for _t in times:
 		war_tick_count += 1
-		_enemy_reinforces()
-		_friendly_reinforces()
+		_produce_fleets()
+		_migrate_to_front()
 		_resolve_pressure()
 		_recompute_supply_tier()
 		_check_hq()
@@ -51,21 +60,33 @@ func ticks_for_damage(hull_pct: float) -> int:
 	else:                 return 7
 
 
-func apply_mission_result(sector_idx: int, friendly_delta: float, enemy_delta: float) -> void:
+# Apply mission kill totals to the sector's enemy_fleet, floored at zero.
+# Called by GameManager.return_to_base before tick().
+func apply_mission_kills(sector_idx: int, killed: Dictionary) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size():
+		return
 	var s: SectorData = sectors[sector_idx]
-	_modify_strength(s, true,  friendly_delta)
-	_modify_strength(s, false, enemy_delta)
+	for k: String in killed:
+		var have: int = int(s.enemy_fleet.get(k, 0))
+		var lost: int = int(killed[k])
+		s.enemy_fleet[k] = maxi(0, have - lost)
 	s.recompute_strength()
 	_evaluate_flip(sector_idx)
-	_recompute_supply_tier()
 
 
 func sector_summary(idx: int) -> String:
 	var s: SectorData = sectors[idx]
-	return "[%s] %s | %s | E:%.1f F:%.1f | Threat:%s | Links:%s" % [
+	return "[%s] %s | %s | F:%d D:%d C:%d K:%d vs F:%d D:%d C:%d K:%d | Threat:%s | Links:%s" % [
 		s.control_label(), s.sector_name,
 		"HQ" if s.is_hq else ("ORIGIN" if s.is_enemy_origin else ""),
-		s.enemy_strength, s.friendly_strength,
+		int(s.friendly_fleet.get("frigates",   0)),
+		int(s.friendly_fleet.get("destroyers", 0)),
+		int(s.friendly_fleet.get("cruisers",   0)),
+		int(s.friendly_fleet.get("carriers",   0)),
+		int(s.enemy_fleet.get("frigates",   0)),
+		int(s.enemy_fleet.get("destroyers", 0)),
+		int(s.enemy_fleet.get("cruisers",   0)),
+		int(s.enemy_fleet.get("carriers",   0)),
 		s.threat_level(),
 		str(s.adjacent_indices)
 	]
@@ -78,33 +99,80 @@ func print_war_map() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Private
+# Production
 # ---------------------------------------------------------------------------
 
-func _enemy_reinforces() -> void:
-	# Enemy pushes strength outward from enemy_origin each tick
+func _produce_fleets() -> void:
+	for s: SectorData in sectors:
+		match s.control:
+			SectorData.SectorControl.FRIENDLY:
+				_produce_for_sector(s, true)
+			SectorData.SectorControl.ENEMY:
+				_produce_for_sector(s, false)
+			# Contested: no production
+
+
+func _produce_for_sector(s: SectorData, friendly_side: bool) -> void:
+	var fleet: Dictionary = s.friendly_fleet if friendly_side else s.enemy_fleet
+	var caps: Dictionary = s.garrison_cap()
+	# Budget = strategic_value * 2. SV5 (10 pts) can afford a carrier (8) once
+	# its cheaper classes saturate; SV1 (2 pts) can fill its 2-frigate cap in
+	# a single tick.
+	var points: int = s.strategic_value * 2
+
+	while points > 0:
+		var picked := ""
+		# Cheapest-first scan; pick the first class that's under cap and affordable.
+		for k: String in PRODUCTION_ORDER:
+			var cost: int = int(PRODUCTION_COSTS[k])
+			if cost > points:
+				continue
+			if int(fleet.get(k, 0)) >= int(caps.get(k, 0)):
+				continue
+			picked = k
+			break
+		if picked == "":
+			break
+		fleet[picked] = int(fleet.get(picked, 0)) + 1
+		points -= int(PRODUCTION_COSTS[picked])
+
+	s.recompute_strength()
+
+
+# ---------------------------------------------------------------------------
+# Migration — frontline pull
+# ---------------------------------------------------------------------------
+
+func _migrate_to_front() -> void:
+	# For each contested sector, each adjacent same-side sector that has at
+	# least one frigate transfers 1 frigate forward (one transfer per donor).
 	for i in sectors.size():
-		var s: SectorData = sectors[i]
-		if s.control != SectorData.SectorControl.ENEMY:
+		var target: SectorData = sectors[i]
+		if target.control != SectorData.SectorControl.CONTESTED:
 			continue
-		var reinforce := s.enemy_strength * ENEMY_REINFORCE
-		# Bleed a fraction into adjacent contested/friendly sectors
-		for nb_idx in s.adjacent_indices:
-			var nb: SectorData = sectors[nb_idx]
-			if nb.control != SectorData.SectorControl.ENEMY:
-				nb.enemy_strength += reinforce * 0.3
-				nb.recompute_strength()
+		for nb_idx in target.adjacent_indices:
+			var donor: SectorData = sectors[nb_idx]
+			match donor.control:
+				SectorData.SectorControl.FRIENDLY:
+					_transfer_frigate(donor, target, true)
+				SectorData.SectorControl.ENEMY:
+					_transfer_frigate(donor, target, false)
 
 
-func _friendly_reinforces() -> void:
-	var rate := FRIENDLY_REINFORCE_BASE * (supply_tier / 4.0)
-	for i in sectors.size():
-		var s: SectorData = sectors[i]
-		if s.control != SectorData.SectorControl.FRIENDLY:
-			continue
-		s.friendly_strength += s.friendly_strength * rate
-		s.recompute_strength()
+func _transfer_frigate(donor: SectorData, target: SectorData, friendly_side: bool) -> void:
+	var donor_fleet: Dictionary = donor.friendly_fleet if friendly_side else donor.enemy_fleet
+	var target_fleet: Dictionary = target.friendly_fleet if friendly_side else target.enemy_fleet
+	if int(donor_fleet.get("frigates", 0)) <= 0:
+		return
+	donor_fleet["frigates"] = int(donor_fleet["frigates"]) - 1
+	target_fleet["frigates"] = int(target_fleet.get("frigates", 0)) + 1
+	donor.recompute_strength()
+	target.recompute_strength()
 
+
+# ---------------------------------------------------------------------------
+# Pressure / flip resolution
+# ---------------------------------------------------------------------------
 
 func _resolve_pressure() -> void:
 	for i in sectors.size():
@@ -165,10 +233,3 @@ func _count_control(c: int) -> int:
 		if s.control == c:
 			n += 1
 	return n
-
-
-func _modify_strength(s: SectorData, friendly: bool, delta: float) -> void:
-	if friendly:
-		s.friendly_strength = maxf(0.0, s.friendly_strength + delta)
-	else:
-		s.enemy_strength = maxf(0.0, s.enemy_strength + delta)

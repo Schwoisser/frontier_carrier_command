@@ -159,7 +159,24 @@ func _draw_left(font: Font, y: float) -> void:
 		"%.0f%%" % (hull_pct * 100.0), hull_col); sy += 18
 	var losses: int = int(_data.get("friendly_losses", 0))
 	_stat_line(font, px, sy, pw, "FRIENDLY LOSSES",
-		"%d" % losses, C_DANGER if losses > 0 else C_TEXT)
+		"%d" % losses, C_DANGER if losses > 0 else C_TEXT); sy += 18
+	var killed: Dictionary = _data.get("enemy_killed", {})
+	var k_total: int = (int(killed.get("frigates", 0))
+		+ int(killed.get("destroyers", 0))
+		+ int(killed.get("cruisers", 0))
+		+ int(killed.get("carriers", 0)))
+	var k_str: String
+	if k_total == 0:
+		k_str = "NONE"
+	else:
+		var parts: Array = []
+		if int(killed.get("frigates", 0))   > 0: parts.append("%dF" % int(killed["frigates"]))
+		if int(killed.get("destroyers", 0)) > 0: parts.append("%dD" % int(killed["destroyers"]))
+		if int(killed.get("cruisers", 0))   > 0: parts.append("%dC" % int(killed["cruisers"]))
+		if int(killed.get("carriers", 0))   > 0: parts.append("%dK" % int(killed["carriers"]))
+		k_str = " ".join(parts)
+	_stat_line(font, px, sy, pw, "ENEMY DESTROYED", k_str,
+		C_ACCENT if k_total > 0 else C_DIM)
 
 	# WING PERFORMANCE panel
 	var wp_y := y + outcomes_h + 12.0

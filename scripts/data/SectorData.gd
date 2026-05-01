@@ -37,6 +37,30 @@ func recompute_strength() -> void:
 	friendly_strength = _fleet_strength(friendly_fleet)
 
 
+# Per-class garrison cap derived from strategic_value (1–5).
+# Anchor sectors (HQ / enemy origin) get a small bonus on the heavies.
+func garrison_cap() -> Dictionary:
+	var base: int = strategic_value
+	var caps := {
+		"frigates":   base * 2,
+		"destroyers": base,
+		"cruisers":   maxi(0, base - 1),
+		"carriers":   1 if base >= 4 else 0,
+	}
+	if is_hq or is_enemy_origin:
+		caps["cruisers"] = int(caps["cruisers"]) + 1
+		caps["carriers"] = maxi(int(caps["carriers"]), 1)
+	return caps
+
+
+func is_at_cap(fleet: Dictionary) -> bool:
+	var caps := garrison_cap()
+	for k: String in caps:
+		if int(fleet.get(k, 0)) < int(caps[k]):
+			return false
+	return true
+
+
 func has_friendly_adjacent(sectors: Array) -> bool:
 	for idx in adjacent_indices:
 		if sectors[idx].control == SectorControl.FRIENDLY:

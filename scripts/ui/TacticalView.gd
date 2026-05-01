@@ -342,6 +342,33 @@ var _flashes: Array = []
 var _explosions: Array = []   # [{pos, ttl, life, scale, capital, debris[]}]
 var _jump_flashes: Array = [] # [{pos, ttl, life}] — F8 jump-in flash
 
+# Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
+# (impassable to capitals, traversable by small craft). Mission-only state.
+# Schema:
+#   Nebula:        {kind: "nebula",   center: Vector2, radius: float, blobs: Array}
+#                  blobs := [{off: Vector2, r: float}]  (overlapping circle union)
+#   AsteroidField: {kind: "asteroid", center: Vector2, radius: float, rocks: Array}
+#                  rocks := [{off: Vector2, r: float}]  (individual asteroid blips)
+var _hazards: Array = []
+const NEBULA_SENSOR_MULT  := 0.5     # detect range multiplier inside any nebula
+const ASTEROID_PUSH_MARGIN := 24.0   # extra repulsion buffer outside the field rim
+
+# Enemy capital ships destroyed during this mission (per class). Reported back
+# to WarStateManager via GameManager.return_to_base on RTB so the sector's
+# enemy_fleet decrements directly.
+var _enemy_killed_by_class: Dictionary = {
+	"frigates":   0,
+	"destroyers": 0,
+	"cruisers":   0,
+	"carriers":   0,
+}
+const _ENEMY_TYPE_TO_CLASS := {
+	"frigate":   "frigates",
+	"destroyer": "destroyers",
+	"cruiser":   "cruisers",
+	"carrier":   "carriers",
+}
+
 # Cannon tracers — short fading lines from shooter to target at fire-time.
 # Each: {from: Vector2, to: Vector2, ttl: float, life: float, col: Color}
 var _tracers: Array = []
@@ -594,11 +621,18 @@ func _update_visibility() -> void:
 			continue
 		if _visible_enemy_ids.has(enemy.id):
 			continue
+		var enemy_in_neb := _in_nebula(enemy.position)
 		for friendly: TUnit in _units.values():
 			if friendly.team != 0 or friendly.hull <= 0.0 or friendly.docked:
 				continue
-			if friendly.detect_range > 0.0 and \
-					friendly.position.distance_to(enemy.position) <= friendly.detect_range:
+			if friendly.detect_range <= 0.0:
+				continue
+			# Nebulas obscure both ways: half sensor range if either party is
+			# inside the cloud.
+			var eff_range: float = friendly.detect_range
+			if enemy_in_neb or _in_nebula(friendly.position):
+				eff_range *= NEBULA_SENSOR_MULT
+			if friendly.position.distance_to(enemy.position) <= eff_range:
 				_visible_enemy_ids[enemy.id] = true
 				break
 	# Update last-known positions for all currently visible enemies
@@ -630,6 +664,9 @@ func _draw_world() -> void:
 	# Background
 	draw_rect(Rect2(0, 0, 1280, 720), C_BG)
 	_draw_grid()
+
+	# Map hazards (drawn early so units render on top)
+	_draw_hazards()
 
 	# Scan zone
 	if _scan_center != Vector2.ZERO:
@@ -1589,6 +1626,7 @@ func _spawn_all() -> void:
 	_spawn_carrier()
 	_spawn_wings()
 	_setup_jump_points()
+	_spawn_hazards()
 	_encounter_timer = 180.0
 
 	var fleet := _mission.enemy_fleet_snapshot if _mission \
@@ -2075,6 +2113,17 @@ func _apply_separation(delta: float) -> void:
 			var min_d := ra + _separation_radius(b)
 			if d > 0.01 and d < min_d:
 				nudge += off.normalized() * (min_d - d)
+		# Asteroid fields repel capitals only; small craft fly through freely.
+		if _is_capital(a):
+			for h in _hazards:
+				if String(h["kind"]) != "asteroid":
+					continue
+				var hc: Vector2 = h["center"]
+				var hr: float   = float(h["radius"]) + ASTEROID_PUSH_MARGIN
+				var off2 := a.position - hc
+				var d2 := off2.length()
+				if d2 > 0.01 and d2 < hr:
+					nudge += off2.normalized() * (hr - d2) * 1.6
 		if nudge != Vector2.ZERO:
 			var max_push := a.speed * 0.6
 			a.velocity += nudge.limit_length(max_push * delta * 4.0)
@@ -2232,6 +2281,9 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 		defender.hull = 0.0
 		attacker.kills += 1
 		_spawn_explosion(defender)
+		if defender.team == 1 and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
+			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
+			_enemy_killed_by_class[k] = int(_enemy_killed_by_class[k]) + 1
 		print("[Tactical] %s destroyed (team %d, primary=%s)" % [
 			defender.unit_type, defender.team,
 			str(defender.is_primary_target)
@@ -2524,7 +2576,9 @@ func _finish() -> void:
 		_units[_carrier_id].hull if _carrier_id in _units else 0.2,
 		0.05, 1.0
 	)
-	GameManager.return_to_base(final_hull)   # also sets hull → 1.0
+	var sector_idx: int = _mission.target_sector_idx if _mission else -1
+	GameManager.return_to_base(final_hull, sector_idx,
+		_enemy_killed_by_class.duplicate())   # also sets hull → 1.0
 
 	# ── 5. Diff sector changes ────────────────────────────────────────────
 	var sector_changes: Array = []
@@ -2550,6 +2604,7 @@ func _finish() -> void:
 		"supply_tier":     WarStateManager.supply_tier,
 		"supply_tier_before": tier_before,
 		"war_ticks":       WarStateManager.war_tick_count,
+		"enemy_killed":    _enemy_killed_by_class.duplicate(),
 	}
 
 	get_node("/root/Main").go_to(GameManager.State.DEBRIEF)
@@ -2571,6 +2626,86 @@ func _draw_grid() -> void:
 			draw_circle(sp, 1.2, C_GRID)
 			y += GRID_STEP
 		x += GRID_STEP
+
+
+func _draw_hazards() -> void:
+	# Nebulas first (gas clouds), then asteroid fields on top.
+	for h in _hazards:
+		var kind: String = h["kind"]
+		var center: Vector2 = h["center"]
+		var radius: float   = h["radius"]
+		var csp := w2s(center)
+		# Cull hazards whose bounding circle is fully off-screen.
+		if csp.x + radius * cam_zoom < -40.0 or csp.x - radius * cam_zoom > 1320.0:
+			continue
+		if csp.y + radius * cam_zoom < -40.0 or csp.y - radius * cam_zoom > 760.0:
+			continue
+		if kind == "nebula":
+			_draw_nebula(h)
+		elif kind == "asteroid":
+			_draw_asteroid_field(h)
+
+
+func _draw_nebula(h: Dictionary) -> void:
+	var center: Vector2 = h["center"]
+	# Soft greenish-purple gas — three layered hues so it reads as gas, not fog.
+	var fill_a := Color(0.18, 0.42, 0.55, 0.10)
+	var fill_b := Color(0.32, 0.18, 0.50, 0.08)
+	var rim    := Color(0.45, 0.78, 0.92, 0.55)
+	for b in h["blobs"]:
+		var bp: Vector2 = center + (b["off"] as Vector2)
+		var br: float = float(b["r"])
+		var bsp := w2s(bp)
+		var sr := br * cam_zoom
+		# Two filled passes for layered colour
+		draw_circle(bsp, sr,        fill_a)
+		draw_circle(bsp, sr * 0.70, fill_b)
+	# Dashed rim along each blob's perimeter (subtle — keeps "gas not fortress")
+	for b in h["blobs"]:
+		var bp: Vector2 = center + (b["off"] as Vector2)
+		var br: float = float(b["r"])
+		var bsp := w2s(bp)
+		var sr := br * cam_zoom
+		var dash_n := 36
+		for k in dash_n:
+			if k % 2 == 1:
+				continue
+			var a0 := TAU * float(k) / float(dash_n)
+			var a1 := TAU * float(k + 1) / float(dash_n)
+			draw_arc(bsp, sr, a0, a1, 4, rim, 1.0)
+
+
+func _draw_asteroid_field(h: Dictionary) -> void:
+	var center: Vector2 = h["center"]
+	var radius: float   = h["radius"]
+	var csp := w2s(center)
+	# Faint dashed boundary so the player can see the no-go zone for capitals.
+	var rim := Color(0.52, 0.42, 0.28, 0.55)
+	var dash_n := 64
+	for k in dash_n:
+		if k % 2 == 1:
+			continue
+		var a0 := TAU * float(k) / float(dash_n)
+		var a1 := TAU * float(k + 1) / float(dash_n)
+		draw_arc(csp, radius * cam_zoom, a0, a1, 3, rim, 1.0)
+	# Individual asteroid blips — flat ochre dots
+	var rock_col      := Color(0.70, 0.58, 0.38, 0.95)
+	var rock_dim      := Color(0.50, 0.42, 0.28, 0.85)
+	for r in h["rocks"]:
+		var rp: Vector2 = center + (r["off"] as Vector2)
+		var rsp := w2s(rp)
+		# Skip rocks well outside the screen
+		if rsp.x < -8.0 or rsp.x > 1288.0 or rsp.y < -8.0 or rsp.y > 728.0:
+			continue
+		var rad: float = float(r["r"]) * cam_zoom
+		draw_circle(rsp, rad, rock_col)
+		# Tiny shadow dot offset by 1 px gives the field a textured look
+		draw_circle(rsp + Vector2(0.6, 0.6), maxf(0.5, rad * 0.55), rock_dim)
+	# Centre tag
+	if cam_zoom >= 0.4:
+		draw_string(ThemeDB.fallback_font, csp + Vector2(-22, -radius * cam_zoom - 6),
+			"AST FIELD", HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+			Color(rim.r, rim.g, rim.b, 0.75))
 
 
 func _draw_waypoints(carrier: TUnit) -> void:
@@ -3318,6 +3453,20 @@ func _draw_minimap(font: Font) -> void:
 	draw_rect(Rect2(MM_X - 1, MM_Y - 1, MM_W + 2, MM_H + 2), C_HUD_BDR)
 	draw_rect(Rect2(MM_X, MM_Y, MM_W, MM_H), C_HUD_BG)
 
+	# Hazards beneath units
+	for h in _hazards:
+		var hc: Vector2 = h["center"]
+		var hr: float   = h["radius"]
+		var mx := MM_X + (hc.x / WORLD_W) * MM_W
+		var my := MM_Y + (hc.y / WORLD_H) * MM_H
+		var mr := (hr / WORLD_W) * MM_W
+		if String(h["kind"]) == "nebula":
+			draw_circle(Vector2(mx, my), mr, Color(0.45, 0.78, 0.92, 0.18))
+		else:
+			draw_circle(Vector2(mx, my), mr, Color(0.70, 0.58, 0.38, 0.30))
+			draw_arc(Vector2(mx, my), mr, 0.0, TAU, 16,
+				Color(0.70, 0.58, 0.38, 0.65), 0.6)
+
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
 			continue
@@ -3609,6 +3758,99 @@ func _setup_jump_points() -> void:
 	for i in count:
 		var y := WORLD_H * (float(i + 1) / float(count + 1))
 		_jump_points.append(Vector2(WORLD_W - 80.0, y))
+
+
+# ---------------------------------------------------------------------------
+# Hazards (nebulas + asteroid fields)
+# ---------------------------------------------------------------------------
+
+func _spawn_hazards() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	# Carrier corridor (left ~1200 px) is hazard-free so the carrier never
+	# spawns inside one. Right edge is also clear so jump-points read clean.
+	var x_min := 1300.0
+	var x_max := WORLD_W - 400.0
+	var y_min := 400.0
+	var y_max := WORLD_H - 400.0
+
+	var nebula_count := rng.randi_range(2, 4)
+	for _i in nebula_count:
+		var center := Vector2(rng.randf_range(x_min, x_max), rng.randf_range(y_min, y_max))
+		if not _hazard_spot_clear(center, 700.0):
+			continue
+		var radius := rng.randf_range(420.0, 720.0)
+		var blobs: Array = []
+		var blob_n := rng.randi_range(5, 9)
+		for _b in blob_n:
+			var off := Vector2(cos(rng.randf() * TAU), sin(rng.randf() * TAU)) \
+				* rng.randf_range(0.0, radius * 0.55)
+			var r := rng.randf_range(radius * 0.45, radius * 0.85)
+			blobs.append({"off": off, "r": r})
+		_hazards.append({
+			"kind": "nebula",
+			"center": center,
+			"radius": radius,
+			"blobs": blobs,
+		})
+
+	var field_count := rng.randi_range(1, 3)
+	for _i in field_count:
+		var center := Vector2(rng.randf_range(x_min, x_max), rng.randf_range(y_min, y_max))
+		if not _hazard_spot_clear(center, 600.0):
+			continue
+		var radius := rng.randf_range(260.0, 460.0)
+		var rocks: Array = []
+		var rock_n := int(radius * 0.18)
+		for _r in rock_n:
+			# Bias toward edges for visual density
+			var ang := rng.randf() * TAU
+			var dist := sqrt(rng.randf()) * radius
+			rocks.append({
+				"off": Vector2(cos(ang), sin(ang)) * dist,
+				"r":   rng.randf_range(1.4, 3.6),
+			})
+		_hazards.append({
+			"kind": "asteroid",
+			"center": center,
+			"radius": radius,
+			"rocks": rocks,
+		})
+
+
+func _hazard_spot_clear(center: Vector2, min_sep: float) -> bool:
+	for h in _hazards:
+		var hc: Vector2 = h["center"]
+		var hr: float   = h["radius"]
+		if center.distance_to(hc) < min_sep + hr:
+			return false
+	return true
+
+
+func _in_nebula(pos: Vector2) -> bool:
+	for h in _hazards:
+		if String(h["kind"]) != "nebula":
+			continue
+		var c: Vector2 = h["center"]
+		# Outer sphere check first; then per-blob for the irregular silhouette.
+		if pos.distance_squared_to(c) > pow(float(h["radius"]) * 1.05, 2.0):
+			continue
+		for b in h["blobs"]:
+			if pos.distance_squared_to(c + (b["off"] as Vector2)) < pow(float(b["r"]), 2.0):
+				return true
+	return false
+
+
+func _is_capital(u: TUnit) -> bool:
+	if u.is_carrier:
+		return true
+	if u.team == 1 and (u.unit_type == "carrier" or u.unit_type == "cruiser"
+			or u.unit_type == "destroyer" or u.unit_type == "frigate"):
+		return true
+	if u.is_wing and (u.unit_type == "FRIGATE" or u.unit_type == "DESTROYER"
+			or u.unit_type == "CRUISER"):
+		return true
+	return false
 
 
 func _spawn_intercept(fleet: Dictionary) -> void:

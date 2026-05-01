@@ -86,8 +86,12 @@ func new_campaign(sector_count: int, seed_val: int) -> void:
 # Flow control
 # ---------------------------------------------------------------------------
 
-func return_to_base(hull_pct: float) -> void:
+func return_to_base(hull_pct: float, sector_idx: int = -1,
+		enemy_killed: Dictionary = {}) -> void:
 	carrier_hull_pct = hull_pct
+	if sector_idx >= 0 and not enemy_killed.is_empty():
+		WarStateManager.apply_mission_kills(sector_idx, enemy_killed)
+		debrief_data["enemy_killed"] = enemy_killed.duplicate()
 	var ticks := WarStateManager.ticks_for_damage(hull_pct)
 	WarStateManager.tick(ticks)
 	carrier_hull_pct = 1.0   # full repair at base
