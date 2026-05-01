@@ -11,6 +11,7 @@ enum MissionType {
 	ESCORT_RESUPPLY,
 	SWEEP,
 	CARRIER_STRIKE,
+	BATTLE,
 }
 
 @export var mission_type: MissionType = MissionType.RECON
@@ -22,6 +23,7 @@ enum MissionType {
 @export var threat_level: String = "CLEAR"
 @export var recommended_wings: Array[String] = []
 @export var enemy_fleet_snapshot: Dictionary = {}  # what intel shows in the sector
+@export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
 
 func type_label() -> String:
@@ -34,6 +36,7 @@ func type_label() -> String:
 		MissionType.ESCORT_RESUPPLY: return "ESCORT RESUPPLY"
 		MissionType.SWEEP:           return "SWEEP"
 		MissionType.CARRIER_STRIKE:  return "CARRIER STRIKE"
+		MissionType.BATTLE:          return "BATTLE"
 	return "UNKNOWN"
 
 

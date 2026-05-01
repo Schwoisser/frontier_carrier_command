@@ -28,12 +28,22 @@ const C_BTN_BORDER := Color(0.22, 0.88, 0.48)
 const C_BTN_TEXT   := Color(0.28, 1.00, 0.55)
 
 var _map: WarMapDisplay
-var _current_mission: MissionData = null
+var _mission_options: Array[MissionData] = []
+var _selected_idx: int = 0
 var _btn_rect     := Rect2(0, 0, 0, 0)
 var _btn_hovered  := false
 var _btn_new_game := Rect2(0, 0, 0, 0)
 var _btn_ng_hover := false
+# Clickable card rects (one per mission option) — set during _draw, read in _input.
+var _card_rects: Array[Rect2] = []
+var _hover_card_idx: int = -1
 var _pulse        := 0.0
+
+
+func _current_mission() -> MissionData:
+	if _selected_idx < 0 or _selected_idx >= _mission_options.size():
+		return null
+	return _mission_options[_selected_idx]
 
 
 func _process(delta: float) -> void:
@@ -47,15 +57,17 @@ func _ready() -> void:
 		if not SaveManager.load_game():
 			GameManager.new_campaign(30, randi())
 
-	_current_mission = MissionGenerator.generate_mission()
+	_mission_options = MissionGenerator.generate_mission_set(3)
+	_selected_idx = 0
 
 	_map = WarMapDisplay.new()
 	_map.position = Vector2(MAP_OFFSET_X, MAP_OFFSET_Y)
 	_map.sector_selected.connect(_on_sector_selected)
 	add_child(_map)
 
-	if _current_mission:
-		_map.set_selected(_current_mission.target_sector_idx)
+	var sel := _current_mission()
+	if sel:
+		_map.set_selected(sel.target_sector_idx)
 
 	set_process_input(true)
 
@@ -112,9 +124,9 @@ func _draw() -> void:
 		wy += 28
 	y += roster_h + 6
 
-	# ── MISSION BRIEF ─────────────────────────────────────────────────────
-	if _current_mission:
-		y = _draw_mission(y, font)
+	# ── MISSION OPTIONS ───────────────────────────────────────────────────
+	if not _mission_options.is_empty():
+		y = _draw_mission_options(y, font)
 
 	# ── NEW GAME button (fixed bottom of panel) ──────────────────────────
 	_btn_new_game = Rect2(PANEL_X, SCREEN_H - 32, PANEL_W - 4, 26)
@@ -134,64 +146,94 @@ func _draw() -> void:
 		Color(0.80, 0.35, 0.35) if _btn_ng_hover else Color(0.50, 0.22, 0.22))
 
 
-func _draw_mission(y: float, font: Font) -> float:
-	var m := _current_mission
-	var s: SectorData = WarStateManager.sectors[m.target_sector_idx]
+func _draw_mission_options(y: float, font: Font) -> float:
 	var px := PANEL_X - 4
 	var pw := PANEL_W + 4
 
-	# Compute panel height based on objective text wrap
-	var obj_lines: Array[String] = _wrap(m.primary_objective, 44)
-	var has_rec := m.recommended_wings.size() > 0
-	var brief_h: float = 22.0 + 60.0 + 18.0 + float(obj_lines.size()) * 13.0
-	if has_rec:
-		brief_h += 18.0
-	brief_h += 8.0
+	# Header band
+	_draw_kv_band(px, y, pw, "MISSION OPTIONS")
+	y += 22.0
 
-	_draw_panel_chrome(px, y, pw, brief_h)
-	_draw_kv_band(px, y, pw, "MISSION BRIEF")
-	var by := y + 22.0
+	_card_rects.clear()
 
-	# Mission type row — badge + name (accent) on left, threat badge on right
-	MissionBadge.draw(self, Vector2(px + 16, by + 14),
-		m.mission_type, m.threat_level, 0.65)
-	draw_string(font, Vector2(px + 36, by + 18),
-		m.type_label(), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, C_ACCENT)
-	# Threat badge right-aligned
-	var thr_col := _threat_col(m.threat_level)
-	var thr_size := font.get_string_size(m.threat_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
-	var thr_w := thr_size.x + 14.0
-	var thr_x := px + pw - 8.0 - thr_w
-	var thr_rect := Rect2(thr_x, by + 6, thr_w, 18)
-	draw_rect(thr_rect, Color(thr_col.r, thr_col.g, thr_col.b, 0.12))
-	draw_rect(thr_rect, thr_col, false, 1.0)
-	draw_string(font, Vector2(thr_x + 7, by + 19),
-		m.threat_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, thr_col)
-	by += 30
-	# Sector + difficulty stat-lines
-	_stat_line(font, px, by, pw, "SECTOR", s.sector_name, C_TEXT); by += 16
-	_stat_line(font, px, by, pw, "DIFFICULTY",
-		"%d / 5" % m.difficulty, _diff_col(m.difficulty)); by += 18
+	var card_h := 56.0
+	var gap := 4.0
+	for i in _mission_options.size():
+		var m: MissionData = _mission_options[i]
+		var s: SectorData = WarStateManager.sectors[m.target_sector_idx]
+		var rect := Rect2(PANEL_X, y, PANEL_W - 4, card_h)
+		_card_rects.append(rect)
 
-	# Objective heading + body
-	draw_string(font, Vector2(px + 12, by + 9),
-		"OBJECTIVE", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-	by += 14
-	for line: String in obj_lines:
-		draw_string(font, Vector2(px + 18, by + 10),
-			line, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-		by += 13
-	if has_rec:
-		by += 4
-		draw_string(font, Vector2(px + 12, by + 10),
-			"REC: " + ", ".join(m.recommended_wings),
-			HORIZONTAL_ALIGNMENT_LEFT, pw - 24, 9, C_DIM)
-		by += 14
+		var is_sel := (i == _selected_idx)
+		var is_hov := (i == _hover_card_idx)
 
-	y += brief_h + 6
+		# Card background — selected stays bright, others dim
+		var card_bg: Color
+		if is_sel:
+			card_bg = Color(0.06, 0.14, 0.09)
+		elif is_hov:
+			card_bg = Color(0.05, 0.10, 0.07)
+		else:
+			card_bg = Color(0.03, 0.06, 0.05)
+		draw_rect(rect, card_bg)
+
+		# Border — pulsing accent on selected, dim on unselected
+		var bdr_col: Color
+		if is_sel:
+			var pa: float = 0.55 + abs(sin(_pulse)) * 0.35
+			bdr_col = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, pa)
+		elif is_hov:
+			bdr_col = C_HEADER
+		else:
+			bdr_col = C_BORDER
+		draw_rect(rect, bdr_col, false, 1.2 if is_sel else 1.0)
+
+		# Left stripe — accent for selected, dim for others
+		draw_rect(Rect2(rect.position.x, rect.position.y, 2.0, rect.size.y),
+			C_BTN_BORDER if is_sel else C_BORDER)
+
+		var text_alpha: float = 1.0 if is_sel else 0.65
+
+		# Row 1: badge + mission type label + threat badge (right)
+		MissionBadge.draw(self, Vector2(rect.position.x + 16, rect.position.y + 14),
+			m.mission_type, m.threat_level, 0.55)
+		var type_col := Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, text_alpha)
+		draw_string(font, Vector2(rect.position.x + 34, rect.position.y + 17),
+			m.type_label(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, type_col)
+		var thr_col := _threat_col(m.threat_level)
+		thr_col.a = text_alpha
+		var thr_size := font.get_string_size(m.threat_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+		var thr_w := thr_size.x + 12.0
+		var thr_x := rect.position.x + rect.size.x - 8.0 - thr_w
+		var thr_rect := Rect2(thr_x, rect.position.y + 6, thr_w, 14)
+		draw_rect(thr_rect, Color(thr_col.r, thr_col.g, thr_col.b, 0.10))
+		draw_rect(thr_rect, thr_col, false, 1.0)
+		draw_string(font, Vector2(thr_x + 6, rect.position.y + 16),
+			m.threat_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, thr_col)
+
+		# Row 2: sector name (left) + difficulty bar (right)
+		var sec_col := Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, text_alpha)
+		draw_string(font, Vector2(rect.position.x + 12, rect.position.y + 34),
+			s.sector_name, HORIZONTAL_ALIGNMENT_LEFT, pw - 110, 10, sec_col)
+		var dc := _diff_col(m.difficulty)
+		dc.a = text_alpha
+		var diff_str := "DIFF %d/5" % m.difficulty
+		var d_size := font.get_string_size(diff_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+		draw_string(font, Vector2(rect.position.x + rect.size.x - 12 - d_size.x,
+			rect.position.y + 34), diff_str,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 9, dc)
+
+		# Row 3: one-line objective (truncated)
+		var obj_col := Color(C_DIM.r, C_DIM.g, C_DIM.b, text_alpha)
+		draw_string(font, Vector2(rect.position.x + 12, rect.position.y + 49),
+			m.primary_objective, HORIZONTAL_ALIGNMENT_LEFT, pw - 24, 9, obj_col)
+
+		y += card_h + gap
+
+	y += 4.0
 
 	# Accept button — accent green chrome with pulsing border + left stripe
-	var btn_h := 36.0
+	var btn_h := 32.0
 	_btn_rect = Rect2(PANEL_X, y, PANEL_W - 4, btn_h)
 	var bg := C_BTN_HOVER if _btn_hovered else C_BTN_IDLE
 	draw_rect(_btn_rect, bg)
@@ -201,10 +243,10 @@ func _draw_mission(y: float, font: Font) -> float:
 	draw_rect(Rect2(_btn_rect.position.x, _btn_rect.position.y, 2.0, _btn_rect.size.y),
 		C_BTN_BORDER)
 	var label := "[ ACCEPT MISSION ► ]"
-	var lbl_size := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+	var lbl_size := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	var lx: float = _btn_rect.position.x + (_btn_rect.size.x - lbl_size.x) * 0.5
-	draw_string(font, Vector2(lx, y + 24.0), label,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_BTN_TEXT)
+	draw_string(font, Vector2(lx, y + 21.0), label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_BTN_TEXT)
 	y += btn_h + 6
 
 	return y
@@ -214,14 +256,31 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var was_m := _btn_hovered
 		var was_n := _btn_ng_hover
+		var was_h := _hover_card_idx
 		_btn_hovered  = _btn_rect.has_point(event.position)
 		_btn_ng_hover = _btn_new_game.has_point(event.position)
-		if was_m != _btn_hovered or was_n != _btn_ng_hover:
+		_hover_card_idx = -1
+		for i in _card_rects.size():
+			if _card_rects[i].has_point(event.position):
+				_hover_card_idx = i
+				break
+		if was_m != _btn_hovered or was_n != _btn_ng_hover or was_h != _hover_card_idx:
 			queue_redraw()
 
 	if event is InputEventMouseButton and event.pressed \
 			and event.button_index == MOUSE_BUTTON_LEFT:
-		if _btn_rect.has_point(event.position) and _current_mission:
+		# Card click: select that mission option
+		for i in _card_rects.size():
+			if _card_rects[i].has_point(event.position):
+				if i != _selected_idx:
+					_selected_idx = i
+					var sel := _current_mission()
+					if sel and _map:
+						_map.set_selected(sel.target_sector_idx)
+					SoundManager.ui_click()
+					queue_redraw()
+				return
+		if _btn_rect.has_point(event.position) and _current_mission() != null:
 			_accept_mission()
 			return
 		if _btn_new_game.has_point(event.position):
@@ -235,19 +294,24 @@ func _on_sector_selected(idx: int) -> void:
 func _start_new_game() -> void:
 	SaveManager.delete_save()
 	GameManager.new_campaign(30, randi())
-	_current_mission = MissionGenerator.generate_mission()
-	if _current_mission:
-		_map.set_selected(_current_mission.target_sector_idx)
+	_mission_options = MissionGenerator.generate_mission_set(3)
+	_selected_idx = 0
+	var sel := _current_mission()
+	if sel and _map:
+		_map.set_selected(sel.target_sector_idx)
 	queue_redraw()
 
 
 func _accept_mission() -> void:
-	var s: SectorData = WarStateManager.sectors[_current_mission.target_sector_idx]
+	var m := _current_mission()
+	if m == null:
+		return
+	var s: SectorData = WarStateManager.sectors[m.target_sector_idx]
 	print("[BaseScreen] Mission accepted: %s in %s" % [
-		_current_mission.type_label(), s.sector_name
+		m.type_label(), s.sector_name
 	])
 	SoundManager.ui_click()
-	GameManager.current_mission = _current_mission
+	GameManager.current_mission = m
 	get_node("/root/Main").go_to(GameManager.State.BRIEFING)
 
 

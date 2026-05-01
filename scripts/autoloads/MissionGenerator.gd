@@ -40,6 +40,9 @@ func generate_mission() -> MissionData:
 	mission = _try_critical_defend(sectors, hq_idx)
 	if mission: return mission
 
+	mission = _try_battle(sectors, hq_idx)
+	if mission: return mission
+
 	mission = _try_strike(sectors, hq_idx)
 	if mission: return mission
 
@@ -61,6 +64,51 @@ func generate_mission() -> MissionData:
 		if mission: return mission
 
 	return _fallback_recon(sectors, hq_idx)
+
+
+# Returns up to `count` distinct mission options (different target sectors)
+# so the player can choose between them on BaseScreen. Walks each builder in
+# priority order and skips candidates whose sector is already represented;
+# pads with fallback recons on unused sectors when builders run out.
+func generate_mission_set(count: int = 3) -> Array[MissionData]:
+	var out: Array[MissionData] = []
+	var sectors: Array = WarStateManager.sectors
+	if sectors.is_empty():
+		push_error("MissionGenerator: no sectors loaded")
+		return out
+	var hq_idx := _find_hq(sectors)
+	var used: Dictionary = {}
+
+	var builders: Array[Callable] = [
+		_try_priority_strike, _try_critical_defend, _try_battle,
+		_try_strike, _try_sweep, _try_escort_resupply,
+		_try_intercept, _try_defend, _try_recon,
+	]
+	for b in builders:
+		if out.size() >= count:
+			break
+		var m: MissionData = b.call(sectors, hq_idx)
+		if m and not used.has(m.target_sector_idx):
+			used[m.target_sector_idx] = true
+			out.append(m)
+
+	# Pad with fallback recons on un-used non-friendly sectors so the player
+	# always sees `count` choices.
+	if out.size() < count:
+		var dists := _bfs_from_friendly(sectors)
+		var ordered: Array[int] = []
+		for i in sectors.size():
+			if not used.has(i) and sectors[i].control != SectorData.SectorControl.FRIENDLY:
+				ordered.append(i)
+		ordered.sort_custom(func(a, b): return dists[a] < dists[b])
+		for idx in ordered:
+			if out.size() >= count:
+				break
+			var m := _build_recon_for(sectors[idx], idx)
+			used[idx] = true
+			out.append(m)
+
+	return out
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +171,51 @@ func _try_critical_defend(sectors: Array, hq_idx: int) -> MissionData:
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Fighters", "Gunships", "Heavy Fighters"]
 	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
+	return m
+
+
+func _try_battle(sectors: Array, _hq_idx: int) -> MissionData:
+	# Fleet-on-fleet engagement in a sector where both sides have meaningful
+	# forces. Friendly NPC capitals from the sector fight alongside the carrier;
+	# we win by destroying every enemy capital. Picks the most "balanced" sector
+	# so the battle isn't a foregone conclusion (max(min(F,E)) — i.e. max bound
+	# on the smaller side, so both fleets contribute).
+	var dists := _bfs_from_friendly(sectors)
+	var best_idx := -1
+	var best_score := 0
+	for i in sectors.size():
+		var s: SectorData = sectors[i]
+		if s.control != SectorData.SectorControl.CONTESTED:
+			continue
+		# Reachable by carrier — adjacent to friendly space.
+		if dists[i] != 0 and dists[i] != 1:
+			continue
+		var f_total := _fleet_count(s.friendly_fleet)
+		var e_total := _fleet_count(s.enemy_fleet)
+		# Both sides need at least 2 capitals for the battle to be meaningful.
+		if f_total < 2 or e_total < 2:
+			continue
+		var score: int = mini(f_total, e_total)
+		if score > best_score:
+			best_score = score
+			best_idx = i
+	if best_idx == -1:
+		return null
+
+	var s: SectorData = sectors[best_idx]
+	var f_total := _fleet_count(s.friendly_fleet)
+	var e_total := _fleet_count(s.enemy_fleet)
+	var m := MissionData.new()
+	m.mission_type       = MissionData.MissionType.BATTLE
+	m.target_sector_idx  = best_idx
+	m.difficulty         = clampi(1 + e_total - f_total / 2, 1, 5)
+	m.primary_objective  = "Reinforce friendly fleet in %s and destroy all enemy capitals" % s.sector_name
+	m.secondary_objective = "Preserve as much of our line as possible"
+	m.generated_reason   = "Engagement underway in %s. Our fleet needs the carrier's air wing to break the deadlock." % s.sector_name
+	m.threat_level       = s.threat_level()
+	m.recommended_wings  = ["Bombers", "Heavy Fighters", "Fighters", "Gunships"]
+	m.enemy_fleet_snapshot    = s.enemy_fleet.duplicate()
+	m.friendly_fleet_snapshot = s.friendly_fleet.duplicate()
 	return m
 
 
@@ -373,6 +466,29 @@ func _find_hq(sectors: Array) -> int:
 		if sectors[i].is_hq:
 			return i
 	return -1
+
+
+func _fleet_count(fleet: Dictionary) -> int:
+	var n := 0
+	for k in ["frigates", "destroyers", "cruisers", "carriers"]:
+		n += int(fleet.get(k, 0))
+	return n
+
+
+# Builder for fallback recons in generate_mission_set — keeps the per-sector
+# objective string consistent with _try_recon without re-running its scoring.
+func _build_recon_for(s: SectorData, idx: int) -> MissionData:
+	var m := MissionData.new()
+	m.mission_type       = MissionData.MissionType.RECON
+	m.target_sector_idx  = idx
+	m.difficulty         = 1
+	m.primary_objective  = "Scan %s and return with full sensor sweep" % s.sector_name
+	m.secondary_objective = "Avoid engagement if possible"
+	m.generated_reason   = "Command needs updated intel on %s." % s.sector_name
+	m.threat_level       = s.threat_level()
+	m.recommended_wings  = ["Scouts", "Fighters"]
+	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
+	return m
 
 
 func _ratio_to_difficulty(ratio: float) -> int:

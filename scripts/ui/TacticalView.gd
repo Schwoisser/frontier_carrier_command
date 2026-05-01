@@ -64,8 +64,8 @@ const DOCK_RANGE := 45.0
 const ENEMY_STATS := {
 	"carrier":   [  0.0, 0.90, 0.85, 180.0,   0.0,  10.0,   0.0, 0.15 ],
 	"cruiser":   [ 35.0, 0.80, 0.65, 220.0, 320.0, 100.0,  20.0, 0.30 ],
-	"destroyer": [ 85.0, 0.60, 0.40, 155.0, 420.0, 220.0,  90.0, 0.55 ],
-	"frigate":   [125.0, 0.40, 0.25, 110.0, 460.0, 350.0, 180.0, 0.85 ],
+	"destroyer": [ 75.0, 0.60, 0.40, 155.0, 420.0, 220.0,  80.0, 0.55 ],
+	"frigate":   [100.0, 0.40, 0.25, 110.0, 460.0, 350.0, 150.0, 0.85 ],
 }
 const WING_STATS := {
 	"SCOUT":         [230.0, 0.25, 0.20,  90.0, 700.0, 4.00 ],
@@ -306,6 +306,10 @@ class TUnit:
 	var is_escort_target: bool   = false
 	var destination:     Vector2 = Vector2.ZERO
 	var is_stealth:      bool    = false
+	# Friendly (team 0) NPC capital ship from the sector's friendly_fleet —
+	# used by BATTLE missions. Patrol/pursue/attack the same way enemies do
+	# but seeks team-1 targets.
+	var is_npc_capital:  bool    = false
 
 	# Hardpoints — populated from WEAPONS_TABLE on spawn / relaunch
 	var weapons: Array = []   # Array[Dictionary] — see WEAPONS_TABLE for shape
@@ -367,6 +371,15 @@ const _ENEMY_TYPE_TO_CLASS := {
 	"destroyer": "destroyers",
 	"cruiser":   "cruisers",
 	"carrier":   "carriers",
+}
+
+# Friendly NPC capital losses during BATTLE missions — reported back via
+# GameManager so the sector's friendly_fleet decrements like enemy kills do.
+var _friendly_killed_by_class: Dictionary = {
+	"frigates":   0,
+	"destroyers": 0,
+	"cruisers":   0,
+	"carriers":   0,
 }
 
 # Cannon tracers — short fading lines from shooter to target at fire-time.
@@ -1648,6 +1661,8 @@ func _spawn_all() -> void:
 			_spawn_escort(false)
 		MissionData.MissionType.ESCORT_RESUPPLY:
 			_spawn_escort(true)
+		MissionData.MissionType.BATTLE:
+			_spawn_battle()
 		_:
 			_spawn_enemy_fleet(fleet)
 
@@ -1663,7 +1678,7 @@ func _spawn_carrier() -> void:
 	u.hull = GameManager.carrier_hull_pct
 	u.speed = 35.0
 	u.accel = 18.0
-	u.turn_rate = 0.18
+	u.turn_rate = 0.32
 	u.attack_power = 0.45
 	u.defense = 0.75
 	u.attack_range = 160.0
@@ -1829,21 +1844,101 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 		_move_carrier(unit, delta)
 	elif unit.is_wing:
 		_move_wing(unit, delta)
+	elif unit.is_npc_capital:
+		_move_npc_capital(unit, delta)
 	elif unit.unit_type == "transport" and _carrier_id in _units:
 		_steer_toward(unit, _units[_carrier_id].position, delta)
 	elif unit.is_escort_target and unit.hull > 0.0:
 		_steer_toward(unit, unit.destination, delta)
 
 
+# Mirror of _move_enemy for team-0 NPC capital ships in BATTLE missions.
+# Uses the same patrol → pursue → attack state machine, but searches enemy
+# units (team 1) for targets via _nearest_enemy_to_pos.
+func _move_npc_capital(unit: TUnit, delta: float) -> void:
+	if unit.speed < 1.0:
+		var tgt := _nearest_enemy_to_pos(unit.position, unit.attack_range * 2.0)
+		if tgt:
+			var desired := (tgt.position - unit.position).angle()
+			unit.facing = _rotate_toward(unit.facing, desired, unit.turn_rate * delta)
+		return
+
+	match unit.ai_state:
+		"patrol":
+			unit.patrol_angle = fmod(unit.patrol_angle + delta * (unit.speed / 3000.0), TAU)
+			var dest := unit.patrol_center + Vector2(
+				cos(unit.patrol_angle), sin(unit.patrol_angle)
+			) * unit.patrol_radius
+			_steer_toward(unit, dest, delta)
+			var tgt := _nearest_enemy_to_pos(unit.position, unit.detect_range)
+			if tgt:
+				unit.ai_state = "pursue"
+				unit.target_id = tgt.id
+
+		"pursue":
+			var tgt: TUnit = _units.get(unit.target_id) as TUnit
+			if tgt == null or tgt.hull <= 0.0:
+				# Re-acquire — there may be other targets in range (BATTLE mode).
+				var nxt := _nearest_enemy_to_pos(unit.position, unit.detect_range)
+				if nxt == null:
+					unit.ai_state = "patrol"
+					unit.target_id = -1
+				else:
+					unit.target_id = nxt.id
+				return
+			var dist := unit.position.distance_to(tgt.position)
+			if dist <= unit.attack_range * 0.85:
+				unit.ai_state = "attack"
+			elif dist > unit.detect_range * 1.6:
+				unit.ai_state = "patrol"
+				unit.target_id = -1
+			else:
+				_steer_toward(unit, tgt.position, delta)
+
+		"attack":
+			var tgt: TUnit = _units.get(unit.target_id) as TUnit
+			if tgt == null or tgt.hull <= 0.0:
+				var nxt := _nearest_enemy_to_pos(unit.position, unit.detect_range)
+				if nxt == null:
+					unit.ai_state = "patrol"
+					unit.target_id = -1
+				else:
+					unit.target_id = nxt.id
+					unit.ai_state = "pursue"
+				return
+			var dist := unit.position.distance_to(tgt.position)
+			if dist > unit.attack_range * 1.15:
+				unit.ai_state = "pursue"
+			else:
+				var side := 1.0 if (unit.id % 2 == 0) else -1.0
+				_steer_toward(unit, _pursuit_aim_point(unit, tgt, side), delta)
+
+
 func _move_carrier(carrier: TUnit, delta: float) -> void:
 	if carrier.waypoints.is_empty():
+		# No waypoint — coast to a stop instead of drifting forever.
+		carrier.velocity = carrier.velocity.move_toward(Vector2.ZERO, carrier.accel * delta)
+		carrier.position += carrier.velocity * delta
 		return
 	var target: Vector2 = carrier.waypoints[0]
-	var dist := carrier.position.distance_to(target)
-	if dist < 18.0:
+	var diff := target - carrier.position
+	var dist := diff.length()
+	if dist < 30.0:
 		carrier.waypoints.pop_front()
 		return
-	_steer_toward(carrier, target, delta)
+	var desired_heading := diff.angle()
+	carrier.facing = _rotate_toward(carrier.facing, desired_heading, carrier.turn_rate * delta)
+	# Pivot-then-thrust: scale forward thrust by how aligned facing is with the
+	# waypoint heading. When pointing 90°+ off target the carrier pivots almost
+	# in place instead of sailing past in a wide circle.
+	var heading_err := absf(wrapf(desired_heading - carrier.facing, -PI, PI))
+	var align := clampf(cos(heading_err), 0.0, 1.0)
+	# Ease off thrust as we close the last few hundred units so we don't overshoot.
+	var slow := clampf(dist / 200.0, 0.25, 1.0)
+	var thrust_dir := Vector2.RIGHT.rotated(carrier.facing)
+	var desired_vel := thrust_dir * carrier.speed * align * slow
+	carrier.velocity = carrier.velocity.move_toward(desired_vel, carrier.accel * delta)
+	carrier.position += carrier.velocity * delta
 
 
 func _move_wing(wing: TUnit, delta: float) -> void:
@@ -2009,12 +2104,11 @@ func _move_enemy(unit: TUnit, delta: float) -> void:
 			if dist > unit.attack_range * 1.15:
 				unit.ai_state = "pursue"
 			else:
-				# Orbit at ~70% attack range — _steer_toward applies turn-rate
-				# limit so the arc smooths automatically.
-				var ideal_dist := unit.attack_range * 0.70
-				var orbit_angle := (unit.position - tgt.position).angle() + delta * 0.9
-				var orbit_dest  := tgt.position + Vector2(cos(orbit_angle), sin(orbit_angle)) * ideal_dist
-				_steer_toward(unit, orbit_dest, delta)
+				# Lead-pursuit pass — aim through the target with a small
+				# perpendicular offset. Side alternates by id parity so a
+				# squad doesn't stack on the same approach line.
+				var side := 1.0 if (unit.id % 2 == 0) else -1.0
+				_steer_toward(unit, _pursuit_aim_point(unit, tgt, side), delta)
 
 
 func _steer_toward(unit: TUnit, dest: Vector2, delta: float) -> void:
@@ -2053,15 +2147,31 @@ func _orbit_target(wing: TUnit, target: TUnit, radius: float, ang_speed: float, 
 
 
 func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
-	# Approach until within engagement envelope, then orbit at cannon range so
-	# the wing's firing arc keeps sweeping over the target rather than ramming it.
-	var cr := _best_cannon_range(wing)
-	if wing.position.distance_to(target.position) > cr * 1.1:
-		_steer_toward(wing, target.position, delta)
-		return
-	# Alternate orbit direction by wing index so a flight doesn't all stack up.
+	# Lead-pursuit with a small perpendicular bias so the wing flies *through*
+	# the target's vicinity (keeping it inside the narrow fore cannon arc for
+	# most of each pass) rather than orbiting at 90° aspect where the target
+	# never enters the forward cone.
 	var dir := 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
-	_orbit_target(wing, target, cr * 0.85, 1.0 * dir, delta)
+	_steer_toward(wing, _pursuit_aim_point(wing, target, dir), delta)
+
+
+# Compute a pursuit aim point: target's predicted position plus a perpendicular
+# offset that grows as the attacker closes in, so the attacker arcs past
+# instead of ramming. `side` is +1 / -1 — flights alternate so they don't stack.
+func _pursuit_aim_point(attacker: TUnit, target: TUnit, side: float) -> Vector2:
+	var to_target := target.position - attacker.position
+	var d := to_target.length()
+	# Lead by where the target will be when our shots get there. Cheap linear
+	# predictor — fine for slow capitals and other small craft.
+	var lead_t := clampf(d / 600.0, 0.0, 0.4)
+	var aim := target.position + target.velocity * lead_t
+	if d < 0.5:
+		return aim
+	# Offset shrinks at long range (max time-on-target through the fore cone)
+	# and grows close in so the attacker breaks past rather than colliding.
+	var offset_dist := clampf(70.0 - d * 0.35, 14.0, 55.0)
+	var perp := Vector2(-to_target.y, to_target.x) / d
+	return aim + perp * offset_dist * side
 
 
 func _best_cannon_range(unit: TUnit) -> float:
@@ -2078,6 +2188,8 @@ func _separation_radius(u: TUnit) -> float:
 	if u.is_carrier:
 		return 60.0
 	if u.team == 1 and u.unit_type == "carrier":
+		return 60.0
+	if u.is_npc_capital and u.unit_type == "carrier":
 		return 60.0
 	if u.is_station:
 		return 28.0
@@ -2184,9 +2296,10 @@ func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
 	for cand: TUnit in _units.values():
 		if cand.team == attacker.team or cand.hull <= 0.0 or cand.docked:
 			continue
-		# Friendly attackers are restricted to fog-visible enemies; enemies
-		# always "see" all friendlies (no symmetric fog).
-		if attacker.team == 0 and cand.team == 1 \
+		# Friendly attackers (carrier + wings) are restricted to fog-visible
+		# enemies; NPC capitals and enemies always "see" all opponents.
+		if attacker.team == 0 and not attacker.is_npc_capital \
+				and cand.team == 1 \
 				and not _visible_enemy_ids.has(cand.id):
 			continue
 		var d: float = attacker.position.distance_to(cand.position)
@@ -2284,6 +2397,11 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 		if defender.team == 1 and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
 			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
 			_enemy_killed_by_class[k] = int(_enemy_killed_by_class[k]) + 1
+		elif defender.is_npc_capital and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
+			# Same lowercase keys (frigate / destroyer / cruiser / carrier)
+			# regardless of team — sector friendly_fleet uses the same schema.
+			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
+			_friendly_killed_by_class[k] = int(_friendly_killed_by_class[k]) + 1
 		print("[Tactical] %s destroyed (team %d, primary=%s)" % [
 			defender.unit_type, defender.team,
 			str(defender.is_primary_target)
@@ -2516,6 +2634,10 @@ func _check_mission() -> void:
 			if _scan_done:
 				_end_mission("SCAN COMPLETE", true)
 
+		MissionData.MissionType.BATTLE:
+			if _all_enemies_dead():
+				_end_mission("ENEMY FLEET DESTROYED", true)
+
 		MissionData.MissionType.ESCORT, MissionData.MissionType.ESCORT_RESUPPLY:
 			if _escort_id in _units:
 				var et: TUnit = _units[_escort_id]
@@ -2578,7 +2700,8 @@ func _finish() -> void:
 	)
 	var sector_idx: int = _mission.target_sector_idx if _mission else -1
 	GameManager.return_to_base(final_hull, sector_idx,
-		_enemy_killed_by_class.duplicate())   # also sets hull → 1.0
+		_enemy_killed_by_class.duplicate(),
+		_friendly_killed_by_class.duplicate())   # also sets hull → 1.0
 
 	# ── 5. Diff sector changes ────────────────────────────────────────────
 	var sector_changes: Array = []
@@ -2605,6 +2728,7 @@ func _finish() -> void:
 		"supply_tier_before": tier_before,
 		"war_ticks":       WarStateManager.war_tick_count,
 		"enemy_killed":    _enemy_killed_by_class.duplicate(),
+		"friendly_killed": _friendly_killed_by_class.duplicate(),
 	}
 
 	get_node("/root/Main").go_to(GameManager.State.DEBRIEF)
@@ -2770,7 +2894,7 @@ func _draw_unit(unit: TUnit) -> void:
 		draw_string(ThemeDB.fallback_font, sp + Vector2(-44, -30),
 			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.85))
-	elif unit.team == 1:
+	elif unit.team == 1 or unit.is_npc_capital:
 		match unit.unit_type:
 			"carrier":   _blip_enemy_carrier(sp, col)
 			"cruiser":   _blip_cruiser(sp, col)
@@ -3677,6 +3801,22 @@ func _nearest_enemy_in_range(from: Vector2, max_dist: float, prefer_types: Array
 	return best
 
 
+func _nearest_enemy_to_pos(from: Vector2, max_dist: float) -> TUnit:
+	# Mirror of _nearest_friendly_in_range for team-0 NPC capitals — finds the
+	# closest live team-1 unit within range. Ignores fog (NPC capitals don't
+	# share the player's sensor restrictions).
+	var best: TUnit = null
+	var best_d := max_dist + 1.0
+	for u: TUnit in _units.values():
+		if u.team != 1 or u.hull <= 0.0 or u.docked:
+			continue
+		var d := from.distance_to(u.position)
+		if d < best_d:
+			best_d = d
+			best = u
+	return best
+
+
 func _nearest_friendly_in_range(from: Vector2, max_dist: float) -> TUnit:
 	var best: TUnit = null
 	var best_d := max_dist + 1.0
@@ -3847,6 +3987,8 @@ func _is_capital(u: TUnit) -> bool:
 	if u.team == 1 and (u.unit_type == "carrier" or u.unit_type == "cruiser"
 			or u.unit_type == "destroyer" or u.unit_type == "frigate"):
 		return true
+	if u.is_npc_capital:
+		return true
 	if u.is_wing and (u.unit_type == "FRIGATE" or u.unit_type == "DESTROYER"
 			or u.unit_type == "CRUISER"):
 		return true
@@ -3954,6 +4096,95 @@ func _spawn_recon(fleet: Dictionary) -> void:
 		var pos := Vector2(cx + rng.randf_range(-200, 200), cy + rng.randf_range(-200, 200))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
 		_new_enemy("destroyer", pos, rng)
+
+
+func _spawn_battle() -> void:
+	# Fleet-on-fleet engagement. Enemies anchor on the right side (their usual
+	# spawn corridor); friendly NPC capitals from the sector's friendly_fleet
+	# stage in a forward line ahead of the carrier. The carrier and player
+	# wings fly in from the left as normal.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(str(_mission.target_sector_idx if _mission else 7))
+
+	# Enemy side — same layout as _spawn_enemy_fleet, primary = first capital.
+	var efleet := _mission.enemy_fleet_snapshot if _mission \
+		else {"cruisers": 1, "destroyers": 2, "frigates": 2}
+	var ex := WORLD_W - 600.0
+	var ey := WORLD_H * 0.5
+	var primary_set := false
+	for entry in [
+		["carriers",   ex + 150.0, ey, 120.0],
+		["cruisers",   ex,         ey, 180.0],
+		["destroyers", ex - 300.0, ey, 280.0],
+		["frigates",   ex - 550.0, ey, 400.0],
+	]:
+		var count: int = efleet.get(entry[0], 0)
+		for i in count:
+			var spread := float(i) - float(count - 1) * 0.5
+			var pos := Vector2(
+				float(entry[1]) + rng.randf_range(-60, 60),
+				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
+			)
+			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			var u := _new_enemy(entry[0].rstrip("s"), pos, rng)
+			u.ai_state = "pursue"   # already actively engaged
+			if not primary_set:
+				u.is_primary_target = true
+				_primary_id = u.id
+				primary_set = true
+	if not primary_set:
+		var u := _new_enemy("cruiser", Vector2(ex, ey), rng)
+		u.is_primary_target = true
+		_primary_id = u.id
+
+	# Friendly NPC line — staged ahead of carrier corridor (x ~1700 onwards).
+	var ffleet: Dictionary = _mission.friendly_fleet_snapshot if _mission else {}
+	var fx := 1900.0
+	var fy := WORLD_H * 0.5
+	for entry in [
+		["carriers",   fx - 150.0, fy, 120.0],
+		["cruisers",   fx,         fy, 180.0],
+		["destroyers", fx + 250.0, fy, 240.0],
+		["frigates",   fx + 500.0, fy, 320.0],
+	]:
+		var count: int = ffleet.get(entry[0], 0)
+		for i in count:
+			var spread := float(i) - float(count - 1) * 0.5
+			var pos := Vector2(
+				float(entry[1]) + rng.randf_range(-60, 60),
+				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
+			)
+			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			_new_npc_friendly(entry[0].rstrip("s"), pos, rng)
+
+
+func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
+	# Mirrors _new_enemy but team 0 with is_npc_capital = true. Same stat table
+	# (ENEMY_STATS) — capital ships of either side share the same tuning.
+	var stats: Array = ENEMY_STATS.get(type, ENEMY_STATS["frigate"])
+	var u := TUnit.new()
+	u.id = _next_id; _next_id += 1
+	u.team = 0
+	u.unit_type = type
+	u.is_npc_capital = true
+	u.position = pos
+	u.facing = 0.0   # face the enemy line
+	u.hull = 1.0
+	u.initial_hull = 1.0
+	u.speed = stats[0]
+	u.attack_power = stats[1]
+	u.defense = stats[2]
+	u.attack_range = stats[3]
+	u.detect_range = stats[4]
+	u.patrol_center = pos
+	u.patrol_radius = stats[5]
+	u.accel = stats[6]
+	u.turn_rate = stats[7]
+	u.patrol_angle = rng.randf() * TAU
+	u.ai_state = "pursue"   # active battle — already looking for targets
+	_populate_weapons(u)
+	_units[u.id] = u
+	return u
 
 
 func _spawn_escort(is_resupply: bool) -> void:

@@ -74,6 +74,20 @@ func apply_mission_kills(sector_idx: int, killed: Dictionary) -> void:
 	_evaluate_flip(sector_idx)
 
 
+# Apply friendly NPC capital losses (from BATTLE missions) to the sector's
+# friendly_fleet. Mirror of apply_mission_kills.
+func apply_friendly_losses(sector_idx: int, killed: Dictionary) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size():
+		return
+	var s: SectorData = sectors[sector_idx]
+	for k: String in killed:
+		var have: int = int(s.friendly_fleet.get(k, 0))
+		var lost: int = int(killed[k])
+		s.friendly_fleet[k] = maxi(0, have - lost)
+	s.recompute_strength()
+	_evaluate_flip(sector_idx)
+
+
 func sector_summary(idx: int) -> String:
 	var s: SectorData = sectors[idx]
 	return "[%s] %s | %s | F:%d D:%d C:%d K:%d vs F:%d D:%d C:%d K:%d | Threat:%s | Links:%s" % [
