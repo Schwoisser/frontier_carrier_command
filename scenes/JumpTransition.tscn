@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://b7jmp2n4q8xt"]
+
+[ext_resource type="Script" uid="uid://c3kf8p1m6ry5" path="res://scripts/ui/JumpTransition.gd" id="1_jump"]
+
+[node name="JumpTransition" type="Node2D"]
+script = ExtResource("1_jump")

@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://q5cwvmqc5nvs"]
+
+[ext_resource type="Script" uid="uid://c1loadoutscr" path="res://scripts/ui/LoadoutScreen.gd" id="1_loadout"]
+
+[node name="LoadoutScreen" type="Node2D"]
+script = ExtResource("1_loadout")

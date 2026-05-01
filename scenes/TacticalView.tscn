@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://c7pfhn3qs6xdm"]
+
+[ext_resource type="Script" uid="uid://bx5nrq8vm4wjk" path="res://scripts/ui/TacticalView.gd" id="1_tact"]
+
+[node name="TacticalView" type="Node2D"]
+script = ExtResource("1_tact")

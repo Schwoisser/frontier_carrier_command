@@ -1,0 +1,337 @@
+extends Node
+
+# ---------------------------------------------------------------------------
+# State machine
+# ---------------------------------------------------------------------------
+enum State { BASE, BRIEFING, LOADOUT, JUMP, TACTICAL, DEBRIEF }
+var state: State = State.BASE
+
+# ---------------------------------------------------------------------------
+# Carrier class progression
+# ---------------------------------------------------------------------------
+enum CarrierClass { ESCORT, FLEET, SUPER }
+var carrier_class: CarrierClass = CarrierClass.ESCORT
+
+const CARRIER_STATS := {
+	CarrierClass.ESCORT: {"bays": 6,  "attack": 0.45, "defense": 0.75},
+	CarrierClass.FLEET:  {"bays": 8,  "attack": 0.60, "defense": 0.82},
+	CarrierClass.SUPER:  {"bays": 12, "attack": 0.80, "defense": 0.90},
+}
+# Successful missions required to unlock each upgrade (cumulative per tier)
+const CARRIER_UPGRADE_MISSIONS := 10
+
+# ---------------------------------------------------------------------------
+# Carrier resources  (0.0–1.0 = fraction of full supply)
+# ---------------------------------------------------------------------------
+var missions_succeeded: int = 0
+
+var carrier_hull_pct: float = 1.0
+var fuel: float       = 1.0
+var rockets: float    = 1.0     # missiles / unguided rockets
+var torpedoes: float  = 1.0     # combined light+heavy stock
+var munitions: float  = 1.0     # cannon / gun ammo
+var score: int        = 0
+
+# ---------------------------------------------------------------------------
+# Wings + pilot roster
+# ---------------------------------------------------------------------------
+var wings: Array = []                   # Array[WingData]
+var deployed_wing_indices: Array = []   # Array[int] — start flying immediately
+var reserve_wing_indices:  Array = []   # Array[int] — start docked, launch on demand
+var current_mission: MissionData = null # set on accept, read by BriefingScreen
+var debrief_data: Dictionary   = {}    # populated by TacticalView, read by DebriedScreen
+
+# ---------------------------------------------------------------------------
+# Pilot name / callsign pools (used during roster generation)
+# ---------------------------------------------------------------------------
+const _FIRST_NAMES := [
+	"Kai","Yara","Drake","Seren","Nox","Vella","Oren","Thessa","Juno","Cael",
+	"Mira","Harlan","Sable","Tyris","Fen","Dara","Rook","Elsin","Cade","Imara",
+	"Brix","Lysse","Thorn","Anwen","Gael","Solene","Vance","Nyra","Penn","Zuri",
+]
+const _CALLSIGNS := [
+	"Ghost","Viper","Razor","Pilgrim","Crossbow","Flint","Specter","Anvil",
+	"Rift","Canopy","Ember","Lynx","Shard","Warden","Moth","Cobalt","Pyre",
+	"Strider","Hollow","Tangle","Bolt","Frost","Cipher","Gale","Ruin","Scion",
+	"Kestrel","Ridge","Slant","Dusk","Fable","Apex","Haze","Spire","Quill",
+]
+
+
+func _ready() -> void:
+	pass
+
+
+# ---------------------------------------------------------------------------
+# Campaign init
+# ---------------------------------------------------------------------------
+
+func new_campaign(sector_count: int, seed_val: int) -> void:
+	WarStateManager.start_campaign(sector_count, seed_val)
+	carrier_class      = CarrierClass.ESCORT
+	carrier_hull_pct   = 1.0
+	missions_succeeded = 0
+	score              = 0
+	fuel            = 1.0
+	rockets         = 1.0
+	torpedoes       = 1.0
+	munitions       = 1.0
+	state           = State.BASE
+	_generate_starting_wings(seed_val)
+	print("[GameMgr] Campaign started. %d wings, %d bay slots used / %d total." % [
+		wings.size(), _bays_used(), carrier_bay_count()
+	])
+
+
+# ---------------------------------------------------------------------------
+# Flow control
+# ---------------------------------------------------------------------------
+
+func return_to_base(hull_pct: float) -> void:
+	carrier_hull_pct = hull_pct
+	var ticks := WarStateManager.ticks_for_damage(hull_pct)
+	WarStateManager.tick(ticks)
+	carrier_hull_pct = 1.0   # full repair at base
+	_replenish_wings()
+	_tick_wound_timers()
+	_maybe_degrade_models()
+	state = State.BASE
+	SaveManager.save_game()
+
+
+func carrier_bay_count() -> int:
+	return CARRIER_STATS[carrier_class]["bays"]
+
+
+# Pre-fill deployed_wing_indices with all operational wings that fit in the bay.
+# Called by BriefingScreen before transitioning to LoadoutScreen.
+func set_default_loadout() -> void:
+	deployed_wing_indices.clear()
+	reserve_wing_indices.clear()
+	var bays_used := 0
+	for i in wings.size():
+		var w: WingData = wings[i]
+		if w.is_operational() and bays_used + w.bay_slots_used() <= carrier_bay_count():
+			deployed_wing_indices.append(i)
+			bays_used += w.bay_slots_used()
+
+
+func can_upgrade_carrier() -> bool:
+	if carrier_class == CarrierClass.SUPER:
+		return false
+	return missions_succeeded >= CARRIER_UPGRADE_MISSIONS * (int(carrier_class) + 1)
+
+
+func upgrade_carrier() -> void:
+	if not can_upgrade_carrier():
+		return
+	match carrier_class:
+		CarrierClass.ESCORT: carrier_class = CarrierClass.FLEET
+		CarrierClass.FLEET:  carrier_class = CarrierClass.SUPER
+	print("[GameMgr] Carrier upgraded to %s — %d bays" % [
+		_carrier_label(), carrier_bay_count()
+	])
+
+
+# ---------------------------------------------------------------------------
+# Mission results
+# ---------------------------------------------------------------------------
+
+func apply_wing_result(wing_idx: int, craft_lost: int, pilot_killed: bool,
+		pilot_wounded: bool, pilot_kills: int, xp_gained: int) -> void:
+	if wing_idx < 0 or wing_idx >= wings.size():
+		return
+	var w: WingData = wings[wing_idx]
+	w.apply_losses(craft_lost)
+
+	if w.pilot:
+		if pilot_killed:
+			w.pilot.mark_kia()
+			print("[GameMgr] Pilot KIA: %s '%s'" % [w.pilot.pilot_name, w.pilot.callsign])
+			w.pilot = null
+		elif pilot_wounded:
+			w.pilot.mark_wounded()
+		else:
+			w.pilot.kills += pilot_kills
+			w.pilot.gain_xp(xp_gained)
+
+	if w.craft_count == 0:
+		print("[GameMgr] Wing %d (%s) has no craft remaining." % [wing_idx, w.type_label()])
+
+
+func consume_resources(fuel_used: float, rockets_used: float,
+		torpedoes_used: float, munitions_used: float) -> void:
+	fuel      = maxf(0.0, fuel      - fuel_used)
+	rockets   = maxf(0.0, rockets   - rockets_used)
+	torpedoes = maxf(0.0, torpedoes - torpedoes_used)
+	munitions = maxf(0.0, munitions - munitions_used)
+
+
+func resupply(fuel_amt: float, rockets_amt: float,
+		torpedoes_amt: float, munitions_amt: float) -> void:
+	fuel      = minf(1.0, fuel      + fuel_amt)
+	rockets   = minf(1.0, rockets   + rockets_amt)
+	torpedoes = minf(1.0, torpedoes + torpedoes_amt)
+	munitions = minf(1.0, munitions + munitions_amt)
+
+
+func add_score(amount: int) -> void:
+	score += amount
+
+
+# ---------------------------------------------------------------------------
+# Roster queries
+# ---------------------------------------------------------------------------
+
+func available_wings() -> Array:
+	var result: Array = []
+	for w in wings:
+		if w.is_operational():
+			result.append(w)
+	return result
+
+
+func print_roster() -> void:
+	print("=== CARRIER ROSTER [%s] ===" % _carrier_label())
+	print("Hull: %.0f%%  Fuel: %.0f%%  Rockets: %.0f%%  Torps: %.0f%%  Ammo: %.0f%%" % [
+		carrier_hull_pct * 100, fuel * 100, rockets * 100, torpedoes * 100, munitions * 100
+	])
+	print("Supply tier: %d  Score: %d  Bays: %d / %d used" % [
+		WarStateManager.supply_tier, score, _bays_used(), carrier_bay_count()
+	])
+	for w in wings:
+		print("  " + w.summary())
+		if w.pilot:
+			print("    └─ " + w.pilot.summary())
+	print("================================")
+
+
+# ---------------------------------------------------------------------------
+# Private — roster generation
+# ---------------------------------------------------------------------------
+
+func _generate_starting_wings(seed_val: int) -> void:
+	wings.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val ^ 0xDEADBEEF
+
+	var used_callsigns: Dictionary = {}
+	var used_names: Dictionary = {}
+
+	# Default starting loadout for an Escort Carrier (6 bays):
+	#   2× Fighter (1 bay each) = 2 bays
+	#   1× Heavy Fighter (2 bays) = 2 bays
+	#   1× Bomber (2 bays) = 2 bays
+	var loadout := [
+		WingData.WingType.FIGHTER,
+		WingData.WingType.FIGHTER,
+		WingData.WingType.HEAVY_FIGHTER,
+		WingData.WingType.BOMBER,
+	]
+
+	var bay_cursor := 0
+	for wtype in loadout:
+		var w := WingData.new()
+		w.wing_type = wtype
+		w.bay_index = bay_cursor
+		bay_cursor += WingData.BAY_SLOTS[wtype]
+
+		var range_arr: Array = WingData.STARTING_CRAFT[wtype]
+		w.craft_count = rng.randi_range(range_arr[0], range_arr[1])
+		w.max_craft   = w.craft_count
+
+		w.pilot = _new_pilot(rng, used_names, used_callsigns)
+		wings.append(w)
+
+
+func _new_pilot(rng: RandomNumberGenerator, used_names: Dictionary,
+		used_callsigns: Dictionary) -> PilotData:
+	var p := PilotData.new()
+
+	# Pick unique name
+	var name_str := ""
+	for _i in 50:
+		name_str = _FIRST_NAMES[rng.randi() % _FIRST_NAMES.size()]
+		if not used_names.has(name_str):
+			break
+	used_names[name_str] = true
+	p.pilot_name = name_str
+
+	# Pick unique callsign
+	var cs := ""
+	for _i in 50:
+		cs = _CALLSIGNS[rng.randi() % _CALLSIGNS.size()]
+		if not used_callsigns.has(cs):
+			break
+	used_callsigns[cs] = true
+	p.callsign = cs
+
+	p.skill_level = rng.randi_range(1, 2)   # rookies and average pilots at campaign start
+	return p
+
+
+# ---------------------------------------------------------------------------
+# Private — base maintenance
+# ---------------------------------------------------------------------------
+
+func _replenish_wings() -> void:
+	var rate := _replacement_rate()
+	for w in wings:
+		w.replenish(rate)
+		# Assign a fresh pilot if slot is empty and we have supply
+		if w.pilot == null and rate > 0.3:
+			var used_names: Dictionary = {}
+			var used_callsigns: Dictionary = {}
+			for ow in wings:
+				if ow.pilot:
+					used_names[ow.pilot.pilot_name] = true
+					used_callsigns[ow.pilot.callsign] = true
+			var rng := RandomNumberGenerator.new()
+			rng.randomize()
+			w.pilot = _new_pilot(rng, used_names, used_callsigns)
+			print("[GameMgr] Replacement pilot assigned to %s wing: %s '%s'" % [
+				w.type_label(), w.pilot.pilot_name, w.pilot.callsign
+			])
+
+
+func _tick_wound_timers() -> void:
+	for w in wings:
+		if w.pilot:
+			w.pilot.tick_wound()
+
+
+func _maybe_degrade_models() -> void:
+	# If supply tier drops to 1 or 2, older wings degrade their model variant
+	var tier := WarStateManager.supply_tier
+	if tier <= 1:
+		for w in wings:
+			if w.model_variant < 2:
+				w.model_variant += 1
+	elif tier <= 2:
+		for w in wings:
+			if w.model_variant < 1:
+				w.model_variant = 1
+
+
+func _replacement_rate() -> float:
+	# Fraction of lost craft restored at base, scaled by supply tier
+	match WarStateManager.supply_tier:
+		4: return 1.0
+		3: return 0.7
+		2: return 0.4
+		1: return 0.15
+	return 0.0
+
+
+func _bays_used() -> int:
+	var total := 0
+	for w in wings:
+		total += w.bay_slots_used()
+	return total
+
+
+func _carrier_label() -> String:
+	match carrier_class:
+		CarrierClass.ESCORT: return "Escort Carrier"
+		CarrierClass.FLEET:  return "Fleet Carrier"
+		CarrierClass.SUPER:  return "Supercarrier"
+	return "Unknown"

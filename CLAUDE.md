@@ -1,0 +1,258 @@
+# Frontier Carrier Command
+
+Real-time strategy, top-down 2D. Abstract radar/blip aesthetic — fully procedural, no art assets. Godot 4.6, GDScript.
+
+## Visual Style
+
+All rendering via Godot `draw_*` API (no sprites, no textures). Monochrome radar aesthetic: dark background, geometric blips, dashed route lines. Do not add image assets or scene-based nodes for visuals.
+
+The blip geometry, palette, and effect rules are specified in `SPRITES.md` and visualised in `Frontier Carrier Command Sprites.html` (a Claude-Design-generated SVG sprite sheet). When adding or revising a blip, mirror the SVG geometry from that sheet directly into `draw_*` calls — the sheet is the design source of truth, but rendering stays procedural.
+
+## Core Loop
+
+```
+BASE → BRIEFING → LOADOUT → JUMP → TACTICAL → DEBRIEF → BASE
+```
+
+Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (alongside LOADOUT/SHOP) whenever `GameManager.can_upgrade_carrier()` returns true. There is no standalone upgrade screen — the player accepts or skips the upgrade in the same pre-mission screen.
+
+## Autoloads
+
+| Singleton | Purpose |
+|---|---|
+| `GameManager` | Global state, carrier stats, wings, scene transitions, score |
+| `WarStateManager` | Dynamic war simulation, sector map, supply tier |
+| `MissionGenerator` | Generates `MissionData` from war state |
+| `SectorMapGenerator` | Procedural sector map (syllable names, adjacency graph) |
+| `SaveManager` | JSON save/load (`user://save.json`) |
+| `SoundManager` | Procedural audio via `AudioStreamGenerator` — no audio files |
+
+## Scene / Script Map
+
+| Scene | Script | Role |
+|---|---|---|
+| `Main.tscn` | `Main.gd` | State machine, fade overlay, scene swaps |
+| `BaseScreen.tscn` | `BaseScreen.gd` | War map, resources, mission accept, NEW GAME |
+| `BriefingScreen.tscn` | `BriefingScreen.gd` | Sector zoom, blips, objectives, launch |
+| `LoadoutScreen.tscn` | `LoadoutScreen.gd` | Wing selection (DEPLOY/RESERVE/STANDBY), bay budget |
+| `JumpTransition.tscn` | `JumpTransition.gd` | 2.5 s hyperspace animation |
+| `TacticalView.tscn` | `TacticalView.gd` | Real-time RTS combat (main gameplay) |
+| `DebriedScreen.tscn` | `DebriedScreen.gd` | Mission debrief, resupply shop, war update |
+| *(node)* | `WarMapDisplay.gd` | Reusable war map renderer (used by BaseScreen) |
+
+## Data Classes
+
+| Class | File | Notes |
+|---|---|---|
+| `SectorData` | `scripts/data/SectorData.gd` | `enum SectorControl {FRIENDLY, CONTESTED, ENEMY}` |
+| `MissionData` | `scripts/data/MissionData.gd` | `enum MissionType` is the canonical source |
+| `WingData` | `scripts/data/WingData.gd` | Wing type, bay index, craft count, pilot ref |
+| `PilotData` | `scripts/data/PilotData.gd` | Name, callsign, kills, XP, skill, status |
+
+## Sector Map
+
+- Procedurally generated per campaign; syllable-combinator names
+- HQ anchored at one end, enemy origin at other
+- Sectors connected by jump-range proximity (adjacency graph)
+- Campaign sizes: Small 15–20, Medium 30–40, Large 50–60
+
+## War Simulation
+
+- Ticks on `return_to_base()` — tick count scales with carrier hull damage
+  - 90–100% hull → 1 tick, 60–89% → 2, 30–59% → 4, <30% → 7
+- Enemy expands toward high-value sectors; sectors flip when strength imbalance hits threshold
+- `supply_tier` derived from sectors held; affects replacement model quality
+- Losing HQ sector = game over
+
+## Carrier Progression
+
+| Class | Bays | Attack | Defense | Unlock |
+|---|---|---|---|---|
+| Escort Carrier | 6 | 0.45 | 0.75 | Start |
+| Fleet Carrier | 8 | 0.60 | 0.82 | 10 missions |
+| Supercarrier | 12 | 0.80 | 0.90 | 20 missions |
+
+Threshold: `missions_succeeded >= 10 * (carrier_class + 1)`
+
+## Wing Types
+
+| Type | Blip | Bay slots | Role | Ordnance | Unlock |
+|---|---|---|---|---|---|
+| Scout | tiny dot+trail | 1 | Recon, reveals stealth | 4 missiles + 12 ammo | Start |
+| Fighter | small triangle | 1 | Anti-fighter, missiles | 8 missiles + 20 ammo | Start |
+| Heavy Fighter | triangle+wings | 2 | Dual role | 10 missiles + 24 ammo | Start |
+| Bomber | blunt wide triangle | 2 | Anti-capital, torpedoes | 6 torpedoes + 16 ammo | Start |
+| Gunship | diamond+ticks | 2 | Suppression, area denial | 36 ammo | Start |
+| Shuttle | rounded square | 1 | Utility | none (never fires) | Start |
+| Recon | cross/plus dot | 1 | Long-range scout, stays outside sensor range | 6 missiles + 14 ammo | Shop 300 pts |
+| Frigate | elongated diamond | 3 | Escort capital, anti-fighter screen | none (never dry) | Shop 700 pts |
+| Destroyer | rect diamond | 4 | Escort capital, anti-wing firepower | none (never dry) | Shop 1100 pts |
+| Cruiser | large rect+line | 6 | Heavy escort | none (never dry) | Fleet Carrier, 2000 pts |
+
+## Capital Ship Types (enemy)
+
+- **Frigate** — dashed/flickering blip, fast, fragile, stealth mode
+- **Destroyer** — small diamond, medium, anti-fighter
+- **Cruiser** — large square, slow, heavy
+- **Carrier** — large square+cross, very slow, high hull
+
+## Wing Ordnance
+
+Each wing carries limited ordnance tracked in `TUnit` fields (`missiles`, `ammo`, `torpedoes`, and their `max_*` counterparts). Values set from `WING_ORDNANCE` table on spawn; refilled to max on hangar relaunch.
+
+| Wing | Missiles | Ammo | Torpedoes |
+|---|---|---|---|
+| Scout | 4 | 12 | — |
+| Fighter | 8 | 20 | — |
+| Heavy Fighter | 10 | 24 | — |
+| Bomber | — | 16 | 6 |
+| Gunship | — | 36 | — |
+| Shuttle | — | — | — |
+| Recon | 6 | 14 | — |
+| Frigate/Destroyer/Cruiser | — | — | — (never dry, no carrier store draw) |
+
+**Rearming depletes carrier stores** — on RTB docking, `_consume_carrier_ammo_on_dock()` charges:
+- `RELOAD_ROCKETS = 0.05` per full missile reload (fraction of `GameManager.rockets`)
+- `RELOAD_MUNITIONS = 0.03` per full ammo reload (fraction of `GameManager.munitions`)
+- `RELOAD_TORPS = 0.06` per full torpedo reload (fraction of `GameManager.torpedoes`)
+- `FUEL_COST_RTB = 0.01` fuel per RTB regardless of ordnance
+
+Consumption (per successful hit in `_resolve_combat`):
+- Scout/Fighter/Heavy Fighter: missiles first, then ammo
+- Bomber: torpedoes first, then ammo
+- Gunship: ammo only
+- Shuttle: never fires, never depletes
+
+When dry (`_wing_is_dry()`), the wing is automatically ordered to RTB and a "WINCHESTER" notification fires. The wing panel shows MSL/TORP/AMMO bars and a red WINCHESTER label when exhausted. The inspect tooltip also shows ordnance counts.
+
+## Loadout System
+
+`GameManager` holds two wing index arrays set by `LoadoutScreen`:
+- `deployed_wing_indices` — wings that start the mission flying immediately
+- `reserve_wing_indices` — wings that start docked in the hangar, launched on demand
+
+`set_default_loadout()` pre-fills deployed with all operational wings up to bay capacity.
+
+**LoadoutScreen** cycles each wing through three states on click:
+- **DEPLOY** (green checkmark) — starts airborne
+- **RESERVE** (anchor mark, yellow) — starts docked, can launch mid-mission
+- **STANDBY** — not participating
+
+Bay budget counts both deployed and reserve slots. At least one wing (deployed or reserve) required to launch.
+
+**Wing shop** (SHOP tab on the right panel):
+- Buy new wings with `GameManager.score` points
+- Costs: Scout 150, Shuttle 200, Fighter 250, Gunship 450, Heavy Fighter 400, Bomber 500
+- Purchase blocked when insufficient score or no free bay space
+- Bought wing gets a fresh pilot, current model variant, random craft count from `STARTING_CRAFT`
+- Auto-added to `deployed_wing_indices` if space allows; appears immediately in the roster
+
+**TacticalView wings panel** (top-left, always visible):
+- Shows all wings (airborne and docked) with HP bar and status in each row
+- Airborne wings show current order on the right; docked wings show rearm countdown or "READY"
+- Click a row to select that wing
+- Selecting a docked wing shows the bottom bar with HP, rearm progress bar, and `[LAUNCH]`
+- `[LAUNCH]` is only clickable when `dock_timer <= 0` (rearm complete)
+- Wings that RTB compute `dock_timer = REARM_TIME + damage * REPAIR_TIME_SCALE`
+  - `REARM_TIME = 12 s` — base time at full health (ordnance reload only)
+  - `REPAIR_TIME_SCALE = 48 s` — extra seconds per 100 % damage (max ~60 s total)
+- Hull repairs linearly back to 1.0 over the full dock duration (`repair_rate = damage / dock_timer`)
+- Reserve wings that start docked begin with `dock_timer = 0` (immediately launchable)
+
+## Wing Orders
+
+| Key | Order | Behaviour |
+|---|---|---|
+| 1 | ESCORT | Fly formation around carrier |
+| 2 | INTERCEPT | Attack nearest **visible** destroyer/frigate; orbit last-known position if none visible |
+| 3 | STRIKE | Attack assigned/primary target; navigate to last-known position if in fog; orbit when arrived |
+| 4 | PATROL | Lazy orbit around assigned point |
+| 5 | RTB | Return to carrier and dock |
+| 6 | SCOUT | Wide sweep (radius 400); RECON wings retreat from any enemy closer than `SCOUT_SAFE_DIST = 520` |
+
+Right-clicking on a friendly wing opens the §16 **order rosette** at the cursor — a 6-slice radial menu (slice indices match `WingOrder` enum, so labels arc clockwise from top: ESCORT/ATTACK/STRIKE/PATROL/RECALL/RECON). Drag onto a slice and release to issue; Esc cancels. Hotkeys 1-6 remain bound and work without opening the rosette.
+
+## Fog of War (last-known)
+
+- `_last_known: Dictionary` (enemy id → `{pos, facing, type}`) updated each frame when enemy is visible
+- Dead enemies pruned from `_last_known`
+- **Ghost blips**: enemies in `_last_known` but not currently visible are drawn in gray (45 % opacity) with a `?` marker at their last seen position
+- **INTERCEPT/STRIKE**: only consider visible enemies for direct pursuit; fall back to last-known position; orbit on arrival if target not found
+- Primary target is always in `_visible_enemy_ids` so it always has a current last-known entry
+
+## Recon Wing
+
+- `RECON` wing type: `detect_range = 680` (well above max enemy sensor range of 460)
+- On SCOUT order: sweeps wide area; automatically retreats if any visible enemy closes within `SCOUT_SAFE_DIST = 520`
+- Light armament (6 missiles + 14 ammo); not a front-line fighter
+
+## Pause
+
+- **Space** toggles pause (`_paused` bool in `TacticalView`)
+- While paused: all simulation stops (movement, combat, timers, dock/repair)
+- Camera pan and zoom remain active while paused
+- A semi-transparent "— PAUSED —" overlay is drawn with "SPACE to resume" hint
+
+## Tactical Map
+
+- World size: `WORLD_W = 7000`, `WORLD_H = 5000`
+- All spawn positions use these constants; no hardcoded coordinates
+- Default camera zoom: 0.45 (reduced from 0.75 to accommodate the larger arena)
+
+## Tactical HUD
+
+Top bar is 44 px tall (two rows):
+- Row 1: mission type | PRIMARY target name + hull bar
+- Row 2: carrier HULL bar | FUEL bar | AMMO (munitions) bar — all sourced from `GameManager`
+- RESUPPLY button spans both rows on the far right
+- Wings panel starts at y=44 (directly below the top bar)
+
+## Fog of War
+
+Enemy units are hidden unless detected by a friendly unit within its `detect_range`.
+
+- `_update_visibility()` runs every frame, populates `_visible_enemy_ids` dictionary
+- Primary mission target is always revealed regardless of range
+- Invisible enemies are excluded from: unit drawing, trails, minimap blips, right-click inspection
+- Friendly `detect_range` values: wings = 500, carrier = 280, station/transport/escort = 0
+- Detection radius drawn faintly around each friendly unit (8% opacity arc) as a visual aid
+- Enemy `detect_range` is independent — it controls AI aggro range, not player visibility
+
+## Mission Types
+
+Generated by `MissionGenerator` from war state priority order:
+
+1. `CARRIER_STRIKE` — enemy carrier within 3 hops
+2. `DEFEND` (critical) — HQ-adjacent sector under heavy push
+3. `STRIKE` — enemy cruiser within 4 hops
+4. `SWEEP` — destroyer screen blocking advance
+5. `ESCORT_RESUPPLY` — supply tier < 3, corridor contested
+6. `INTERCEPT` — enemy frigates probing friendly border
+7. `DEFEND` — any friendly sector losing ground
+8. `RECON` — low-intel enemy sector
+9. Fallback `RECON` — nearest non-friendly sector
+
+## Save System
+
+- Auto-save: `SaveManager.save_game()` called in `GameManager.return_to_base()`
+- Auto-load: attempted in `BaseScreen._ready()` before `new_campaign()`
+- Format: JSON, `SAVE_VERSION = 1`, path `user://save.json`
+- Covers: all GameManager fields (including `deployed_wing_indices`, `reserve_wing_indices`), wings+pilots, all WarStateManager fields, full sector array
+- **Not persisted**: per-mission `TUnit` ordnance (`missiles`, `ammo`, `torpedoes`) — runtime only, reset on each mission spawn
+
+## Audio
+
+`SoundManager` synthesises all sounds at runtime via `AudioStreamGenerator` (44100 Hz, 50 ms buffer). No audio files. Presets: `ui_click`, `wing_order`, `combat_hit`, `success`, `failure`, `wave_alarm`, `scan_complete`, `jump_tone`.
+
+## GDScript Conventions (Godot 4.6)
+
+- All `draw_*` calls are in `_draw()` / `_draw_world()` overrides; trigger with `queue_redraw()`
+- Blip silhouettes follow the SVG geometry in `Frontier Carrier Command Sprites.html` (scale 0.5 — SVG units are 2× the in-game pixel size). Use `_svg_pt(sp, fwd, perp, scale, sx, sy)` in `TacticalView.gd` to map SVG points (nose-up convention, +x = right of nose) into rotated world space
+- **No `sinf/cosf/absf/lerpf`** — use `sin/cos/abs/lerp`
+- **`Dictionary.get()` returns `Variant`** — always annotate: `var x: int = dict.get("key", 0)`
+- **Array index `[]` returns `Variant`** — cast or annotate explicitly
+- **`abs(sin(...))` returns `Variant`** — wrap with `float(...)`
+- **`draw_colored_polygon(pts, color)`** takes a single `Color`, not `PackedColorArray`
+- **`Rect2` has no `.ZERO`** — use `Rect2()` instead
+- `enum SectorControl` (not `Control`) to avoid shadowing Godot's built-in `Control` class
+- `MissionData.MissionType` is the single source of truth for mission type enum

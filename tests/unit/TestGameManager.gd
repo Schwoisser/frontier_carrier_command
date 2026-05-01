@@ -1,0 +1,145 @@
+extends "res://tests/TestBase.gd"
+
+
+func _init() -> void:
+	super("GameManager")
+
+
+func run() -> void:
+	_test_carrier_bay_count()
+	_test_can_upgrade_carrier()
+	_test_upgrade_carrier()
+	_test_consume_resources()
+	_test_resupply()
+	_test_add_score()
+	_test_apply_wing_result()
+
+
+func _make_gm() -> Node:
+	# Instantiate GameManager standalone — no autoload dependencies called
+	return load("res://scripts/autoloads/GameManager.gd").new()
+
+
+func _test_carrier_bay_count() -> void:
+	var gm: Node = _make_gm()
+	gm.carrier_class = 0  # ESCORT
+	eq("Escort = 6 bays", gm.carrier_bay_count(), 6)
+	gm.carrier_class = 1  # FLEET
+	eq("Fleet = 8 bays", gm.carrier_bay_count(), 8)
+	gm.carrier_class = 2  # SUPER
+	eq("Super = 12 bays", gm.carrier_bay_count(), 12)
+	gm.free()
+
+
+func _test_can_upgrade_carrier() -> void:
+	var gm: Node = _make_gm()
+	gm.carrier_class = 0          # ESCORT
+	gm.missions_succeeded = 0
+	ok("cannot upgrade at 0 missions", not gm.can_upgrade_carrier())
+
+	gm.missions_succeeded = 9
+	ok("cannot upgrade at 9 missions", not gm.can_upgrade_carrier())
+
+	gm.missions_succeeded = 10
+	ok("can upgrade at 10 missions", gm.can_upgrade_carrier())
+
+	gm.carrier_class = 1          # FLEET — threshold is 20
+	gm.missions_succeeded = 19
+	ok("cannot upgrade Fleet at 19 missions", not gm.can_upgrade_carrier())
+	gm.missions_succeeded = 20
+	ok("can upgrade Fleet at 20 missions", gm.can_upgrade_carrier())
+
+	gm.carrier_class = 2          # SUPER — never upgrades
+	gm.missions_succeeded = 999
+	ok("Supercarrier cannot upgrade", not gm.can_upgrade_carrier())
+	gm.free()
+
+
+func _test_upgrade_carrier() -> void:
+	var gm: Node = _make_gm()
+	gm.carrier_class = 0
+	gm.missions_succeeded = 10
+	gm.upgrade_carrier()
+	eq("ESCORT upgrades to FLEET", gm.carrier_class, 1)
+
+	gm.missions_succeeded = 20
+	gm.upgrade_carrier()
+	eq("FLEET upgrades to SUPER", gm.carrier_class, 2)
+
+	# Upgrade from SUPER should do nothing
+	gm.missions_succeeded = 999
+	gm.upgrade_carrier()
+	eq("SUPER stays SUPER", gm.carrier_class, 2)
+	gm.free()
+
+
+func _test_consume_resources() -> void:
+	var gm: Node = _make_gm()
+	gm.fuel      = 1.0
+	gm.rockets   = 1.0
+	gm.torpedoes = 1.0
+	gm.munitions = 1.0
+	gm.consume_resources(0.3, 0.2, 0.1, 0.5)
+	approx("fuel consumed", gm.fuel,      0.7)
+	approx("rockets consumed", gm.rockets,   0.8)
+	approx("torpedoes consumed", gm.torpedoes, 0.9)
+	approx("munitions consumed", gm.munitions, 0.5)
+	# Floor at 0
+	gm.consume_resources(10.0, 0.0, 0.0, 0.0)
+	approx("fuel floors at 0", gm.fuel, 0.0)
+	gm.free()
+
+
+func _test_resupply() -> void:
+	var gm: Node = _make_gm()
+	gm.fuel      = 0.5
+	gm.rockets   = 0.4
+	gm.torpedoes = 0.3
+	gm.munitions = 0.2
+	gm.resupply(0.3, 0.3, 0.3, 0.3)
+	approx("fuel resupplied", gm.fuel,      0.8)
+	approx("rockets resupplied", gm.rockets,   0.7)
+	# Cap at 1.0
+	gm.resupply(1.0, 1.0, 1.0, 1.0)
+	approx("fuel caps at 1.0", gm.fuel,      1.0)
+	approx("rockets caps at 1.0", gm.rockets,   1.0)
+	gm.free()
+
+
+func _test_add_score() -> void:
+	var gm: Node = _make_gm()
+	gm.score = 0
+	gm.add_score(150)
+	eq("score += 150", gm.score, 150)
+	gm.add_score(50)
+	eq("score += 50 more", gm.score, 200)
+	gm.free()
+
+
+func _test_apply_wing_result() -> void:
+	var gm: Node = _make_gm()
+	var w := WingData.new()
+	w.craft_count = 4
+	w.max_craft   = 4
+	var p := PilotData.new()
+	p.pilot_name = "Test"
+	p.callsign   = "Alpha"
+	p.kills      = 0
+	p.xp         = 0
+	w.pilot = p
+	gm.wings = [w]
+
+	# Normal result — 1 craft lost, 2 kills, 50 XP
+	gm.apply_wing_result(0, 1, false, false, 2, 50)
+	eq("craft lost", (gm.wings[0] as WingData).craft_count, 3)
+	eq("pilot kills", (gm.wings[0] as WingData).pilot.kills, 2)
+	eq("pilot xp", (gm.wings[0] as WingData).pilot.xp, 50)
+
+	# Pilot wounded
+	gm.apply_wing_result(0, 0, false, true, 0, 0)
+	eq("pilot wounded", (gm.wings[0] as WingData).pilot.status, PilotData.Status.WOUNDED)
+
+	# Pilot KIA — pilot reference cleared
+	gm.apply_wing_result(0, 0, true, false, 0, 0)
+	ok("pilot KIA clears pilot reference", (gm.wings[0] as WingData).pilot == null)
+	gm.free()
