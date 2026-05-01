@@ -315,6 +315,8 @@ class TUnit:
 var _units: Dictionary = {}     # id → TUnit
 var _next_id := 0
 var _carrier_id      := -1
+var _carrier_prev_hull := 1.0   # previous-frame hull, used to detect new damage
+var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications
 var _primary_id      := -1
 var _selected_id     := -1      # selected wing id
 
@@ -544,6 +546,15 @@ func _process(delta: float) -> void:
 		if unit.is_wing and unit.docked and unit.hull > 0.0 and unit.dock_timer > 0.0:
 			unit.dock_timer = maxf(0.0, unit.dock_timer - delta)
 			unit.hull = minf(1.0, unit.hull + unit.repair_rate * delta)
+
+	# Auto-scramble: if the carrier just took damage, launch every ready wing
+	if _scramble_cooldown > 0.0:
+		_scramble_cooldown = maxf(0.0, _scramble_cooldown - delta)
+	if _carrier_id in _units and _mission_state == "active":
+		var ch: float = (_units[_carrier_id] as TUnit).hull
+		if ch < _carrier_prev_hull - 0.0001:
+			_scramble_ready_wings()
+		_carrier_prev_hull = ch
 
 	if _mission_state == "active":
 		_check_mission()
@@ -1660,6 +1671,17 @@ func _spawn_wings() -> void:
 		u.torpedoes  = ord[2]; u.max_torpedoes  = ord[2]
 		_populate_weapons(u)
 		_units[u.id] = u
+
+
+func _scramble_ready_wings() -> void:
+	var launched := 0
+	for unit: TUnit in _units.values():
+		if unit.is_wing and unit.docked and unit.hull > 0.0 and unit.dock_timer <= 0.0:
+			_launch_wing(unit)
+			launched += 1
+	if launched > 0 and _scramble_cooldown <= 0.0:
+		_notif("CARRIER UNDER ATTACK — SCRAMBLE", 3.0)
+		_scramble_cooldown = 8.0
 
 
 func _launch_wing(wing: TUnit) -> void:
