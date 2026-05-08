@@ -19,7 +19,9 @@ const SAVE_PATH    := "user://save.json"
 # Older saves load with empty arrays (stock loadout, no mods, no perks).
 # v6: adds GameManager.owned_variants (slot_class -> [variant_id ...]) for
 # globally-unlocked weapon variants. Missing in v1–v5 → empty dict.
-const SAVE_VERSION := 6
+# v8: adds SectorData.production_debit (LOGISTIC_STRIKE production penalty).
+# Missing in v1–v7 → 0 (no debt). v7 reserved.
+const SAVE_VERSION := 8
 
 
 func has_save() -> bool:
@@ -105,7 +107,7 @@ func load_game() -> bool:
 	var data: Dictionary = parsed
 	var ver: int = int(data.get("version", 0))
 	if ver != SAVE_VERSION and ver != 1 and ver != 2 and ver != 3 and ver != 4 \
-			and ver != 5:
+			and ver != 5 and ver != 6:
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
 			ver, SAVE_VERSION])
 		return false
@@ -217,6 +219,8 @@ func _ser_sector(s: SectorData) -> Dictionary:
 		"friendly_fleet":   s.friendly_fleet.duplicate(),
 		"scanned":          s.scanned,
 		"adjacent_indices": Array(s.adjacent_indices),
+		"production_credit": s.production_credit,
+		"production_debit":  s.production_debit,
 	}
 
 
@@ -248,6 +252,14 @@ func _des_wing(d: Dictionary) -> WingData:
 	w.bay_index      = int(d.get("bay_index",     0))
 	w.craft_count    = int(d.get("craft_count",   0))
 	w.max_craft      = int(d.get("max_craft",     1))
+	# Wing size is fixed per airframe (no upgrades). Normalize legacy saves
+	# where craft_count / max_craft were variable: lock max to the fixed value
+	# and bump undersized wings up to it for free.
+	var fixed: int = WingData.FIXED_CRAFT.get(w.wing_type, w.max_craft)
+	w.max_craft   = fixed
+	w.craft_count = clampi(w.craft_count, 0, fixed)
+	if w.craft_count > 0 and w.craft_count < fixed:
+		w.craft_count = fixed
 	w.model_variant  = int(d.get("model_variant", 0))
 	w.weapon_choices = (d.get("weapon_choices", []) as Array).duplicate()
 	w.mods           = (d.get("mods",           []) as Array).duplicate()
@@ -284,6 +296,11 @@ func _des_sector(d: Dictionary) -> SectorData:
 	s.adjacent_indices.clear()
 	for idx in d.get("adjacent_indices", []):
 		s.adjacent_indices.append(int(idx))
+
+	# Production point carryover (added post-v6). Pre-carryover saves default to 0.
+	s.production_credit = int(d.get("production_credit", 0))
+	# LOGISTIC_STRIKE penalty counter. Missing in pre-LOGISTIC saves → 0 (no debt).
+	s.production_debit  = int(d.get("production_debit",  0))
 
 	# Strength floats are derived from the fleet dicts (v2 schema).
 	s.recompute_strength()

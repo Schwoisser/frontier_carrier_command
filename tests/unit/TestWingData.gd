@@ -34,17 +34,14 @@ func _test_stats_modifier() -> void:
 
 func _test_apply_losses() -> void:
 	var w := WingData.new()
-	w.craft_count = 4
-	w.max_craft   = 4
-	# Lose 1 — no permanent cap reduction
+	w.craft_count = 5
+	w.max_craft   = 5
 	w.apply_losses(1)
-	eq("craft_count after 1 loss", w.craft_count, 3)
-	eq("max_craft unchanged at <2 losses", w.max_craft, 4)
-	# Lose 2 — permanent cap reduction
-	w.apply_losses(2)
-	eq("craft_count after 2 more losses", w.craft_count, 1)
-	eq("max_craft reduced after 2 losses", w.max_craft, 3)
-	# Floor at 0
+	eq("craft_count after 1 loss", w.craft_count, 4)
+	eq("max_craft is fixed and never shrinks", w.max_craft, 5)
+	w.apply_losses(3)
+	eq("craft_count after more losses", w.craft_count, 1)
+	eq("max_craft still fixed", w.max_craft, 5)
 	w.apply_losses(10)
 	eq("craft_count floor at 0", w.craft_count, 0)
 

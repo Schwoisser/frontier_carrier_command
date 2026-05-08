@@ -16,8 +16,13 @@ func run() -> void:
 	_test_produce_sv4_eventually_makes_support_carrier()
 	_test_produce_sv5_eventually_makes_carrier()
 	_test_produce_contested_does_nothing()
+	_test_production_debit_skips_one_tick()
+	_test_production_debit_preserves_credit()
+	_test_apply_production_debit_invalid_idx()
 	_test_migration_pulls_frigate_to_front()
 	_test_migration_only_frigates()
+	_test_migration_ceiling_blocks_overflow()
+	_test_migration_contested_allows_2x_overflow()
 	_test_apply_mission_kills_decrements()
 	_test_apply_mission_kills_floors_at_zero()
 	_test_apply_mission_kills_recomputes_strength()
@@ -100,18 +105,18 @@ func _test_is_at_cap() -> void:
 # Production
 # ---------------------------------------------------------------------------
 func _test_produce_sv1_starts_with_frigate() -> void:
-	# SV1 budget = 2 pts. Tick 1 buys 2 frigates (cost 1 each), reaching cap.
+	# SV1 budget = 1 pt/tick (with carryover). Tick 1 buys 1 frigate (cost 1).
 	var w: Node = _new_war()
 	var s := _new_sector(1)
 	w._produce_for_sector(s, true)
-	eq("SV1 first tick adds 2 frigates", int(s.friendly_fleet["frigates"]), 2)
+	eq("SV1 first tick adds 1 frigate", int(s.friendly_fleet["frigates"]), 1)
 	eq("SV1 first tick destroyers stay 0", int(s.friendly_fleet["destroyers"]), 0)
 	w.free()
 
 
 func _test_produce_sv1_saturates_at_cap() -> void:
-	# SV1 caps: F=2, D=1, C=0, K=0. Budget 2/tick.
-	# Tick 1: 2F (cap reached). Tick 2: 1D (cost 2, cap reached). Steady.
+	# SV1 caps: F=2, D=1, C=0, K=0. Budget 1/tick with carryover.
+	# Ticks 1–2 fill F (2x cost 1). Ticks 3–4 accumulate 2 pts → buy D. Steady.
 	var w: Node = _new_war()
 	var s := _new_sector(1)
 	for _i in 50:
@@ -123,8 +128,9 @@ func _test_produce_sv1_saturates_at_cap() -> void:
 
 
 func _test_produce_sv5_eventually_makes_carrier() -> void:
-	# SV5 budget = 10/tick. Caps: 6F / 3D / 2C / 1SK / 1K. Cheapest-first
-	# fills frigates → destroyers → cruisers → support_carrier → carrier.
+	# SV5 budget = 5/tick with carryover. Caps: 6F / 3D / 2C / 1SK / 1K.
+	# Cheapest-first + lowest-fill fills frigates → destroyers → cruisers →
+	# support_carrier → carrier. Carrier (cost 8) takes ~2 ticks of carryover.
 	var w: Node = _new_war()
 	var s := _new_sector(5)
 	for _i in 200:
@@ -138,8 +144,8 @@ func _test_produce_sv5_eventually_makes_carrier() -> void:
 
 
 func _test_produce_sv4_eventually_makes_support_carrier() -> void:
-	# SV4 budget = 8/tick. Caps: 5F / 2D / 1C / 1SK / 1K (>=4 → carrier slot).
-	# Cheapest-first should reach a support_carrier purchase well before 200 ticks.
+	# SV4 budget = 4/tick with carryover. Caps: 5F / 2D / 1C / 1SK / 1K.
+	# Cheapest-first reaches support_carrier and carrier via point accumulation.
 	var w: Node = _new_war()
 	var s := _new_sector(4)
 	for _i in 200:
@@ -159,6 +165,61 @@ func _test_produce_contested_does_nothing() -> void:
 	w._produce_fleets()
 	eq("contested no friendly production",  int(s.friendly_fleet["frigates"]), 0)
 	eq("contested no enemy production",     int(s.enemy_fleet["frigates"]),    0)
+	w.free()
+
+
+# ---------------------------------------------------------------------------
+# LOGISTIC_STRIKE production debit
+# ---------------------------------------------------------------------------
+func _test_production_debit_skips_one_tick() -> void:
+	# debit=1 → first tick skipped (decrements to 0 with no production); second
+	# tick produces normally. Other sectors are unaffected.
+	var w: Node = _new_war()
+	var penalised := _new_sector(3, SectorData.SectorControl.ENEMY)
+	var control   := _new_sector(3, SectorData.SectorControl.ENEMY)
+	w.sectors = [penalised, control]
+	w.apply_production_debit(0, 1)
+	eq("debit applied", penalised.production_debit, 1)
+
+	w._produce_fleets()
+	eq("penalised: no production on debit tick",
+		int(penalised.enemy_fleet["frigates"]), 0)
+	eq("debit decremented to 0", penalised.production_debit, 0)
+	ok("control sector produced normally",
+		int(control.enemy_fleet["frigates"]) > 0)
+
+	# Next tick: penalised sector is back to normal.
+	w._produce_fleets()
+	ok("penalised: production resumes after debit",
+		int(penalised.enemy_fleet["frigates"]) > 0)
+	w.free()
+
+
+func _test_production_debit_preserves_credit() -> void:
+	# Carryover credit must NOT be reset by a debit tick. The penalty costs one
+	# tick's worth of accrual, not a saved-up cruiser purchase.
+	var w: Node = _new_war()
+	var s := _new_sector(3, SectorData.SectorControl.ENEMY)
+	s.production_credit = 10  # saved up for a carrier purchase
+	w.sectors = [s]
+	w.apply_production_debit(0, 1)
+	w._produce_fleets()
+	eq("credit preserved through debit", s.production_credit, 10)
+	eq("no fleet change on debit tick",
+		int(s.enemy_fleet["frigates"]), 0)
+	w.free()
+
+
+func _test_apply_production_debit_invalid_idx() -> void:
+	# Out-of-range and non-positive ticks must be no-ops, not crashes.
+	var w: Node = _new_war()
+	var s := _new_sector(2, SectorData.SectorControl.ENEMY)
+	w.sectors = [s]
+	w.apply_production_debit(-1, 1)
+	w.apply_production_debit(99, 1)
+	w.apply_production_debit(0, 0)
+	w.apply_production_debit(0, -3)
+	eq("debit unchanged", s.production_debit, 0)
 	w.free()
 
 
@@ -196,6 +257,52 @@ func _test_migration_only_frigates() -> void:
 	eq("donor cruisers untouched",   int(donor.friendly_fleet["cruisers"]),   1)
 	eq("target nothing migrated",    int(target.friendly_fleet["frigates"]),  0)
 	eq("target destroyers stay 0",   int(target.friendly_fleet["destroyers"]), 0)
+	w.free()
+
+
+func _test_migration_ceiling_blocks_overflow() -> void:
+	# Friendly target already at garrison_cap for frigates — donor should not
+	# pile additional frigates on. Hard cap = garrison_cap on FRIENDLY targets.
+	var w: Node = _new_war()
+	var donor := _new_sector(3, SectorData.SectorControl.FRIENDLY)
+	donor.friendly_fleet["frigates"] = 5
+	donor.recompute_strength()
+	donor.adjacent_indices = [1]
+	# Target is a friendly border sector (adjacent to enemy[2]) at SV1; cap = 2.
+	var target := _new_sector(1, SectorData.SectorControl.FRIENDLY)
+	target.friendly_fleet["frigates"] = 2  # already at SV1 cap (f = SV+1 = 2)
+	target.recompute_strength()
+	target.adjacent_indices = [0, 2]
+	var enemy := _new_sector(1, SectorData.SectorControl.ENEMY)
+	enemy.adjacent_indices = [1]
+	w.sectors = [donor, target, enemy]
+	w._migrate_to_front()
+	eq("target stays at cap", int(target.friendly_fleet["frigates"]), 2)
+	eq("donor frigate kept",  int(donor.friendly_fleet["frigates"]),  5)
+	w.free()
+
+
+func _test_migration_contested_allows_2x_overflow() -> void:
+	# CONTESTED target permits MIGRATION_OVERFLOW_FACTOR (2) × cap, so a
+	# battlefront can stack beyond peacetime garrison size during a push.
+	var w: Node = _new_war()
+	var donor := _new_sector(3, SectorData.SectorControl.FRIENDLY)
+	donor.friendly_fleet["frigates"] = 5
+	donor.recompute_strength()
+	donor.adjacent_indices = [1]
+	# Target SV1 contested → cap = 2, ceiling = 4. Currently 3 → one more allowed.
+	var target := _new_sector(1, SectorData.SectorControl.CONTESTED)
+	target.friendly_fleet["frigates"] = 3
+	target.recompute_strength()
+	target.adjacent_indices = [0]
+	w.sectors = [donor, target]
+	w._migrate_to_front()
+	eq("contested target took one (under ceiling)",
+		int(target.friendly_fleet["frigates"]), 4)
+	# Pin the ceiling — a second tick must NOT push past 2× cap.
+	w._migrate_to_front()
+	eq("contested target capped at 2× cap",
+		int(target.friendly_fleet["frigates"]), 4)
 	w.free()
 
 

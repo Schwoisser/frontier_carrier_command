@@ -429,7 +429,7 @@ const PERK_DEFS: Dictionary = {
 	"TURN_FIGHTER": {"name": "Turn-Fighter", "desc": "+25% turn rate (dogfight specialist)",   "rank_req": 1},
 	"HUNTER":       {"name": "Hunter",       "desc": "+30% damage vs capital ships",           "rank_req": 4},
 	"IRON_GUT":     {"name": "Iron Gut",     "desc": "Survive 1 wing loss this mission as WOUNDED", "rank_req": 5},
-	"VETERAN":      {"name": "Veteran",      "desc": "First salvo each mission costs no ordnance", "rank_req": 5},
+	"VETERAN":      {"name": "Veteran",      "desc": "+15% cannon hit chance (cannons only)", "rank_req": 5},
 }
 
 # Crit roll for ACE_PILOT — 15% chance, +50% damage.
@@ -444,7 +444,7 @@ const CAPITAL_PERK_DEFS: Dictionary = {
 	"DAMAGE_CONTROL":  {"name": "Damage Control",  "desc": "+0.4 hull/sec while ≤ 600 of carrier",  "rank_req": 1},
 	"GUNNERY_OFFICER": {"name": "Gunnery Officer", "desc": "+10% cannon damage",                    "rank_req": 1},
 	"SENSOR_OFFICER":  {"name": "Sensor Officer",  "desc": "+25% detect range",                     "rank_req": 1},
-	"CRASH_RELOAD":    {"name": "Crash Reload",    "desc": "+1 Point-Defense Surge charge",         "rank_req": 3},
+	"CRASH_RELOAD":    {"name": "Crash Reload",    "desc": "+1 charge to airframe signature ability", "rank_req": 3},
 	"VETERAN_CREW":    {"name": "Veteran Crew",    "desc": "First hit each mission deals 0 damage", "rank_req": 4},
 	"STEADY_HAND":     {"name": "Steady Hand",     "desc": "+20% range on all weapons",             "rank_req": 5},
 }

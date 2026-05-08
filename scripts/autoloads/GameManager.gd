@@ -291,9 +291,9 @@ func _generate_starting_wings(seed_val: int) -> void:
 		w.bay_index = bay_cursor
 		bay_cursor += WingData.BAY_SLOTS[wtype]
 
-		var range_arr: Array = WingData.STARTING_CRAFT[wtype]
-		w.craft_count = rng.randi_range(range_arr[0], range_arr[1])
-		w.max_craft   = w.craft_count
+		var fixed: int = WingData.FIXED_CRAFT[wtype]
+		w.craft_count = fixed
+		w.max_craft   = fixed
 
 		w.pilot = _new_pilot(rng, used_names, used_callsigns)
 		wings.append(w)

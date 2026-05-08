@@ -13,6 +13,7 @@ enum MissionType {
 	CARRIER_STRIKE,
 	BATTLE,
 	RELIEVE,
+	LOGISTIC_STRIKE,
 }
 
 @export var mission_type: MissionType = MissionType.RECON
@@ -39,6 +40,7 @@ func type_label() -> String:
 		MissionType.CARRIER_STRIKE:  return "CARRIER STRIKE"
 		MissionType.BATTLE:          return "BATTLE"
 		MissionType.RELIEVE:         return "RELIEVE"
+		MissionType.LOGISTIC_STRIKE: return "LOGISTIC STRIKE"
 	return "UNKNOWN"
 
 

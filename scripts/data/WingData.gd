@@ -25,24 +25,26 @@ const ESCORT_SLOTS: Dictionary = {
 	WingType.CRUISER:      3,
 }
 
-# Starting craft count range [min, max]
-const STARTING_CRAFT: Dictionary = {
-	WingType.SCOUT:        [2, 3],
-	WingType.FIGHTER:      [3, 5],
-	WingType.HEAVY_FIGHTER: [2, 4],
-	WingType.BOMBER:       [2, 3],
-	WingType.GUNSHIP:      [2, 4],
-	WingType.SHUTTLE:      [1, 2],
-	WingType.RECON:        [2, 3],
-	WingType.FRIGATE:      [1, 1],
-	WingType.DESTROYER:    [1, 1],
-	WingType.CRUISER:      [1, 1],
+# Fixed craft count per airframe. Small craft fly as flights of 5; capitals are
+# single hulls. There is no per-wing capacity upgrade — refill in the shop is
+# the only way to restore losses.
+const FIXED_CRAFT: Dictionary = {
+	WingType.SCOUT:        5,
+	WingType.FIGHTER:      5,
+	WingType.HEAVY_FIGHTER: 5,
+	WingType.BOMBER:       5,
+	WingType.GUNSHIP:      5,
+	WingType.SHUTTLE:      5,
+	WingType.RECON:        5,
+	WingType.FRIGATE:      1,
+	WingType.DESTROYER:    1,
+	WingType.CRUISER:      1,
 }
 
 @export var wing_type: WingType = WingType.FIGHTER
 @export var pilot: PilotData = null
-@export var craft_count: int = 3       # current operational craft
-@export var max_craft: int = 3         # cap; shrinks permanently with heavy losses
+@export var craft_count: int = 5       # current operational craft
+@export var max_craft: int = 5         # airframe-fixed cap; matches FIXED_CRAFT[wing_type]
 @export var bay_index: int = 0         # which bay slot on the carrier (0-based)
 
 # 0 = current, 1 = outdated, 2 = obsolete
@@ -59,6 +61,15 @@ const STARTING_CRAFT: Dictionary = {
 @export var mods: Array           = []
 
 const MAX_MOD_SLOTS := 2
+
+# ── Per-mission flags (NOT persisted) ──────────────────────────────────────
+# Iron Gut (rank-5 pilot perk) consumes one wing-loss-into-WOUNDED downgrade
+# per mission. Lives on WingData so the flag survives RTB+relaunch (TUnit
+# fields are preserved across relaunch today, but anchoring the flag here
+# makes the per-mission lifecycle explicit and decouples it from the TUnit).
+# Reset to false at mission spawn in TacticalView._spawn_wings(); never
+# serialised by SaveManager — Iron Gut is per-mission, not campaign-state.
+var mission_iron_gut_used: bool = false
 
 
 func is_capital() -> bool:
@@ -85,9 +96,6 @@ func stats_modifier() -> float:
 
 func apply_losses(lost: int) -> void:
 	craft_count = maxi(0, craft_count - lost)
-	# Permanent cap reduction for severe losses
-	if lost >= 2:
-		max_craft = maxi(1, max_craft - 1)
 
 
 func replenish(replacement_rate: float) -> void:

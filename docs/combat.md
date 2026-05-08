@@ -1,115 +1,199 @@
 # Combat
 
-Tactical-layer combat: enemy capital roster, hardpoint/firing-arc system, movement physics, hazards, and fog of war.
+Tactical-layer mechanics: damage, hardpoints, slot classes, projectile motion, movement, fog of war, hazards, and the enemy roster's combat-relevant deltas. Ship hulls and per-airframe lore live in `wing-abilities.md`. Stat tables (speed / def / turn / detect) live in `wings-overview.md`.
 
-## Capital Ship Types (enemy)
+`scripts/data/Weapons.gd` is the single source of truth for the numbers in this doc — when a number drifts, the code wins.
 
-All enemy capital silhouettes are asymmetric and nose-forward — the hull rotates to match `unit.facing` so heading reads at a glance. See `SPRITES.md` §3 for full geometry; in-engine draws live in `_blip_frigate / _blip_destroyer / _blip_cruiser / _blip_support_carrier / _blip_enemy_carrier` (TacticalView.gd) and take a `facing: float` parameter.
+## Damage Formula
 
-- **Frigate** — sleek dashed dart (~25×11 px), fast, fragile, stealth mode. Loadout mirrors the player FRIGATE (anti-fighter screen — fore/aft cannon + port AA sponson + omni AA missile rack); enemy is a tier weaker via lower `ENEMY_STATS` atk/def. Active abilities (Surge) are player-only.
-- **Destroyer** — pointed gunship hull (~36×16 px), broad shoulders. Loadout mirrors the player DESTROYER (long-range torpedo platform — 2 medium cannons + 2 light AA cannons + 4 forward torpedo tubes). Active abilities (Long Lance Salvo) are player-only.
-- **Cruiser** — long predatory fortress (~44×26 px) with pointed prow and sponson turrets, slow, heavy. Loadout mirrors the player CRUISER (heavy bombardment — 3 fore heavy cannons + 2 medium broadsides + 2 omni capital missile racks). Active abilities (Siege Mode) are player-only.
-- **Support Carrier** — compact hangar boss (~28×18 px), mid-tier mini-carrier with two stern turrets and narrower hangar slit; sits between cruiser and full carrier in firepower and hull
-- **Carrier** — asymmetric command boss (~40×28 px) with tapered prow and stern hangar slit, very slow, high hull
+Every shot resolves through the same composition. For a hardpoint firing at a target:
 
-### Enemy Carrier-Launched Wings
+```
+base   = attacker.attack_power            # from WING_STATS[1] / ENEMY_STATS[1]
+hit    = base * weapon.damage_mul
+        * (weapon.bias_capital if target_is_capital else weapon.bias_fighter)
+        * (1 + ACE_CRIT_BONUS if Ace-Pilot crit roll else 1)
+        * (HUNTER_BONUS if perk Hunter and target_is_capital else 1)
+defense_dampened = hit * (1 - target.defense * DAMAGE_SCALE)
+```
 
-Carrier-class enemies (carrier / support_carrier) ship into a mission with a fixed hangar of small craft. The roster mirrors the player's airframes — same `WING_STATS`, `WEAPONS_TABLE`, `WING_ORDNANCE` entries — but spawned with `team = 1`, `is_wing = true`, and `parent_id` set to the parent carrier. At spawn `_new_enemy_wing` knocks the airframe down by `ENEMY_WING_ATK_MUL = 0.85` (attack_power) and `ENEMY_WING_DEF_MUL = 0.95` (defense) so a player wing of equal craft count + a perked pilot consistently wins parity. Composition is anchored on a 2:1:1 ratio of fighters : heavy fighters : bombers:
+`DAMAGE_SCALE = 0.10` lives in `TacticalView.gd`. `bias_capital` and `bias_fighter` default to 1.0 — only the few weapons that explicitly favour a target class set them above 1.0.
 
-| Parent class    | Bays | Composition (F / HF / B) |
-|-----------------|------|--------------------------|
-| Carrier         | 6    | 3 / 2 / 1                |
-| Support Carrier | 4    | 2 / 1 / 1                |
-
-Roster lives in `ENEMY_HANGAR_COMPOSITION` (TacticalView.gd). Wings are populated in `_spawn_enemy_hangar(parent)` whenever `_new_enemy()` mints a carrier-class hull.
-
-**Launch cadence** — `_tick_enemy_hangar(parent, delta)` runs each frame from `_move_enemy`. Once any team-0 unit is within `ENEMY_LAUNCH_TRIGGER_RANGE = 1500 px` of the parent, the parent launches one ready wing every `ENEMY_LAUNCH_INTERVAL = 3.0 s`. Wings start docked with a small per-slot stagger so the first wave drips out instead of arriving in one burst.
-
-**AI** — `_move_enemy_wing(wing, delta)` runs a small state machine on `ai_state`: `patrol` (loiter ~280 px around parent) → engage when a target lands inside `detect_range` → `rtb` when hull ≤ `ENEMY_WING_RTB_HULL = 0.30` or every weapon is dry → dock at parent for the same `REARM_TIME + REPAIR_TIME_SCALE * damage` interval as the player. Bombers (`unit_type = "BOMBER"`) prefer capital-class friendlies (player carrier, NPC capitals); fighters and heavy fighters prefer player wings, falling through to capitals.
-
-**Parent death** — any wings still docked when their parent is destroyed burn with it (`_apply_damage` zeroes their hull and spawns explosions). Airborne wings with `parent_id == <dead carrier>` flip to feral: they keep fighting until killed but lose their RTB / refit option.
-
-**Rendering** — enemy small craft fly the *same* silhouettes as player wings; `_draw_unit` routes any `team == 1 and is_wing` unit through `_blip_wing(sp, facing, unit.unit_type, C_ENEMY)`. No new blip functions, just the danger-red palette swap.
-
-**Strategic feedback** — small-craft kills are mission-local: they do **not** appear in `_ENEMY_TYPE_TO_CLASS` and never decrement the sector's `enemy_fleet`. Only carrier-class kills feed the war state.
+**DPS preservation across the squadron.** Small-craft wings spawn as `max_craft` (5) independent TUnits, so `attack_power` is computed per-craft as `WING_STATS[type][1] / max_craft`. A full-strength wing therefore lands the same total damage per second as the legacy single-blip implementation; losses thin DPS linearly (4 craft = 80% of stock, 3 craft = 60%). Each craft picks its own target every frame via `_pick_enemy_wing_target`, so the squadron splits fire across multiple enemies in arc — wing-level orders (STRIKE target, PATROL waypoint) propagate from the leader but do not force every craft to fire at the same enemy. Enemy carrier-launched wings mirror the model: per-craft `attack_power = WING_STATS[type][1] * ENEMY_WING_ATK_MUL / max_craft`, preserving both the 5-craft split and the 0.85 enemy parity penalty.
 
 ## Hardpoints / Firing Arcs
 
-Combat is per-frame, projectile-aware. There is no `_resolve_combat()` 1Hz tick — `_update_weapons(delta)` ticks each hardpoint individually and `_advance_projectiles(delta)` flies missiles/torpedoes. The `COMBAT_INTERVAL` constant is gone.
+Combat is per-frame, projectile-aware. `_update_weapons(delta)` ticks each hardpoint independently and `_advance_projectiles(delta)` flies missiles/torpedoes — there is no batched 1Hz combat tick.
 
-Every spawned unit (wing, capital, station, enemy) gets its `weapons: Array` populated from `WEAPONS_TABLE` (`scripts/data/Weapons.gd` — single source of truth for hardpoints, variants, mods, perks, ordnance, and projectile motion). Each entry is a dict:
+Every spawned unit (wing, capital, station, enemy) populates its `weapons: Array` from `WEAPONS_TABLE` (`Weapons.gd`). Each entry is a dict:
 
 ```
 {
-	kind: "cannon" | "missile" | "torpedo",
-	ordnance: "ammo" | "missile" | "torpedo" | "none",
-	arc_center: float,      # rad offset from facing (0 = fore, ±PI/2 = beam, PI = aft)
-	arc_half: float,        # half-angle (radians); >= PI = omni
-	range: float,
-	cd_max: float, cd: float,
-	damage_mul: float,      # multiplier on the attack roll
-	bias_capital: float,    # >1 favors capital targets (default 1.0)
-	bias_fighter: float,    # >1 favors small-craft targets (default 1.0)
-	hp_x, hp_y: float,      # SVG-space mount point for muzzle/projectile origin
+    kind: "cannon" | "missile" | "torpedo",
+    ordnance: "ammo" | "missile" | "torpedo" | "none",   # "none" = capital, never depletes carrier stores
+    arc_center: float,      # rad offset from facing (0 = fore, ±PI/2 = beam, PI = aft)
+    arc_half: float,        # half-angle (radians); >= PI is treated as omni
+    range: float,
+    cd_max: float, cd: float,
+    damage_mul: float,
+    bias_capital: float,    # default 1.0
+    bias_fighter: float,    # default 1.0
+    hp_x, hp_y: float,      # SVG-space mount point (muzzle / projectile origin)
 }
 ```
 
-Standard arc constants: `ARC_NARROW` (12.5°, fighter cannon), `ARC_MISSILE` (17.5°), `ARC_QUARTER` (30°, capital fore/aft), `ARC_BROAD` (45°, capital broadside), `ARC_REAR` (90°, wing rear turret = 180° rear coverage), `ARC_OMNI` (≥π, no blind spot).
+**Standard arc constants** (`Weapons.gd`, half-angles in radians):
 
-| Unit | Hardpoints |
+| Constant | Half | Total cone | Used by |
+|---|---|---|---|
+| `ARC_NARROW`  | 12.5° | 25°  | small-craft forward cannons |
+| `ARC_MISSILE` | 17.5° | 35°  | missile launchers |
+| `ARC_QUARTER` | 30°   | 60°  | capital fore/aft, torpedo tubes |
+| `ARC_BROAD`   | 45°   | 90°  | capital broadside |
+| `ARC_REAR`    | 90°   | 180° | wing rear turret (centred on `PI`) |
+| `ARC_OMNI`    | ≥π    | full | turrets with no blind spot |
+
+**Per-airframe hardpoint summary** — slot count, arc, class. Damage / range / cooldown numbers are in `WEAPONS_TABLE`; only the *shape* of each airframe lives here.
+
+| Unit | Hardpoints (count × class @ arc) |
 |---|---|
-| Scout | twin nose cannons (fore narrow), nose missile |
-| Fighter | 2× wing-root L-cannon + 2× inner M-cannon (all fore narrow) + belly missile |
-| Heavy Fighter | 4× wing M-cannon + 2× nose H-cannon (`bias_capital 1.4`) + belly missile + **single torpedo** (`damage_mul 1.8`, `bias_capital 1.6`) + **twin rear turret** (180° rear) |
-| Bomber | 4× wing M-cannon (mass-driver array) + **3× torpedo bay** (`damage_mul 1.8`, `bias_capital 1.6`) + rear turret (180° rear) + 2× side turrets (port + starboard broadside) — no missiles |
-| Gunship | 4× omni M-cannon turrets + **2× omni missile racks** — pure all-arc projection, no fixed forward |
-| Stealth Fighter | 2× nose L-cannon + nose missile + **single torpedo** (`damage_mul 1.8`, `bias_capital 1.6`) |
-| Frigate (player + enemy) | fore cannon (30°), aft cannon (30°), port AA sponson (45° beam), **omni AA missile rack** — all `bias_fighter` ≥ 1.3, starboard hole intentional. Player exclusive: Surge ability |
-| Destroyer (player + enemy) | fore + aft medium cannon (30°), port + starboard light AA cannon (45°, `bias_fighter 1.4`), **4× forward torpedo tube** (`damage_mul 1.6`, `bias_capital 1.6`, range 320) — long-range torpedo platform. Player exclusive: Long Lance Salvo ability |
-| Cruiser (player + enemy) | 3× fore heavy turret (30°, `bias_capital 1.2–1.3`, range 220), port + starboard medium broadside (45°, range 175), 2× omni capital missile rack (`bias_capital 1.3`, range 260) — heavy bombardment platform. Player exclusive: Siege Mode ability |
-| Enemy carrier | fore, aft, port, starboard (all 30° half) — large diagonal blind spots |
-| Player carrier / station | 4× omni turrets |
+| Scout | 2× L_CANNON @ ARC_NARROW (fore) + 1× MISSILE @ ARC_MISSILE (fore) |
+| Fighter | 2× L_CANNON + 2× M_CANNON @ ARC_NARROW (fore) + 1× MISSILE @ ARC_MISSILE (belly) |
+| Heavy Fighter | 4× M_CANNON + 2× H_CANNON (`bias_capital 1.4`) @ ARC_NARROW (fore) + 1× MISSILE (belly) + 1× TORPEDO (`damage_mul 1.8`, `bias_capital 1.6`, fore) + 2× L_CANNON @ ARC_REAR |
+| Bomber | 4× M_CANNON @ ARC_NARROW (fore mass-driver array) + 3× TORPEDO (`damage_mul 1.8`, `bias_capital 1.6`, fore) + 1× L_CANNON @ ARC_REAR + 2× L_CANNON @ ARC_BROAD (port + starboard). **No missile rack** — Bomber is cannon + torpedo only |
+| Gunship | 4× M_CANNON @ ARC_OMNI + 2× MISSILE @ ARC_OMNI |
+| Stealth Fighter | 2× L_CANNON + 1× MISSILE @ ARC_NARROW/MISSILE (fore) + 1× TORPEDO (`damage_mul 1.8`, `bias_capital 1.6`, fore) |
+| Frigate | 1× CAP_CANNON_LIGHT @ ARC_QUARTER (fore) + 1× @ ARC_QUARTER (aft) + 1× @ ARC_BROAD (port AA sponson) + 1× CAP_MISSILE @ ARC_OMNI. All cannons `bias_fighter ≥ 1.3`. **Starboard intentionally blind** — flank from the right to neutralise the AA arc |
+| Destroyer | 2× CAP_CANNON_MEDIUM @ ARC_QUARTER (fore + aft) + 2× CAP_CANNON_LIGHT @ ARC_BROAD (port + stbd, `bias_fighter 1.4`) + 4× CAP_TORPEDO_LR @ ARC_QUARTER (fore-mounted, `damage_mul 1.6`, `bias_capital 1.6`) — long-range torpedo platform |
+| Cruiser | 3× CAP_CANNON_HEAVY @ ARC_QUARTER (port shoulder + stbd shoulder + centerline prow, `bias_capital 1.2–1.3`) + 2× CAP_CANNON_MEDIUM @ ARC_BROAD (broadsides) + 2× CAP_MISSILE @ ARC_OMNI (`bias_capital 1.3`) |
+| Enemy carrier | 4× cannon @ ARC_QUARTER (fore + aft + port + stbd) — large diagonal blind spots between arcs |
+| Support carrier | 2× cannon @ ARC_QUARTER (fore + aft) + 2× cannon @ ARC_BROAD (broadsides) — lighter than fleet carrier |
+| Player carrier | 4× cannon @ ARC_QUARTER (fore + aft + port + stbd) |
+| Defense station | 4× cannon @ ARC_OMNI (fortified point-defense) |
 
-**Cannon (hitscan):** resolves damage immediately when the target is in `arc + range`, spawns a fading tracer line in `_tracers`. **Missile (simulated):** spawns into `_projectiles`, homes at `MISSILE_TURN = 3.0 rad/s` toward the target id, ttl 1.8 s, hit radius 14 px. **Torpedo:** straight-line, slow (230 px/s), ttl 3.0 s, no homing. Heavy anti-capital damage — `damage_mul` 1.8 with `bias_capital` 1.6 on both HF and Bomber torpedoes. Hit radius scales with target size via `_torpedo_hit_radius` (carrier 48, cruiser 40, destroyer 32, frigate 26, station 42, escort target 30, small craft 14) — torpedoes hit reliably vs capitals but small craft can still dodge.
+**Targeting & visibility** — friendly attackers can only fire on enemies in `_visible_enemy_ids` (fog of war respected). Enemies always see friendlies. Cloaked Stealth Fighters are skipped by enemy target acquisition during `cloak_until` (see `wing-abilities.md`).
 
-Friendly attackers can only target enemies in `_visible_enemy_ids` (fog of war respected); enemies always see friendlies. Carrier/station/transport/escort hardpoints have `ordnance: "none"` and never deplete carrier stores.
+## Slot Classes & Variants
+
+`WING_SLOT_CLASS` (`Weapons.gd`) declares which class each hardpoint accepts, in the same order as `WEAPONS_TABLE`. Each class has 1 stock variant (cost 0, all multipliers 1.0) plus 2 paid variants in `WEAPON_VARIANTS`. Variants overlay multiplicative tweaks: `range_mul`, `cd_mul`, `damage_mul`, optional `bias_capital_mul` / `bias_fighter_mul`. Stock variants are free; non-stock variants unlock once globally per `(slot_class, variant_id)` into `GameManager.owned_variants`, then equip freely.
+
+Variants are applied at spawn in `_apply_weapon_variants` (player wings only — enemies always fly stock).
+
+| Class | Used by | Tier role |
+|---|---|---|
+| `L_CANNON`           | Scout, Fighter, Stealth Fighter, HF rear, Bomber rear/broadside | small-craft light, high-RPM |
+| `M_CANNON`           | Fighter inner pair, HF wing battery, Bomber mass-driver array, Gunship corner turrets | small-craft medium, balanced |
+| `H_CANNON`           | Heavy Fighter nose pair (anti-capital) | small-craft heavy |
+| `MISSILE`            | All small-craft missile racks | self-defense + opportunity strike |
+| `TORPEDO`            | HF, Bomber, Stealth Fighter | anti-capital killshot |
+| `CAP_CANNON_LIGHT`   | Frigate (all 3 cannons), Destroyer broadsides | capital AA |
+| `CAP_CANNON_MEDIUM`  | Destroyer fore/aft, Cruiser broadsides | capital main battery |
+| `CAP_CANNON_HEAVY`   | Cruiser fore turrets | capital siege battery |
+| `CAP_MISSILE`        | Frigate omni rack, Cruiser racks | capital missile |
+| `CAP_TORPEDO_LR`     | Destroyer (4× forward) | long-range capital torpedo |
+
+See `Weapons.WEAPON_VARIANTS` for the catalog. The armory UI in `LoadoutScreen` shows per-variant range/cd/damage strips; cost lines come from this dict.
+
+## Projectile Motion
+
+| | speed (px/s) | TTL (s) | Hit radius (px) | Homing |
+|---|---|---|---|---|
+| Cannon (hitscan) | — | tracer life `0.10` | — | — |
+| Missile          | `380` | `5.4`  | `14` | yes — `MISSILE_TURN = 3.0 rad/s` |
+| Torpedo          | `230` | `12.0` | scaled by target size (see below) | no — straight line |
+
+**Torpedo hit radius** scales with target size via `_torpedo_hit_radius`: carrier 48, cruiser 40, destroyer 32, frigate 26, station 42, escort target 30, small craft 14. Torpedoes hit reliably vs capitals; small craft can still dodge.
+
+All constants live at the top of `Weapons.gd`.
 
 ## Movement Physics
 
-All units carry momentum. Each `TUnit` has `velocity: Vector2`, `accel: float` (units/s²), and `turn_rate: float` (rad/s). `_steer_toward(unit, dest, delta)` rotates `facing` toward the destination at most `turn_rate * delta`, ramps `velocity` toward `Vector2.RIGHT.rotated(facing) * speed` at `accel * delta`, then integrates `position`. There is no separate "set facing instantly" path — every facing change goes through `_rotate_toward` which respects the cap.
+All units carry momentum. Each `TUnit` has `velocity: Vector2`, `accel: float` (units/s²), and `turn_rate: float` (rad/s). `_steer_toward(unit, dest, delta)` rotates `facing` toward the destination at most `turn_rate * delta`, ramps `velocity` toward `Vector2.RIGHT.rotated(facing) * speed` at `accel * delta`, then integrates `position`. Every facing change goes through `_rotate_toward` — there is no instant-snap path.
 
-Per-class `accel` and `turn_rate` live in `WING_STATS` (`[speed, atk, def, range, accel, turn_rate]`) and `ENEMY_STATS` (`[speed, atk, def, range, detect, patrol_radius, accel, turn_rate]`). Wings turn fast (3–4 rad/s), capitals are sluggish (frigate 0.7, cruiser 0.35, carrier 0.15–0.18). Stations and idle escort targets have `speed = accel = 0` and don't move.
+Per-class `accel` and `turn_rate` are read from `WING_STATS` and `ENEMY_STATS` (`TacticalView.gd`). Wings turn fast (2.0–4.2 rad/s; Bomber slowest, Stealth Fighter fastest); capitals are sluggish (Frigate 0.90, Destroyer 0.55, Cruiser 0.35; enemy carrier 0.15). Stations and idle escort targets have `speed = accel = 0` and don't move.
 
-`_apply_hazard_pushback(delta)` runs once per frame after movement and applies asteroid-field repulsion to capitals. There is no unit-vs-unit soft separation — units may overlap freely. The push is applied as a velocity nudge capped at `speed * 0.6 * delta * 4`, so it never dwarfs intended motion.
+`_apply_hazard_pushback(delta)` runs once per frame after movement and applies asteroid-field repulsion to capitals (small craft fly through unimpeded). Push is capped at `speed * 2.4 * delta` so it never dwarfs intended motion.
 
-Friendly engagement uses `_engage_target(wing, target, delta)` — approach until within `1.1 × _best_cannon_range(wing)`, then `_orbit_target` at `0.85 × cannon_range`. Direction alternates by `wing_idx` parity so a flight doesn't stack on the same orbit angle. The combination of turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
+There is **no unit-vs-unit separation** — units may overlap freely. Why: the radar-blip aesthetic doesn't need physical collision, and overlap-allowed simplifies orbit/escort geometry. If separation is ever added, expect orbit/strike paths to need re-tuning.
 
-`velocity`, `accel`, `turn_rate` are mission-only state (like ordnance counters). Not persisted in saves. `_launch_wing` zeroes `velocity` so a re-launched wing doesn't carry pre-dock momentum.
+**Engagement geometry** — `_engage_target(wing, target, delta)`: approach until within `1.1 × max_engage_range`, then `_orbit_target` at `0.85 × max_engage_range`. For most wings `max_engage_range` is the longest cannon range; for strike-class wings (Bomber, Heavy Fighter, Stealth Fighter) it is `max(longest cannon, torpedo range)` so they kite at torpedo distance instead of diving inside enemy gun range. Orbit direction alternates by `wing_idx` parity so a flight doesn't stack on the same orbit angle. Turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
 
-## Hazards
-
-Each mission scatters 2–4 **nebulas** and 1–3 **asteroid fields** across the tactical arena (carrier corridor `x < 1300` is kept clear). Generated in `_spawn_hazards()`, stored in `_hazards: Array` as dicts (`{kind, center, radius, ...}`). Mission-only — not persisted.
-
-- **Nebulas**: irregular gas-cloud blobs (union of overlapping circles). Sensor range is multiplied by `NEBULA_SENSOR_MULT = 0.5` for both teams when either the observer or target is inside one. `_in_nebula(pos)` is the lookup.
-- **Asteroid fields**: circular regions of small dot blips. Capitals (player carrier, escort wings FRIGATE/DESTROYER/CRUISER, enemy frigate/destroyer/cruiser/carrier — checked by `_is_capital`) get a strong repulsion push in `_apply_hazard_pushback` whenever they enter the field's radius (+`ASTEROID_PUSH_MARGIN`). Small craft fly through unimpeded.
-
-Hazards are drawn early in `_draw_world` (after grid, before units) and shown faintly on the minimap.
+`velocity`, `accel`, `turn_rate` are mission-only state — not persisted in saves. `_launch_wing` zeroes `velocity` so a relaunched wing doesn't carry pre-dock momentum.
 
 ## Fog of War
 
 Enemy units are hidden unless detected by a friendly unit within its `detect_range`.
 
-- `_update_visibility()` runs every frame, populates `_visible_enemy_ids` dictionary
-- Primary mission target is always revealed regardless of range
-- Invisible enemies are excluded from: unit drawing, trails, minimap blips, right-click inspection
-- Friendly `detect_range` values: wings = 500, carrier = 280, station/transport/escort = 0
-- Detection radius drawn faintly around each friendly unit (8% opacity arc) as a visual aid
-- Enemy `detect_range` is independent — it controls AI aggro range, not player visibility
+- `_update_visibility()` runs every frame and populates `_visible_enemy_ids: Dictionary`.
+- Invisible enemies are excluded from: unit drawing, trails, minimap blips, right-click inspection, and friendly target acquisition.
+- Friendly `detect_range`: wings 500–1000 (Scout 1000, Stealth Fighter 800, others 500), carrier 280, escort target / transport 200, station 0.
+- Enemy `detect_range` controls AI aggro range, not player visibility — read from `ENEMY_STATS[6]`.
+- Detection radius is drawn faintly around each friendly unit (8% opacity arc) as a visual aid.
+
+**Primary mission target is NOT auto-revealed.** Players must scout to it like any other enemy. Why: removes a free-information shortcut and rewards Scout/Stealth Fighter use.
+
+**Nebulas** multiply observer detect_range by `NEBULA_SENSOR_MULT = 0.5` when either the observer or the target is inside one. The multiplier applies once and does not stack if both are in (separate) nebulas — flat 0.5×, easier for the player to model.
 
 ### Last-Known Tracking
 
-- `_last_known: Dictionary` (enemy id → `{pos, facing, type}`) updated each frame when enemy is visible
-- Dead enemies pruned from `_last_known`
-- **Ghost blips**: enemies in `_last_known` but not currently visible are drawn in gray (45 % opacity) with a `?` marker at their last seen position
-- **INTERCEPT/STRIKE**: only consider visible enemies for direct pursuit; fall back to last-known position; orbit on arrival if target not found
-- Primary target is always in `_visible_enemy_ids` so it always has a current last-known entry
+- `_last_known: Dictionary` (enemy id → `{pos, facing, type}`) updates every frame the enemy is visible.
+- When an enemy dies, its last-known entry is **retained for ~1.0 s** so the player sees the kill register, then pruned.
+- **Ghost blips** — enemies in `_last_known` but not currently visible draw in gray (45% opacity) with a `?` marker at last seen position.
+- **INTERCEPT / STRIKE** orders only consider visible enemies for direct pursuit; if the target slips back into fog, the wing navigates to its last-known position and orbits when it arrives.
+
+## Hazards
+
+Each mission scatters 2–4 **nebulas** and 1–3 **asteroid fields** across the tactical arena. Spawn corridors at both ends (player side `x < 1300`, enemy side mirrored at `x > WORLD_W - 1300`) are kept clear so neither carrier deploys inside a hazard. Generated in `_spawn_hazards()`, stored in `_hazards: Array` as dicts (`{kind, center, radius, ...}`). Mission-only — not persisted.
+
+- **Nebulas** — irregular gas-cloud blobs (union of overlapping circles). Affect detection per the Fog of War section above. `_in_nebula(pos)` is the lookup.
+- **Asteroid fields** — circular regions of small dot blips. Capitals (player carrier, escort wings FRIGATE/DESTROYER/CRUISER, enemy frigate/destroyer/cruiser/carrier — checked by `_is_capital`) get a strong repulsion push in `_apply_hazard_pushback` whenever they enter the field's radius (+`ASTEROID_PUSH_MARGIN`). Small craft are unimpeded. Cruisers in **Siege Mode** are NOT exempt — the anchor promise yields to hazard physics, so siege parking is a positional skill check (don't anchor inside an asteroid field).
+
+Hazards draw early in `_draw_world` (after grid, before units) and show faintly on the minimap.
+
+## Enemy Roster
+
+Hull silhouettes and lineage live in `wing-abilities.md` (one description per ship class; enemies fly the same hulls as the matching player capital). This section only covers what is *different* about enemy units in combat.
+
+### Enemy Capitals
+
+Loadouts mirror the matching player capital (see `WEAPONS_TABLE` lowercase keys `frigate / destroyer / cruiser / carrier / support_carrier`). Player-exclusive active abilities — Surge / Long Lance Salvo / Siege Mode — are not available to enemies.
+
+Stats are intended to be at parity with the player's same-class capital (no atk/def scale-down). Asymmetry will come from later mechanics (captain perks, escort composition), not from baseline stat tiers. *(Note: current `ENEMY_STATS` for capital classes is below `WING_STATS` — code change pending to bring them to parity.)*
+
+**Frigate — Phantom Veil** (passive, hull-triggered, once per life). The first time an enemy frigate's hull crosses below `PHANTOM_VEIL_THRESHOLD = 0.40`, it cloaks for `PHANTOM_VEIL_DURATION = 5.0 s` and gains `PHANTOM_VEIL_SPEED_MUL = 1.4` for the duration. Reuses the existing cloak machinery (`cloak_until` / `cloak_decloak_until` / `speed_mul`), so every cloak gate already in the codebase lights up uniformly: fog of war drops the frigate from `_visible_enemy_ids`, friendly target acquisition (incl. NPC capital allies who normally bypass fog) skips it, in-flight missiles drop their lock and lose their proximity hit. Firing exposes the frigate for `CLOAK_DECLOAK_DURATION = 1.0 s` (decloak-on-fire stamp), then it re-cloaks for the rest of the duration. One use per life — `phantom_veil_used` latches `true` at first trigger; the frigate cannot veil again. Strategic implication: a frigate dropping below 40% hull becomes a momentary ghost — focus-fire to finish it before the threshold or expect a fast counter-punch from a flank as it breaks contact and reorients.
+
+### Enemy Carrier-Launched Wings
+
+Carrier-class hulls (`carrier`, `support_carrier`) ship into a mission with a fixed hangar of small craft. Each wing spawns as 5 independent TUnits sharing one negative `wing_idx` (the counter `_enemy_next_wing_idx` starts at -2 and decrements per wing — keeping enemy wings out of `_finish`'s `wing_idx >= 0` filter while still letting `_wing_craft(idx, team)` group them). All craft set `team = 1`, `is_wing = true`, and `parent_id` to the parent carrier; they share player airframes (same `WING_STATS`, `WEAPONS_TABLE`, `WING_ORDNANCE`). At spawn `_new_enemy_wing` knocks attack and defense down by `ENEMY_WING_ATK_MUL = 0.85` and `ENEMY_WING_DEF_MUL = 0.95` and divides per-craft `attack_power` by `max_craft` so the 5-craft split mirrors the player and a parity wing plus a perked pilot consistently wins out.
+
+**Composition** — bay-respecting, anchored on a 2:1:1 (Fighter : Heavy Fighter : Bomber) ratio. Bay weights: Fighter = 1, Heavy Fighter = 2, Bomber = 2.
+
+| Parent class    | Bays | Composition (F / HF / B) | Bay total |
+|-----------------|------|--------------------------|-----------|
+| Carrier         | 6    | 2 / 1 / 1                | 6 |
+| Support Carrier | 4    | 2 / 1 / 0                | 4 |
+
+Roster lives in `ENEMY_HANGAR_COMPOSITION` (`TacticalView.gd`); populated in `_spawn_enemy_hangar(parent)` whenever `_new_enemy()` mints a carrier-class hull.
+
+**Launch cadence** — `_tick_enemy_hangar(parent, delta)` runs each frame from `_move_enemy`. Once any team-0 unit is within `ENEMY_LAUNCH_TRIGGER_RANGE = 1500 px` of the parent, the parent launches one ready wing every `ENEMY_LAUNCH_INTERVAL = 3.0 s`. Wings start docked with a `0.4 s × slot_index` stagger so the first wave drips out instead of arriving in one burst.
+
+**AI** — `_move_enemy_wing(wing, delta)` runs a small state machine on `ai_state`: `patrol` (loiter ~280 px around parent) → engage when a target lands inside `detect_range` → `rtb` when hull ≤ `ENEMY_WING_RTB_HULL = 0.30` or every weapon is dry → dock at parent for the same `REARM_TIME + REPAIR_TIME_SCALE * damage` interval as the player. Bombers prefer capital-class friendlies (player carrier, NPC capitals); fighters and heavy fighters prefer player wings, falling through to capitals.
+
+**Pilot perks** — enemy launched wings carry tier-scaled perks driven by `WarStateManager.supply_tier` (the *player's* logistical strength, 1–4). The scaling is inverted: a winning player faces conscripts, a losing player faces seasoned veterans. Perks are rolled once per wing on a primed dummy `TUnit` template via `_apply_enemy_wing_perks`, then the perk flags are copied to every craft of the wing so combat hooks treat enemy and player wings uniformly. (`turn_fighter` re-applies its `turn_rate *= 1.25` on each craft because each craft seeds its own turn rate from `WING_STATS`.)
+
+| `supply_tier` | Enemy wing perks |
+|---|---|
+| 4 (player winning) | none (stock) |
+| 3 | 30% chance of 1 perk |
+| 2 | 1 perk (guaranteed) |
+| 1 (player losing) | 1 perk + 50% chance of a 2nd |
+
+**Eligible perks** — passive combat hooks only: `ACE_PILOT`, `DEAD_EYE`, `TURN_FIGHTER`, `HUNTER`, `VETERAN`. `IRON_GUT` is excluded (per-wing once-per-mission survivability — not meaningful for enemy wings).
+
+**Airframe filtering** — `HUNTER` is only added to the pool for `BOMBER` / `HEAVY_FIGHTER` (the wings that actually engage capitals). `DEAD_EYE` is skipped on `BOMBER` (no missile rack). The rest apply to any small craft. Sampling is without replacement from the airframe-eligible pool.
+
+**Parent death** — wings still docked when their parent dies burn with it (`_apply_damage` zeroes their hull and spawns explosions). Airborne wings with `parent_id == <dead carrier>` flip feral: they keep their target preferences and fight to the death (no RTB, no refit option).
+
+**Rendering** — enemy small craft fly the same silhouettes as player wings; `_draw_unit` routes any `team == 1 and is_wing` unit through `_blip_wing(sp, facing, unit.unit_type, C_ENEMY)`. No new blip functions, just the danger-red palette swap.
+
+**Strategic feedback** — small-craft kills are mission-local: they do **not** appear in `_ENEMY_TYPE_TO_CLASS` and never decrement the sector's `enemy_fleet`. Only carrier-class kills feed the war state.

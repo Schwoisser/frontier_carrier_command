@@ -57,7 +57,7 @@ func _test_ser_des_wing() -> void:
 	w.wing_type     = WingData.WingType.BOMBER
 	w.bay_index     = 4
 	w.craft_count   = 2
-	w.max_craft     = 3
+	w.max_craft     = 5
 	w.model_variant = 1
 	w.pilot         = null
 
@@ -66,8 +66,9 @@ func _test_ser_des_wing() -> void:
 
 	eq("wing_type roundtrip",   w2.wing_type,     w.wing_type)
 	eq("bay_index roundtrip",   w2.bay_index,     w.bay_index)
-	eq("craft_count roundtrip", w2.craft_count,   w.craft_count)
-	eq("max_craft roundtrip",   w2.max_craft,     w.max_craft)
+	# Legacy undersized small-craft wings are normalized up to FIXED_CRAFT (5) on load.
+	eq("craft_count normalized to fixed size", w2.craft_count, 5)
+	eq("max_craft normalized to fixed size",   w2.max_craft,   5)
 	eq("model_variant roundtrip", w2.model_variant, w.model_variant)
 	ok("null pilot roundtrips as null", w2.pilot == null)
 	sm.free()

@@ -68,7 +68,6 @@ const WING_COSTS: Dictionary = {
 const COST_REFILL_PER_CRAFT := 60     # per missing craft when refilling a wing
 const COST_MODEL_OBS_TO_OUT := 120    # obsolete → outdated
 const COST_MODEL_OUT_TO_CUR := 200    # outdated → current
-const COST_CRAFT_ADD        := 180    # +1 max_craft permanent cap
 const COST_PILOT_REPLACE    :=  80    # new pilot for empty slot
 const COST_CAPTAIN_REPLACE  := 200    # senior officer for empty capital slot
 
@@ -180,11 +179,55 @@ var _armory_reset_rect:   Rect2      = Rect2()
 var _armory_apply_hover:  bool       = false
 var _armory_cancel_hover: bool       = false
 var _armory_reset_hover:  bool       = false
+# Hover index for ARMORY buttons in the wing list (-1 = none).
+var _armory_btn_hover:    int        = -1
+# Per-panel scroll state inside the armory sub-screen.
+var _armory_slot_scroll:  float = 0.0
+var _armory_slot_max:     float = 0.0
+var _armory_slot_rect:    Rect2 = Rect2()
+var _armory_var_scroll:   float = 0.0
+var _armory_var_max:      float = 0.0
+var _armory_var_rect:     Rect2 = Rect2()
+var _armory_mod_scroll:   float = 0.0
+var _armory_mod_max:      float = 0.0
+var _armory_mod_rect:     Rect2 = Rect2()
+var _armory_perk_scroll:  float = 0.0
+var _armory_perk_max:     float = 0.0
+var _armory_perk_rect:    Rect2 = Rect2()
 
 
 func _ready() -> void:
 	_mission = GameManager.current_mission
 	set_process_input(true)
+	# Pre-populate hit-rects so the very first click after the fade-in works
+	# even if it arrives before the first _draw pass (otherwise the click
+	# would land in an empty rect dictionary and silently no-op).
+	_seed_input_rects()
+
+
+# Compute the same hit-rects that _draw_wing_list and _draw_bottom_bar build,
+# but without drawing. Called from _ready so input works on the first frame.
+func _seed_input_rects() -> void:
+	_armory_btn_rects.clear()
+	_row_rects.clear()
+	var view_top:    float = LIST_Y
+	var view_bottom: float = LIST_Y + (720.0 - TITLE_H - BOTTOM_H - 8.0)
+	var ry := view_top
+	for i in GameManager.wings.size():
+		var w: WingData = GameManager.wings[i]
+		if ry + ROW_H - ROW_PAD > view_bottom + 0.5:
+			break
+		var row := Rect2(LIST_X, ry, LIST_W, ROW_H - ROW_PAD)
+		_row_rects[i] = row
+		if w.wing_type != WingData.WingType.SHUTTLE \
+				and ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
+			var by := row.position.y + row.size.y * 0.5
+			_armory_btn_rects[i] = Rect2(row.position.x + 540, by - 12, 70, 24)
+		ry += ROW_H
+	# Bottom-bar buttons (their geometry is constant — match _draw_bottom_bar).
+	var by_bb: float = 720.0 - BOTTOM_H
+	_btn_back   = Rect2(24, by_bb + 8, 160, 40)
+	_btn_launch = Rect2(400, by_bb + 6, 480, 44)
 
 
 func _process(delta: float) -> void:
@@ -391,13 +434,17 @@ func _draw_wing_list(font: Font) -> void:
 		if w.wing_type != WingData.WingType.SHUTTLE \
 				and ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
 			var ab := Rect2(row.position.x + 540, by - 12, 70, 24)
-			draw_rect(ab, Color(0.06, 0.18, 0.10))
-			draw_rect(ab, C_BTN_BDR, false, 1.0)
+			var ab_hov := _armory_btn_hover == i
+			draw_rect(ab, Color(0.10, 0.30, 0.18) if ab_hov \
+				else Color(0.06, 0.18, 0.10))
+			var ab_bdr_col: Color = C_ACCENT if ab_hov else C_BTN_BDR
+			draw_rect(ab, ab_bdr_col, false, 1.0)
 			var ab_lbl := "ARMORY"
 			var ab_w: float = font.get_string_size(ab_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
 			draw_string(font,
 				Vector2(ab.position.x + (ab.size.x - ab_w) * 0.5, ab.position.y + 16),
-				ab_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_BTN_TXT)
+				ab_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+				C_ACCENT if ab_hov else C_BTN_TXT)
 			_armory_btn_rects[i] = ab
 
 		ry += ROW_H
@@ -1121,9 +1168,16 @@ func _input(event: InputEvent) -> void:
 			if ((_mod_btn_rects[mi] as Dictionary)["rect"] as Rect2).has_point(p):
 				_mod_hover = mi
 				break
+		var prev_ah := _armory_btn_hover
+		_armory_btn_hover = -1
+		for wing_idx: int in _armory_btn_rects:
+			if (_armory_btn_rects[wing_idx] as Rect2).has_point(p):
+				_armory_btn_hover = wing_idx
+				break
 		if prev_lh != _launch_hover or prev_bh != _back_hover \
 				or prev_bh2 != _buy_hover or prev_uh != _upgrade_accept_hover \
-				or prev_rh != _refit_hover or prev_mh != _mod_hover:
+				or prev_rh != _refit_hover or prev_mh != _mod_hover \
+				or prev_ah != _armory_btn_hover:
 			queue_redraw()
 
 	if event is InputEventMouseButton and event.pressed and _shop_mode \
@@ -1275,10 +1329,9 @@ func _buy_wing(wtype: int, cost: int) -> void:
 	var w := WingData.new()
 	w.wing_type   = wtype as WingData.WingType
 	w.bay_index   = idx_cursor
-	var range_arr: Array = WingData.STARTING_CRAFT.get(wtype, [2, 3])
-	var cnt: int = randi_range(range_arr[0], range_arr[1])
-	w.craft_count = cnt
-	w.max_craft   = cnt
+	var fixed: int = WingData.FIXED_CRAFT.get(wtype, 5)
+	w.craft_count = fixed
+	w.max_craft   = fixed
 	w.model_variant = 0
 
 	# Fresh pilot or captain (capital wings get a captain)
@@ -1336,15 +1389,6 @@ func _build_refit_items() -> Array:
 					w.type_label(), w.model_label(), to_lbl],
 				"cost": mc,
 			})
-		# +1 max_craft cap (bounded by STARTING_CRAFT max)
-		var cap: int = WingData.STARTING_CRAFT[w.wing_type][1]
-		if w.max_craft < cap:
-			items.append({
-				"kind": "cap", "wing_idx": i,
-				"label": "[%s] +1 max craft (%d/%d)" % [
-					w.type_label(), w.max_craft, cap],
-				"cost": COST_CRAFT_ADD,
-			})
 		# Replacement pilot/captain (capitals cost more — senior officer)
 		if w.pilot == null:
 			var role_lbl: String = "captain" if w.is_capital() else "pilot"
@@ -1371,9 +1415,6 @@ func _apply_refit(item: Dictionary) -> void:
 			w.craft_count = w.max_craft
 		"model":
 			w.model_variant = maxi(0, w.model_variant - 1)
-		"cap":
-			w.max_craft  += 1
-			w.craft_count = mini(w.craft_count + 1, w.max_craft)
 		"pilot":
 			var used_names: Dictionary = {}
 			var used_cs:    Dictionary = {}
@@ -1568,6 +1609,10 @@ func _open_armory(idx: int) -> void:
 	_armory_wing_idx      = idx
 	_armory_open          = true
 	_armory_selected_slot = 0
+	_armory_slot_scroll   = 0.0
+	_armory_var_scroll    = 0.0
+	_armory_mod_scroll    = 0.0
+	_armory_perk_scroll   = 0.0
 
 	# Snapshot — pad weapon_choices to slot count, fill missing with "".
 	var classes := Weapons.WING_SLOT_CLASS.get(
@@ -1665,7 +1710,14 @@ func _draw_armory(font: Font) -> void:
 	_draw_armory_panel(c1_x, area_y, c1_w, area_h, "HARDPOINTS")
 	var classes := _armory_slot_classes()
 	var labels  := _armory_slot_labels()
-	var slot_y  := area_y + 32.0
+	var c1_view_top:    float = area_y + 28.0
+	var c1_view_bottom: float = area_y + area_h - 4.0
+	_armory_slot_rect = Rect2(c1_x, c1_view_top, c1_w, c1_view_bottom - c1_view_top)
+	var c1_content_h:   float = float(classes.size()) * 62.0
+	_armory_slot_max = maxf(0.0,
+		c1_content_h - (c1_view_bottom - c1_view_top - 4.0))
+	_armory_slot_scroll = clampf(_armory_slot_scroll, 0.0, _armory_slot_max)
+	var slot_y  := area_y + 32.0 - _armory_slot_scroll
 	for i in classes.size():
 		var slot_class: String = classes[i]
 		var pending_id: String = ""
@@ -1678,6 +1730,11 @@ func _draw_armory(font: Font) -> void:
 		if i < labels.size():
 			label = labels[i]
 		var slot_r := Rect2(c1_x + 8, slot_y, c1_w - 16, 56)
+		# Skip rows fully outside the visible panel area.
+		if slot_r.position.y + slot_r.size.y < c1_view_top - 0.5 \
+				or slot_r.position.y > c1_view_bottom + 0.5:
+			slot_y += 62.0
+			continue
 		var sel := (i == _armory_selected_slot)
 		var bg := C_SEL_BG if sel else C_UNSEL_BG
 		draw_rect(slot_r, bg)
@@ -1706,6 +1763,9 @@ func _draw_armory(font: Font) -> void:
 	var c2_x := 412.0
 	var c2_w := 408.0
 	_draw_armory_panel(c2_x, area_y, c2_w, area_h, "VARIANT CATALOG")
+	var c2_view_top:    float = area_y + 28.0
+	var c2_view_bottom: float = area_y + area_h - 4.0
+	_armory_var_rect = Rect2(c2_x, c2_view_top, c2_w, c2_view_bottom - c2_view_top)
 	if _armory_selected_slot >= 0 and _armory_selected_slot < classes.size():
 		var sel_class: String = classes[_armory_selected_slot]
 		var variants: Array = Weapons.WEAPON_VARIANTS.get(sel_class, [])
@@ -1715,7 +1775,11 @@ func _draw_armory(font: Font) -> void:
 			pending_id_sel = String(_armory_pending_choices[_armory_selected_slot])
 		var resolved_id: String = pending_id_sel if pending_id_sel != "" else stock_id
 
-		var vy := area_y + 32.0
+		var c2_content_h: float = float(variants.size()) * 90.0
+		_armory_var_max = maxf(0.0,
+			c2_content_h - (c2_view_bottom - c2_view_top - 4.0))
+		_armory_var_scroll = clampf(_armory_var_scroll, 0.0, _armory_var_max)
+		var vy := area_y + 32.0 - _armory_var_scroll
 		for v_var in variants:
 			var v: Dictionary = v_var
 			var vid: String = String(v["id"])
@@ -1723,6 +1787,11 @@ func _draw_armory(font: Font) -> void:
 			var owned := (vid == stock_id) \
 				or GameManager.is_variant_owned(sel_class, vid)
 			var rect_v := Rect2(c2_x + 8, vy, c2_w - 16, 84)
+			# Skip variants fully outside the visible panel area.
+			if rect_v.position.y + rect_v.size.y < c2_view_top - 0.5 \
+					or rect_v.position.y > c2_view_bottom + 0.5:
+				vy += 90.0
+				continue
 			var bg2: Color
 			if equipped:
 				bg2 = C_SEL_BG
@@ -1797,14 +1866,27 @@ func _draw_armory(font: Font) -> void:
 	_draw_armory_panel(c3_x, area_y, c3_w, mods_h,
 		"FRAME MODS  (%d/%d)" % [_armory_pending_mods.size(),
 			WingData.MAX_MOD_SLOTS])
-	var my := area_y + 32.0
+	var c3_mod_view_top:    float = area_y + 28.0
+	var c3_mod_view_bottom: float = area_y + mods_h - 4.0
+	_armory_mod_rect = Rect2(c3_x, c3_mod_view_top, c3_w,
+		c3_mod_view_bottom - c3_mod_view_top)
 	var mod_keys: Array = Weapons.MOD_DEFS.keys()
+	var c3_mod_content_h: float = float(mod_keys.size()) * 33.0
+	_armory_mod_max = maxf(0.0,
+		c3_mod_content_h - (c3_mod_view_bottom - c3_mod_view_top - 4.0))
+	_armory_mod_scroll = clampf(_armory_mod_scroll, 0.0, _armory_mod_max)
+	var my := area_y + 32.0 - _armory_mod_scroll
 	for mid in mod_keys:
 		var mid_s: String = mid
 		var mdef: Dictionary = Weapons.MOD_DEFS[mid_s]
 		var equipped := _armory_pending_mods.has(mid_s)
 		var owned := GameManager.owned_mods.has(mid_s)
 		var rect_m := Rect2(c3_x + 8, my, c3_w - 16, 30)
+		# Skip mods fully outside the visible panel area.
+		if rect_m.position.y + rect_m.size.y < c3_mod_view_top - 0.5 \
+				or rect_m.position.y > c3_mod_view_bottom + 0.5:
+			my += 33.0
+			continue
 		var bg3: Color
 		if equipped:
 			bg3 = C_SEL_BG
@@ -1869,11 +1951,19 @@ func _draw_armory(font: Font) -> void:
 		"%s  %d/%d  ·  %d picks" % [
 			perk_panel_label,
 			_armory_pending_perks.size(), slots_total, picks_left])
-	var py := perk_y + 32.0
+	var c3_perk_view_top:    float = perk_y + 28.0
+	var c3_perk_view_bottom: float = perk_y + perk_h - 4.0
+	_armory_perk_rect = Rect2(c3_x, c3_perk_view_top, c3_w,
+		c3_perk_view_bottom - c3_perk_view_top)
 	var perk_catalog: Dictionary = (
 		Weapons.CAPITAL_PERK_DEFS if is_cap_wing else Weapons.PERK_DEFS
 	)
 	var perk_keys: Array = perk_catalog.keys()
+	var c3_perk_content_h: float = float(perk_keys.size()) * 33.0
+	_armory_perk_max = maxf(0.0,
+		c3_perk_content_h - (c3_perk_view_bottom - c3_perk_view_top - 4.0))
+	_armory_perk_scroll = clampf(_armory_perk_scroll, 0.0, _armory_perk_max)
+	var py := perk_y + 32.0 - _armory_perk_scroll
 	for pid in perk_keys:
 		var pid_s: String = pid
 		var pdef: Dictionary = perk_catalog[pid_s]
@@ -1881,6 +1971,11 @@ func _draw_armory(font: Font) -> void:
 		var rank_req: int = int(pdef.get("rank_req", 1))
 		var rank_ok := pilot != null and pilot.skill_level >= rank_req
 		var rect_p := Rect2(c3_x + 8, py, c3_w - 16, 30)
+		# Skip perks fully outside the visible panel area.
+		if rect_p.position.y + rect_p.size.y < c3_perk_view_top - 0.5 \
+				or rect_p.position.y > c3_perk_view_bottom + 0.5:
+			py += 33.0
+			continue
 		var bgp: Color
 		if equipped:
 			bgp = C_SEL_BG
@@ -2013,6 +2108,33 @@ func _armory_input(event: InputEvent) -> void:
 		_close_armory(false)
 		return
 
+	# Scroll wheel — routed by which panel the cursor is over.
+	if event is InputEventMouseButton and event.pressed \
+			and (event.button_index == MOUSE_BUTTON_WHEEL_UP \
+				or event.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+		var dir: float = -1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0
+		var p: Vector2 = event.position
+		if _armory_var_rect.has_point(p):
+			_armory_var_scroll = clampf(
+				_armory_var_scroll + dir * 60.0, 0.0, _armory_var_max)
+			queue_redraw()
+			return
+		if _armory_slot_rect.has_point(p):
+			_armory_slot_scroll = clampf(
+				_armory_slot_scroll + dir * 62.0, 0.0, _armory_slot_max)
+			queue_redraw()
+			return
+		if _armory_mod_rect.has_point(p):
+			_armory_mod_scroll = clampf(
+				_armory_mod_scroll + dir * 33.0, 0.0, _armory_mod_max)
+			queue_redraw()
+			return
+		if _armory_perk_rect.has_point(p):
+			_armory_perk_scroll = clampf(
+				_armory_perk_scroll + dir * 33.0, 0.0, _armory_perk_max)
+			queue_redraw()
+			return
+
 	if event is InputEventMouseButton and event.pressed \
 			and event.button_index == MOUSE_BUTTON_LEFT:
 		_handle_armory_click(event.position)
@@ -2040,6 +2162,7 @@ func _handle_armory_click(p: Vector2) -> void:
 		var entry: Dictionary = sr
 		if (entry["rect"] as Rect2).has_point(p):
 			_armory_selected_slot = int(entry["slot_idx"])
+			_armory_var_scroll = 0.0
 			queue_redraw()
 			return
 

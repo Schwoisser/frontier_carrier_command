@@ -99,6 +99,16 @@ func mark_scanned(sector_idx: int) -> void:
 	sectors[sector_idx].scanned = true
 
 
+# Stall the sector's production for the next `ticks` war ticks. Each affected
+# tick skips _produce_for_sector entirely (no points accrued, none spent).
+# Called by GameManager.return_to_base on a successful LOGISTIC_STRIKE so the
+# debit is applied *before* the upcoming war tick.
+func apply_production_debit(sector_idx: int, ticks: int) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
+		return
+	sectors[sector_idx].production_debit += ticks
+
+
 func sector_summary(idx: int) -> String:
 	var s: SectorData = sectors[idx]
 	return "[%s] %s | %s | F:%d D:%d C:%d S:%d K:%d vs F:%d D:%d C:%d S:%d K:%d | Threat:%s | Links:%s" % [
@@ -140,14 +150,26 @@ func _produce_fleets() -> void:
 
 
 func _produce_for_sector(s: SectorData, friendly_side: bool) -> void:
+	# Production debit — LOGISTIC_STRIKE penalty. The sector skips this tick's
+	# production entirely (no points accrued, none spent). Carryover credit is
+	# preserved so the penalty costs exactly one tick's accumulation rather
+	# than wiping a saved-up cruiser/carrier purchase.
+	if s.production_debit > 0:
+		s.production_debit -= 1
+		return
+
 	var fleet: Dictionary = s.friendly_fleet if friendly_side else s.enemy_fleet
 	var caps: Dictionary = s.garrison_cap()
-	# Budget = strategic_value * 2. Points are spread to keep classes filling
-	# in proportion to their caps: each buy goes to the affordable, under-cap
-	# class with the lowest fill ratio (count/cap). Ties resolve cheapest-first
-	# via the PRODUCTION_ORDER scan order, so a fresh sector lays frigates
-	# before destroyers before cruisers, but never saturates frigates first.
-	var points: int = s.strategic_value * 2
+	# Budget = strategic_value, accumulated onto the sector's running credit so
+	# unspent points carry across ticks. This lets classes whose cost exceeds
+	# the per-tick budget (e.g. cruiser=4 at SV3, carrier=8 at SV5) still be
+	# built — they just take more ticks. Each buy goes to the affordable,
+	# under-cap class with the lowest fill ratio (count/cap). Ties resolve
+	# cheapest-first via the PRODUCTION_ORDER scan order, so a fresh sector
+	# lays frigates before destroyers before cruisers, but never saturates
+	# frigates first.
+	s.production_credit += s.strategic_value
+	var points: int = s.production_credit
 
 	while points > 0:
 		var picked := ""
@@ -171,6 +193,7 @@ func _produce_for_sector(s: SectorData, friendly_side: bool) -> void:
 		fleet[picked] = int(fleet.get(picked, 0)) + 1
 		points -= int(PRODUCTION_COSTS[picked])
 
+	s.production_credit = points
 	s.recompute_strength()
 
 
@@ -178,20 +201,111 @@ func _produce_for_sector(s: SectorData, friendly_side: bool) -> void:
 # Migration — frontline pull
 # ---------------------------------------------------------------------------
 
+# Capital relief threshold — donor sends a capital when an adjacent same-side
+# target is outmatched by at least this ratio.
+const CAPITAL_RELIEF_RATIO := 2.0
+
+# Capitals that may migrate, cheapest-first. Carriers and support carriers are
+# anchored at production sectors and never migrate.
+const CAPITAL_MIGRATION_ORDER: Array = ["destroyers", "cruisers"]
+
+# Migration ceiling. Production enforces garrison_cap, but migration would
+# otherwise pile units onto a contested/border target unboundedly (donors all
+# pushing one frigate per tick, every tick). Hard ceiling = garrison_cap on
+# friendly/enemy targets; CONTESTED targets allow MIGRATION_OVERFLOW_FACTOR ×
+# garrison_cap so a battlefront can still bulk up beyond peacetime garrison
+# size, but stops short of the 200-frigate runaway seen in playtesting.
+const MIGRATION_OVERFLOW_FACTOR := 2
+
+
 func _migrate_to_front() -> void:
-	# For each contested sector, each adjacent same-side sector that has at
-	# least one frigate transfers 1 frigate forward (one transfer per donor).
+	# Donor-centric pass: each donor sector transfers at most one frigate per
+	# tick to its highest-priority adjacent same-side target, and (independently)
+	# at most one capital ship if any neighbour meets the relief threshold.
+	#
+	# Frigate priority: contested target > friendly border under heavy push >
+	# friendly border. Capital relief only fires on the 2× outmatch threshold.
 	for i in sectors.size():
-		var target: SectorData = sectors[i]
-		if target.control != SectorData.SectorControl.CONTESTED:
+		var donor: SectorData = sectors[i]
+		var friendly_side: bool
+		match donor.control:
+			SectorData.SectorControl.FRIENDLY:
+				friendly_side = true
+			SectorData.SectorControl.ENEMY:
+				friendly_side = false
+			_:
+				continue  # contested sectors don't donate
+		var target_idx: int = _pick_frigate_target(donor, friendly_side)
+		if target_idx >= 0:
+			_transfer_frigate(donor, sectors[target_idx], friendly_side)
+		var relief_idx: int = _pick_relief_target(donor, friendly_side)
+		if relief_idx >= 0:
+			_transfer_capital(donor, sectors[relief_idx], friendly_side)
+
+
+# Pick the highest-priority frigate-flow target adjacent to donor.
+# Returns -1 if no qualifying neighbour. Priority tiers:
+#   3 — same-side contested neighbour
+#   2 — friendly/enemy border sector under heavy push (relief threshold)
+#   1 — friendly/enemy border sector (any opposite/contested neighbour)
+func _pick_frigate_target(donor: SectorData, friendly_side: bool) -> int:
+	var same_side: int = (SectorData.SectorControl.FRIENDLY if friendly_side
+						  else SectorData.SectorControl.ENEMY)
+	var best_idx: int = -1
+	var best_pri: int = 0
+	for nb_idx in donor.adjacent_indices:
+		var t: SectorData = sectors[nb_idx]
+		var pri: int = 0
+		if t.control == SectorData.SectorControl.CONTESTED:
+			pri = 3
+		elif t.control == same_side and _is_border_sector(t, friendly_side):
+			if _is_under_heavy_push(t, friendly_side):
+				pri = 2
+			else:
+				pri = 1
+		if pri > best_pri:
+			best_pri = pri
+			best_idx = nb_idx
+	return best_idx
+
+
+# Pick the highest-priority capital-relief target adjacent to donor — any
+# same-side or contested neighbour where the opposing side outmatches by
+# CAPITAL_RELIEF_RATIO. Returns -1 if no neighbour qualifies.
+func _pick_relief_target(donor: SectorData, friendly_side: bool) -> int:
+	var same_side: int = (SectorData.SectorControl.FRIENDLY if friendly_side
+						  else SectorData.SectorControl.ENEMY)
+	for nb_idx in donor.adjacent_indices:
+		var t: SectorData = sectors[nb_idx]
+		# Only relieve same-side or contested sectors — never reinforce into
+		# enemy territory.
+		if t.control != same_side and t.control != SectorData.SectorControl.CONTESTED:
 			continue
-		for nb_idx in target.adjacent_indices:
-			var donor: SectorData = sectors[nb_idx]
-			match donor.control:
-				SectorData.SectorControl.FRIENDLY:
-					_transfer_frigate(donor, target, true)
-				SectorData.SectorControl.ENEMY:
-					_transfer_frigate(donor, target, false)
+		if _is_under_heavy_push(t, friendly_side):
+			return nb_idx
+	return -1
+
+
+# Border sector = same-side sector with at least one enemy or contested
+# neighbour. Used to broaden the frigate flow trigger so border sectors
+# reinforce before they're contested.
+func _is_border_sector(s: SectorData, friendly_side: bool) -> bool:
+	var hostile: int = (SectorData.SectorControl.ENEMY if friendly_side
+						else SectorData.SectorControl.FRIENDLY)
+	for nb_idx in s.adjacent_indices:
+		var n: SectorData = sectors[nb_idx]
+		if n.control == hostile or n.control == SectorData.SectorControl.CONTESTED:
+			return true
+	return false
+
+
+# True if opposing-side strength on `t` exceeds friendly-side strength by the
+# capital relief ratio. Strength is recomputed after every fleet edit, so
+# the values are current within the same tick.
+func _is_under_heavy_push(t: SectorData, friendly_side: bool) -> bool:
+	var ours: float = t.friendly_strength if friendly_side else t.enemy_strength
+	var theirs: float = t.enemy_strength if friendly_side else t.friendly_strength
+	return theirs >= ours * CAPITAL_RELIEF_RATIO and theirs > 0.0
 
 
 func _transfer_frigate(donor: SectorData, target: SectorData, friendly_side: bool) -> void:
@@ -199,10 +313,40 @@ func _transfer_frigate(donor: SectorData, target: SectorData, friendly_side: boo
 	var target_fleet: Dictionary = target.friendly_fleet if friendly_side else target.enemy_fleet
 	if int(donor_fleet.get("frigates", 0)) <= 0:
 		return
+	if int(target_fleet.get("frigates", 0)) >= _migration_ceiling(target, "frigates"):
+		return
 	donor_fleet["frigates"] = int(donor_fleet["frigates"]) - 1
 	target_fleet["frigates"] = int(target_fleet.get("frigates", 0)) + 1
 	donor.recompute_strength()
 	target.recompute_strength()
+
+
+# Transfer one capital from donor to target — cheapest available class first
+# (destroyer before cruiser). Carriers and support carriers never migrate.
+func _transfer_capital(donor: SectorData, target: SectorData, friendly_side: bool) -> void:
+	var donor_fleet: Dictionary = donor.friendly_fleet if friendly_side else donor.enemy_fleet
+	var target_fleet: Dictionary = target.friendly_fleet if friendly_side else target.enemy_fleet
+	for k: String in CAPITAL_MIGRATION_ORDER:
+		if int(donor_fleet.get(k, 0)) <= 0:
+			continue
+		if int(target_fleet.get(k, 0)) >= _migration_ceiling(target, k):
+			continue
+		donor_fleet[k] = int(donor_fleet[k]) - 1
+		target_fleet[k] = int(target_fleet.get(k, 0)) + 1
+		donor.recompute_strength()
+		target.recompute_strength()
+		return
+
+
+# Per-target migration ceiling for a ship class. Friendly/enemy sectors cap at
+# garrison_cap (production's natural ceiling); contested sectors allow up to
+# MIGRATION_OVERFLOW_FACTOR × cap so the front can stack beyond peacetime
+# garrison size during an active push.
+func _migration_ceiling(target: SectorData, class_key: String) -> int:
+	var cap: int = int(target.garrison_cap().get(class_key, 0))
+	if target.control == SectorData.SectorControl.CONTESTED:
+		return cap * MIGRATION_OVERFLOW_FACTOR
+	return cap
 
 
 # ---------------------------------------------------------------------------

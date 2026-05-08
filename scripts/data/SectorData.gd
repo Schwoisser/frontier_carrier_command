@@ -30,6 +30,19 @@ enum SectorControl { FRIENDLY, CONTESTED, ENEMY }
 var enemy_strength: float = 0.0
 var friendly_strength: float = 0.0
 
+# Production point carryover. Each war tick the controlling side adds
+# strategic_value points; unspent points (e.g. saving up for a class whose
+# cost exceeds the per-tick budget) carry to the next tick. Without this,
+# costs > strategic_value would never be reachable — SV1 sectors could
+# never build destroyers, SV<5 sectors could never build carriers, etc.
+@export var production_credit: int = 0
+
+# Production debit — number of upcoming ticks where this sector skips
+# production entirely (no points added, none spent). Used by LOGISTIC_STRIKE
+# missions: a successful strike on the sector's transport convoy stalls its
+# logistics for the next war tick. Decremented in WarStateManager._produce_for_sector.
+@export var production_debit: int = 0
+
 # Intel — when true, the player sees the enemy fleet roster in the strategic
 # overview. Friendly/contested sectors are auto-scanned (we have eyes-on);
 # enemy sectors only become scanned via a successful RECON mission, and the

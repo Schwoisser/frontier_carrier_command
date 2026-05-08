@@ -1,135 +1,148 @@
 # Wings — Overview
 
-Roster, ordnance, loadout selection, armory, and order surface. Per-wing details (signature abilities, lineage, hardpoint specifics) live in `wing-abilities.md`.
+Roster, ordnance, loadout, armory, and orders. For per-airframe role / lineage / signature ability, see `wing-abilities.md`. For hardpoint detail (slot classes, arcs, variants), see `combat.md`. For the in-mission wings panel (HP bar, dock countdown, LAUNCH), see `tactical-ui.md`.
 
-## Wing Types
+`SPRITES.md` is the source of truth for blip silhouettes — combine that with the airframe sections in `wing-abilities.md` for the full lookup.
 
-| Type | Blip | Slots | Role | Ordnance | Unlock |
-|---|---|---|---|---|---|
-| Scout | tiny dot+trail | 1 bay | Fleet sensor — finds the enemy first; ping ability | 8 missiles + 16 ammo | Start |
-| Fighter | small triangle | 1 bay | Hellcat — sustained-cannon dogfighter | 6 missiles + 48 ammo | Start |
-| Heavy Fighter | triangle+wings | 2 bays | Thunderbolt — committed strike, Dive Boost | 6 missiles + 80 ammo + 1 torpedo | Start |
-| Bomber | blunt wide triangle | 2 bays | Broadsword — torpedo truck, Salvo ability | 8 torpedoes + 56 ammo | Start |
-| Gunship | diamond+ticks | 2 bays | Flying Fortress — 360° screen, Flak Cloud | 8 missiles + 64 ammo | Start |
-| Stealth Fighter | cross/plus dot | 1 bay | Excalibur — cloaked deep-strike infiltrator, Cloak ability | 4 missiles + 24 ammo + 1 torpedo | Shop 300 pts |
-| Frigate | elongated diamond | 1 escort | Fletcher — anti-fighter picket, Point-Defense Surge | none (never dry) | Shop 700 pts |
-| Destroyer | rect diamond | 2 escort | Shimakaze — long-range torpedo destroyer, Long Lance Salvo | none (never dry) | Shop 1100 pts |
-| Cruiser | large rect+line | 3 escort | Plunkett — heavy bombardment battleship, Siege Mode | none (never dry) | Fleet Carrier, 2000 pts |
+**Tactical-view representation.** A small-craft wing spawns as `WingData.max_craft` independent TUnits in `_units` (5 craft per wing for every small-craft airframe), all sharing one `wing_idx`. `craft_idx == 0` is the wing leader and runs the order state machine; followers (`craft_idx > 0`) fly a V-formation slot relative to the leader except when the wing has a real combat target, at which point each craft independently picks its own enemy via `_pick_enemy_wing_target` and engages opportunistically. Total wing DPS is preserved — per-craft `attack_power = WING_STATS[type][1] / max_craft` — so a full 5-craft wing matches today's damage and visible attrition (4/5, 3/5 …) thins it linearly. Capitals (FRIGATE / DESTROYER / CRUISER, `FIXED_CRAFT == 1`) remain single TUnits.
+
+**Order propagation.** Right-click rosettes, hotkeys 1–6, and panel selection commit on the leader; the leader's `order` / `strike_target_id` / `waypoint_pos` propagate to all followers each tick via `_move_follower`. If the leader dies, the lowest live `craft_idx` is promoted (`_promote_wing_leader`) and inherits ability charges and waypoint state.
+
+**Mid-mission craft loss is permanent for that mission.** A craft killed in combat is despawned immediately (`_apply_damage` → `_spawn_explosion`); RTB/dock/relaunch does not respawn it. Refilling to 5 happens between missions in `LoadoutScreen` (60 pts per missing craft).
+
+## Wing Roster
+
+Stats below are read from `WING_STATS` in `TacticalView.gd`. `[speed, attack_power, defense, attack_range, accel, turn_rate, detect_range]`.
+
+| Type | Slots | Speed | Atk | Def | Turn | Detect | Role | Unlock |
+|---|---|---|---|---|---|---|---|---|
+| Scout            | 1 bay   | 260 | 0.25 | 0.20 | 4.00 | 1000 | Sensor lead — Active Ping | Start |
+| Fighter          | 1 bay   | 175 | 0.55 | 0.35 | 3.70 | 500  | Sustained-cannon dogfighter | Start |
+| Heavy Fighter    | 2 bays  | 145 | 0.72 | 0.50 | 3.00 | 500  | Boom-and-zoom strike — Dive Boost | Start |
+| Bomber           | 2 bays  | 120 | 1.30 | 0.55 | 2.00 | 500  | Torpedo truck — Salvo | Start |
+| Gunship          | 2 bays  | 100 | 0.65 | 0.62 | 2.20 | 500  | 360° defensive screen — Flak Cloud | Start |
+| Stealth Fighter  | 1 bay   | 270 | 0.45 | 0.25 | 4.20 | 800  | Cloaked deep-strike — Cloak | Shop 300 pts |
+| Frigate          | 1 escort| 115 | 0.55 | 0.38 | 0.90 | 620  | AA picket — Point-Defense Surge | Shop 700 pts |
+| Destroyer        | 2 escort| 90  | 0.72 | 0.58 | 0.55 | 500  | Long-range torpedo — Long Lance Salvo | Shop 1100 pts |
+| Cruiser          | 3 escort| 40  | 1.10 | 0.82 | 0.35 | 500  | Heavy bombardment — Siege Mode | Fleet Carrier AND 2000 pts |
+
+`Slots` is bay budget for small craft, escort budget for capitals — capitals don't compete with small craft for bays.
 
 ## Wing Ordnance
 
-Each wing carries limited ordnance tracked in `TUnit` fields (`missiles`, `ammo`, `torpedoes`, and their `max_*` counterparts). Values set from `WING_ORDNANCE` table on spawn; refilled to max on hangar relaunch.
+Each wing carries limited ordnance tracked in `TUnit` fields (`missiles`, `ammo`, `torpedoes`, plus `max_*`). Values come from `Weapons.WING_ORDNANCE` on spawn; refilled to max on hangar relaunch.
 
 | Wing | Missiles | Ammo | Torpedoes |
 |---|---|---|---|
-| Scout | 8 | 16 | — |
-| Fighter | 6 | 48 | — |
-| Heavy Fighter | 6 | 80 | 1 |
-| Bomber | — | 56 | 8 |
-| Gunship | 8 | 64 | — |
-| Stealth Fighter | 4 | 24 | 1 |
-| Frigate/Destroyer/Cruiser | — | — | — (never dry, no carrier store draw) |
+| Scout            | 8 | 16 | — |
+| Fighter          | 6 | 48 | — |
+| Heavy Fighter    | 6 | 80 | 1 |
+| Bomber           | — | 56 | 8 |
+| Gunship          | 8 | 64 | — |
+| Stealth Fighter  | 4 | 24 | 1 |
+| Frigate / Destroyer / Cruiser | — | — | — |
+
+**Capitals never go dry.** Why: they're meant to project sustained presence — running out of cannon ammo on a bombardment cruiser would feel arbitrary. Capital hardpoints declare `ordnance: "none"` and never decrement carrier stores.
 
 **Rearming depletes carrier stores** — on RTB docking, `_consume_carrier_ammo_on_dock()` charges:
-- `RELOAD_ROCKETS = 0.05` per full missile reload (fraction of `GameManager.rockets`)
-- `RELOAD_MUNITIONS = 0.03` per full ammo reload (fraction of `GameManager.munitions`)
-- `RELOAD_TORPS = 0.06` per full torpedo reload (fraction of `GameManager.torpedoes`)
-- `FUEL_COST_RTB = 0.01` fuel per RTB regardless of ordnance
 
-Consumption is per-weapon — each hardpoint declares which counter it drains via the `ordnance` field (`"ammo" | "missile" | "torpedo" | "none"`). See `combat.md` for the per-type tables.
+- `RELOAD_ROCKETS = 0.05` per fully-spent missile magazine (5% of `GameManager.rockets`, scaled by `m_frac` = how much of the magazine was actually used)
+- `RELOAD_MUNITIONS = 0.03` per fully-spent ammo magazine
+- `RELOAD_TORPS = 0.06` per fully-spent torpedo magazine
+- `FUEL_COST_RTB = 0.01` flat fuel per RTB regardless of ordnance spent
 
-When dry (`_wing_is_dry()` — true only when *every* hardpoint cannot fire), the wing is automatically ordered to RTB and a "WINCHESTER" notification fires. The wing panel shows MSL/TORP/AMMO bars and a red WINCHESTER label when exhausted. The inspect tooltip also shows ordnance counts.
+A wing that docks with a half-empty magazine pays half the listed cost. Each hardpoint declares which counter it drains via the `ordnance` field (`"ammo" | "missile" | "torpedo" | "none"`); see `combat.md` for the per-weapon mapping.
 
-## Loadout System
+**WINCHESTER** — fighter brevity for "all weapons expended". `_wing_is_dry()` returns true only when *every* hardpoint cannot fire — ordnance dry on the only counter it draws from. (Cooldowns don't count as dry; a wing on cooldown will fire again soon.) When dry, the wing is auto-ordered RTB and the WINCHESTER notification fires; the wing panel shows MSL/TORP/AMMO bars and a red WINCHESTER label.
 
-`GameManager` holds two wing index arrays set by `LoadoutScreen`:
-- `deployed_wing_indices` — wings that start the mission flying immediately
-- `reserve_wing_indices` — wings that start docked in the hangar, launched on demand
+## Loadout
 
-`set_default_loadout()` pre-fills deployed with all operational wings up to bay capacity.
+`GameManager` holds two index arrays set by `LoadoutScreen`:
+
+- `deployed_wing_indices` — wings that start the mission flying
+- `reserve_wing_indices` — wings that start docked, launched on demand
+
+`set_default_loadout()` pre-fills DEPLOY with all operational wings up to bay capacity.
 
 **LoadoutScreen** cycles each wing through three states on click:
-- **DEPLOY** (green checkmark) — starts airborne
-- **RESERVE** (anchor mark, yellow) — starts docked, can launch mid-mission
+
+- **DEPLOY** (green check) — starts airborne
+- **RESERVE** (yellow anchor) — starts docked, launchable mid-mission
 - **STANDBY** — not participating
 
-Bay budget counts both deployed and reserve slots. At least one wing (deployed or reserve) required to launch.
+Bay budget counts both DEPLOY and RESERVE. At least one wing (deployed or reserve) is required to launch.
 
-**Wing shop** (SHOP tab on the right panel) — three sections:
+**Wing hulls heal between missions.** A damaged wing that RTBs at 30% hull starts the next mission at 100% — the LoadoutScreen is the mission-boundary refit.
 
-*REFIT & UPGRADES* (top of shop):
-- Refill missing craft: `60` pts per craft (only shown when wing is below `craft_count`)
-- Model upgrade Obsolete→Outdated: `120` pts; Outdated→Current: `200` pts
-- Capacity upgrade (+1 craft slot): `180` pts
+## Wing Shop
+
+Right-panel shop tab in `LoadoutScreen`. Three sections.
+
+**Wing size is fixed.** Every small-craft wing flies as a flight of 5; capital wings are single hulls. There is no capacity upgrade — losses are restored only by refilling.
+
+**REFIT & UPGRADES** (top):
+
+- Refill missing craft: `60` pts per craft (only shown when wing is below its fixed size)
+- Model upgrade Obsolete → Outdated: `120` pts; Outdated → Current: `200` pts
 - Replace KIA pilot: `80` pts (only shown when wing has no living pilot)
+- Replace KIA captain (capital wings): `200` pts — senior officers don't come cheap
 
-*FRAME MODS*:
-- Buys mod ids once into `GameManager.owned_mods` (campaign-persistent inventory).
-- Defined in `Weapons.MOD_DEFS` (7 mods: Armor Plating, Avionics Pkg, Ammo Store, Autoloader, Targeting AI, ECM Suite, Thrusters; cost 140–220 pts).
-- Owned mods are then freely slotted/unslotted per wing in the ARMORY sub-screen — buying happens once, equipping is free.
+**FRAME MODS**:
 
-*PURCHASE WINGS* (below):
-- Buy new wings with `GameManager.score` points
-- Costs: Scout 150, Fighter 250, Stealth Fighter 300, Heavy Fighter 400, Gunship 450, Bomber 500
-- Purchase blocked when insufficient score or no free bay space (capitals use escort budget)
-- Bought wing gets a fresh pilot, current model variant, random craft count from `STARTING_CRAFT`
-- Auto-added to `deployed_wing_indices` if space allows; appears immediately in the roster
+- Buy mod ids once into `GameManager.owned_mods` (campaign-persistent inventory).
+- 7 mods in `Weapons.MOD_DEFS` (cost 140–220 pts): Armor Plating, Avionics Pkg, Ammo Store, Autoloader, Targeting AI, ECM Suite, Thrusters.
+- Once owned, mods slot/unslot per wing freely in the ARMORY sub-screen — buying happens once, equipping is free.
 
-DebriefScreen no longer hosts a refit/upgrade panel — all between-mission spending happens in the LoadoutScreen shop.
+**PURCHASE WINGS**:
+
+- Buy new wings with `GameManager.score`.
+- Costs: Scout 150, Fighter 250, Stealth Fighter 300, Heavy Fighter 400, Gunship 450, Bomber 500, Frigate 700, Destroyer 1100, Cruiser 2000.
+- Blocked when score is insufficient or no free slot (small craft → bay budget; capitals → escort budget).
+- New wing gets a fresh pilot (or captain, for capitals), the supply-tier-current model variant, full craft count from `WingData.FIXED_CRAFT` (5 for small craft, 1 for capitals).
+- Auto-added to `deployed_wing_indices` if space allows.
+
+DebriefScreen has no shop — all between-mission spending happens here.
 
 ## Wing Armory
 
-A per-wing armory sub-screen is reachable from each non-capital wing row in `LoadoutScreen` (the `[ARMORY]` button between pilot info and the status tag). It owns the full screen while open; CANCEL/Esc reverts, APPLY commits and deducts the pending cost from `GameManager.score`.
+A per-wing armory sub-screen is reachable from each wing row in `LoadoutScreen` (the `[ARMORY]` button between pilot info and the status tag). **Both small craft and capitals have armory access** — capitals pick from `CAP_*` variant classes, small craft pick from `L_CANNON / M_CANNON / H_CANNON / MISSILE / TORPEDO` classes (slot lists in `combat.md`). The armory owns the full screen while open; CANCEL/Esc reverts, APPLY commits and deducts the pending cost from `GameManager.score`.
 
 Three columns:
-- **Hardpoints** — one row per slot, in `WING_SLOT_CLASS` order. Each row shows the slot label (e.g. "Nose Cannon", "Rear Turret", "Turret FL") and class tag (`L_CANNON / M_CANNON / H_CANNON / MISSILE / TORPEDO`). Pending changes vs. snapshot pulse yellow.
-- **Variant catalog** — variants of the selected slot's class with stat strip (RNG/RPM/DMG/vsCAP deltas), per-variant cost, and an OWNED/STOCK/N PTS tag. Stock variant is always free. Non-stock variants unlock **once globally per (slot_class, variant_id)** into `GameManager.owned_variants` (mirroring the `owned_mods` pattern); after that they can be freely equipped on any matching hardpoint on any wing without re-billing. Equipping the same unowned variant on multiple slots in one armory session deduplicates to a single charge on APPLY.
-- **Frame mods + Pilot perks** — top half mods (max 2 slots, frame-bound; ids must already be in `GameManager.owned_mods`); bottom half pilot perks (gated by `rank_req` and consume `PilotData.perk_picks_available`).
 
-Per-airframe slot classes (defined in `Weapons.WING_SLOT_CLASS`):
+1. **Hardpoints** — one row per slot, in `WING_SLOT_CLASS` order (matches the order in `WEAPONS_TABLE`). Each row shows the slot label (e.g. "Nose Cannon", "Rear Turret", "Turret FL") and class tag. Pending changes pulse yellow vs the snapshot.
+2. **Variant catalog** — variants of the selected slot's class. Each row shows a stat strip (RNG / RPM / DMG / vsCAP — multiplicative deltas from stock; `1.30×` reads as +30%), per-variant cost, and an OWNED/STOCK/N PTS tag. Stock variant is always free.
+3. **Frame mods + Pilot perks** — top half: mods (max 2 slots, frame-bound; ids must already be in `GameManager.owned_mods`). Bottom half: pilot perks (capitals show captain perks instead) — gated by `rank_req` and consume `PilotData.perk_picks_available`.
 
-| Wing | Slot classes |
-|---|---|
-| Scout | L_CANNON, L_CANNON, MISSILE |
-| Stealth Fighter | L_CANNON, L_CANNON, MISSILE, TORPEDO |
-| Fighter | L_CANNON, L_CANNON, M_CANNON, M_CANNON, MISSILE |
-| Heavy Fighter | 4× M_CANNON, 2× H_CANNON, MISSILE, TORPEDO, 2× L_CANNON (rear) |
-| Bomber | 4× M_CANNON, 3× TORPEDO, 3× L_CANNON (rear + port + starboard turrets) |
-| Gunship | 4× M_CANNON (FL/FR/RL/RR) + 2× MISSILE (omni) |
+**Variant unlock model** — non-stock variants unlock **once per `(slot_class, variant_id)`** into `GameManager.owned_variants` (campaign-persistent, mirrors `owned_mods`). After unlock, equip on any matching hardpoint on any wing for free. Equipping the same unowned variant on multiple slots in one armory session deduplicates to a single charge on APPLY.
 
-Variants overlay multiplicative tweaks (`range_mul`, `cd_mul`, `damage_mul`, optional `bias_capital_mul` / `bias_fighter_mul`) onto the base `WEAPONS_TABLE` entry — applied at spawn in `_apply_weapon_variants` for player wings only (enemies always fly stock). Stock variant is always index 0 of `Weapons.WEAPON_VARIANTS[slot_class]` with cost 0 and all multipliers 1.0.
+**Pilot perks** (`Weapons.PERK_DEFS`, applied at spawn in `_apply_wing_perks`):
 
-Pilot perks (defined in `Weapons.PERK_DEFS`, applied at spawn in `_apply_wing_perks`):
 - **Ace Pilot** (rank 1) — 15% crit chance for +50% damage on cannon hits
 - **Dead-Eye** (rank 1) — +50% missile homing turn rate (baked into projectile dict)
 - **Turn-Fighter** (rank 1) — flat +25% airframe turn rate
 - **Hunter** (rank 4) — +30% damage vs capital ships
-- **Iron Gut** (rank 5) — survives 1 wing loss this mission as WOUNDED instead of KIA
-- **Veteran** (rank 5) — first salvo each mission costs no ordnance
+- **Iron Gut** (rank 5) — survives 1 wing loss this mission as WOUNDED instead of KIA. One use per mission, does *not* refresh on RTB+relaunch.
+- **Veteran** (rank 5) — +15% cannon hit chance (cannons only; missiles/torpedoes unaffected). Stacks on top of the base 75% cannon hit chance — see `combat.md` accuracy mechanic.
 
-Perk slots come from `PilotData.perk_slots()` (1 below rank 4, 2 at rank 4+); picks are awarded at ranks 1, 3, 5 via `perk_picks_available`. KIA pilots lose perks (the WingData reference goes null → `_des_pilot` returns null on load).
+Perk slots come from `PilotData.perk_slots()` (1 below rank 4, 2 at rank 4+); picks are awarded at ranks 1, 3, 5 via `perk_picks_available`. A pilot at rank 5 has 2 slots and 3 picks accumulated — the extra pick is wasted unless the system grows a third slot tier later. KIA pilots lose perks (the WingData reference goes null → `_des_pilot` returns null on load).
 
-**TacticalView wings panel** (top-left, always visible):
-- Shows all wings (airborne and docked) with HP bar and status in each row
-- Airborne wings show current order on the right; docked wings show rearm countdown or "READY"
-- Click a row to select that wing
-- Selecting a docked wing shows the bottom bar with HP, rearm progress bar, and `[LAUNCH]`
-- `[LAUNCH]` is only clickable when `dock_timer <= 0` (rearm complete)
-- Wings that RTB compute `dock_timer = REARM_TIME + damage * REPAIR_TIME_SCALE`
-  - `REARM_TIME = 12 s` — base time at full health (ordnance reload only)
-  - `REPAIR_TIME_SCALE = 48 s` — extra seconds per 100 % damage (max ~60 s total)
-- Hull repairs linearly back to 1.0 over the full dock duration (`repair_rate = damage / dock_timer`)
-- Reserve wings that start docked begin with `dock_timer = 0` (immediately launchable)
+For captain perks (capital wings), see `wing-abilities.md` § Captain System.
 
 ## Wing Orders
 
-| Key | Order | Behaviour |
+| Key | Order  | Behaviour |
 |---|---|---|
-| 1 | ESCORT | Fly formation around carrier |
-| 2 | INTERCEPT | Attack nearest **visible** destroyer/frigate; orbit last-known position if none visible |
-| 3 | STRIKE | Attack assigned/primary target; navigate to last-known position if in fog; orbit when arrived |
-| 4 | PATROL | Lazy orbit around assigned point |
-| 5 | RTB | Return to carrier and dock |
-| 6 | SCOUT | Wide sweep (radius 400); RECON wings retreat from any enemy closer than `SCOUT_SAFE_DIST = 520` |
+| 1 | ESCORT  | Fly formation around carrier |
+| 2 | ATTACK  | Attack nearest visible enemy capital — priority Frigate / Destroyer first, falling through to Cruiser / Support Carrier / Carrier if no D/F is visible. Orbit last-known position if everything's in fog. |
+| 3 | STRIKE  | Attack the assigned target (right-click an enemy → STRIKE). Hotkey alone strikes the primary mission target. Navigate to last-known position if target is in fog; orbit when arrived. |
+| 4 | PATROL  | Lazy orbit around an assigned waypoint (right-click empty space → PATROL). Hotkey alone patrols around the carrier. |
+| 5 | RECALL  | Return to carrier and dock. |
+| 6 | RECON   | Wide sweep around an assigned waypoint (right-click empty space → RECON, radius 400). Stealth Fighter / Scout retreat from any enemy closer than `SCOUT_SAFE_DIST = 520` so they don't blunder into combat. Hotkey alone sweeps around the carrier. |
 
-Right-clicking on a friendly wing opens the **order rosette** at the cursor — a 6-slice radial menu (slice indices match `WingOrder` enum, so labels arc clockwise from top: ESCORT/ATTACK/STRIKE/PATROL/RECALL/RECON). Drag onto a slice and release to issue; Esc cancels. Hotkeys 1-6 remain bound and work without opening the rosette.
+**Right-click on a friendly wing** opens the **order rosette** at the cursor — a 6-slice radial menu, labels arc clockwise from top (ESCORT / ATTACK / STRIKE / PATROL / RECALL / RECON). Drag onto a slice and release to issue. Esc cancels.
+
+**Right-click on an enemy** opens an inspect tooltip and offers STRIKE-this-target on the rosette.
+
+**Right-click on empty space** offers PATROL/RECON-this-waypoint on the rosette.
+
+Hotkeys 1–6 remain bound and commit immediately; if the rosette is open when a hotkey is pressed, the hotkey commits the order and closes the rosette.

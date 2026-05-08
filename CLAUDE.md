@@ -57,5 +57,6 @@ Domain references are split into focused files under `docs/`. Read whichever mat
 - @docs/wings-overview.md — wing roster table, ordnance, loadout/reserve, armory mechanics, order panel
 - @docs/wing-abilities.md — per-airframe lineage, hardpoints, signature abilities, captain system, capital armory
 - @docs/combat.md — enemy capital roster + carrier hangars, hardpoint/firing-arc system, movement physics, hazards, fog of war
-- @docs/tactical-ui.md — pause, world dimensions, top-bar HUD, audio synthesis
+- @docs/tactical-ui.md — pause, world dimensions, top-bar HUD, camera controls, selection, minimap, audio
+- @docs/rendering.md — procedural draw rules, SVG-to-world mapping (`_svg_pt`), blip palette
 - @docs/conventions.md — Godot 4.6 / GDScript gotchas

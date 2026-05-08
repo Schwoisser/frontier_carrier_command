@@ -21,11 +21,11 @@ const C_DANGER      := Color(0.92, 0.22, 0.22)
 const C_DANGER_BDR  := Color(0.60, 0.20, 0.20)
 const C_DANGER_TEXT := Color(1.00, 0.46, 0.46)
 
-# Button geometry — three stacked
+# Button geometry — five stacked (3 size variants + LOAD + EXIT)
 const BTN_W      := 480.0
-const BTN_H      := 60.0
-const BTN_GAP    := 14.0
-const BTN_TOP_Y  := 360.0
+const BTN_H      := 56.0
+const BTN_GAP    := 12.0
+const BTN_TOP_Y  := 320.0
 const BTN_X      := (SCREEN_W - BTN_W) * 0.5
 const BTN_PAD_L  := 80.0       # chevron + label start
 const BTN_STRIPE := 4.0
@@ -33,14 +33,22 @@ const BTN_STRIPE := 4.0
 const CONFIRM_MS    := 4000     # overwrite confirm window
 const LOAD_FLASH_MS := 1800     # "LOAD FAILED" flash duration
 
-enum BtnId { NEW_GAME, LOAD_GAME, EXIT }
+# Campaign size tiers — middle of each planned range (Small 15–20, Medium 30–40, Large 50–60).
+const SIZE_SMALL  := 18
+const SIZE_MEDIUM := 35
+const SIZE_LARGE  := 55
+
+enum BtnId { NEW_SMALL, NEW_MEDIUM, NEW_LARGE, LOAD_GAME, EXIT }
+
+const BTN_COUNT := 5
 
 # ---------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------
-var _btn_rects: Array[Rect2] = [Rect2(), Rect2(), Rect2()]
+var _btn_rects: Array[Rect2] = [Rect2(), Rect2(), Rect2(), Rect2(), Rect2()]
 var _hover_idx: int = -1
-var _confirm_until: int = 0       # msec
+var _confirm_until: int = -1      # msec; armed-for which BtnId (-1 = not armed)
+var _confirm_btn: int = -1        # which NEW_* button armed the confirm
 var _load_failed_until: int = 0   # msec
 var _sweep_angle: float = 0.0
 var _pulse: float = 0.0
@@ -210,7 +218,7 @@ func _draw_title(font: Font) -> void:
 
 func _draw_buttons(font: Font) -> void:
 	var has_save := SaveManager.has_save()
-	for i in 3:
+	for i in BTN_COUNT:
 		var rect := Rect2(BTN_X, BTN_TOP_Y + i * (BTN_H + BTN_GAP), BTN_W, BTN_H)
 		_btn_rects[i] = rect
 		_draw_button(font, i, rect, has_save)
@@ -219,7 +227,7 @@ func _draw_buttons(font: Font) -> void:
 func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
 	var disabled := (idx == BtnId.LOAD_GAME and not has_save)
 	var hover := (_hover_idx == idx) and not disabled
-	var danger := (idx == BtnId.NEW_GAME and _confirm_armed())
+	var danger := _is_new_game_btn(idx) and _confirm_armed() and _confirm_btn == idx
 
 	var bg: Color
 	var bdr: Color
@@ -228,9 +236,11 @@ func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
 	var label: String
 
 	match idx:
-		BtnId.NEW_GAME:  label = "NEW GAME"
-		BtnId.LOAD_GAME: label = "LOAD GAME"
-		BtnId.EXIT:      label = "EXIT"
+		BtnId.NEW_SMALL:  label = "NEW GAME   —   SMALL   (%d SECTORS)" % SIZE_SMALL
+		BtnId.NEW_MEDIUM: label = "NEW GAME   —   MEDIUM  (%d SECTORS)" % SIZE_MEDIUM
+		BtnId.NEW_LARGE:  label = "NEW GAME   —   LARGE   (%d SECTORS)" % SIZE_LARGE
+		BtnId.LOAD_GAME:  label = "LOAD GAME"
+		BtnId.EXIT:       label = "EXIT"
 
 	if disabled:
 		bg = Color(C_BG.r, C_BG.g, C_BG.b, 0.7)
@@ -315,7 +325,7 @@ func _draw_load_failed(font: Font) -> void:
 	var msg := "LOAD FAILED — SAVE FILE UNREADABLE"
 	var size := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	var x: float = (SCREEN_W - size.x) * 0.5
-	var y := BTN_TOP_Y + 3 * (BTN_H + BTN_GAP) + 16.0
+	var y := BTN_TOP_Y + BTN_COUNT * (BTN_H + BTN_GAP) + 8.0
 	draw_string(font, Vector2(x, y), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_DANGER_TEXT)
 
 
@@ -326,7 +336,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var prev := _hover_idx
 		_hover_idx = -1
-		for i in 3:
+		for i in BTN_COUNT:
 			if _btn_rects[i].has_point(event.position):
 				_hover_idx = i
 				break
@@ -336,7 +346,7 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventMouseButton and event.pressed \
 			and event.button_index == MOUSE_BUTTON_LEFT:
-		for i in 3:
+		for i in BTN_COUNT:
 			if _btn_rects[i].has_point(event.position):
 				_activate(i)
 				return
@@ -345,19 +355,23 @@ func _input(event: InputEvent) -> void:
 		match event.keycode:
 			KEY_ESCAPE:
 				if _confirm_armed():
-					_confirm_until = 0
+					_confirm_until = -1
+					_confirm_btn = -1
 					queue_redraw()
 			KEY_ENTER, KEY_KP_ENTER:
-				_activate(BtnId.LOAD_GAME if SaveManager.has_save() else BtnId.NEW_GAME)
-			KEY_1: _activate(BtnId.NEW_GAME)
-			KEY_2: _activate(BtnId.LOAD_GAME)
-			KEY_3: _activate(BtnId.EXIT)
+				_activate(BtnId.LOAD_GAME if SaveManager.has_save() else BtnId.NEW_MEDIUM)
+			KEY_1: _activate(BtnId.NEW_SMALL)
+			KEY_2: _activate(BtnId.NEW_MEDIUM)
+			KEY_3: _activate(BtnId.NEW_LARGE)
+			KEY_4: _activate(BtnId.LOAD_GAME)
+			KEY_5: _activate(BtnId.EXIT)
 
 
 func _activate(idx: int) -> void:
 	match idx:
-		BtnId.NEW_GAME:
-			_on_new_game()
+		BtnId.NEW_SMALL:  _on_new_game(idx, SIZE_SMALL)
+		BtnId.NEW_MEDIUM: _on_new_game(idx, SIZE_MEDIUM)
+		BtnId.NEW_LARGE:  _on_new_game(idx, SIZE_LARGE)
 		BtnId.LOAD_GAME:
 			_on_load_game()
 		BtnId.EXIT:
@@ -365,16 +379,25 @@ func _activate(idx: int) -> void:
 			get_tree().quit()
 
 
-func _on_new_game() -> void:
-	if SaveManager.has_save() and not _confirm_armed():
+func _is_new_game_btn(idx: int) -> bool:
+	return idx == BtnId.NEW_SMALL or idx == BtnId.NEW_MEDIUM or idx == BtnId.NEW_LARGE
+
+
+func _on_new_game(idx: int, size: int) -> void:
+	# Two-stage confirm only if a save exists. The confirm is bound to the
+	# specific size button — clicking a different size restarts the confirm
+	# so the player can't accidentally start a different size than they armed.
+	if SaveManager.has_save() and not (_confirm_armed() and _confirm_btn == idx):
 		_confirm_until = Time.get_ticks_msec() + CONFIRM_MS
+		_confirm_btn = idx
 		SoundManager.ui_click()
 		queue_redraw()
 		return
-	_confirm_until = 0
+	_confirm_until = -1
+	_confirm_btn = -1
 	SoundManager.ui_click()
 	SaveManager.delete_save()
-	GameManager.new_campaign(30, randi())
+	GameManager.new_campaign(size, randi())
 	get_node("/root/Main").go_to(GameManager.State.BASE)
 
 
@@ -391,4 +414,4 @@ func _on_load_game() -> void:
 
 
 func _confirm_armed() -> bool:
-	return _confirm_until > 0 and Time.get_ticks_msec() < _confirm_until
+	return _confirm_until >= 0 and Time.get_ticks_msec() < _confirm_until

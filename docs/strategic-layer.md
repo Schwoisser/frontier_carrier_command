@@ -4,22 +4,16 @@ Campaign-scale systems: sector map, war simulation, carrier progression, mission
 
 ## Sector Map
 
-- Procedurally generated per campaign; syllable-combinator names
-- HQ anchored at one end, enemy origin at other
-- Sectors connected by jump-range proximity (adjacency graph)
-- Campaign sizes: Small 15–20, Medium 30–40, Large 50–60
+- Procedurally generated per campaign by `SectorMapGenerator`. Syllable-combinator names.
+- HQ is anchored at one end of the map, enemy origin at the opposite end.
+- Sectors are connected by jump-range proximity (adjacency graph). The generator retries until a path between HQ and enemy origin exists — every campaign is solvable.
+- **Campaign sizes** — Small 15–20, Medium 30–40, Large 50–60. MainMenu offers three NEW GAME buttons — SMALL (18 sectors), MEDIUM (35), LARGE (55) — wired to `GameManager.new_campaign(size, randi())` (which forwards to `WarStateManager.start_campaign`).
 
 ## War Simulation
 
-Sector fleets are the source of truth. Each `SectorData` carries
-`enemy_fleet` and `friendly_fleet` dicts (`frigates / destroyers / cruisers /
-support_carriers / carriers`); `enemy_strength` / `friendly_strength` are
-*derived only* via `recompute_strength()` (weights F×1, D×2, C×4, S×5, K×6).
-No code path writes the strength floats directly.
+Sector fleets are the source of truth. Each `SectorData` carries `enemy_fleet` and `friendly_fleet` dicts (`frigates / destroyers / cruisers / support_carriers / carriers`). `enemy_strength` and `friendly_strength` are *derived only* via `recompute_strength()` (weights F×1, D×2, C×4, S×5, K×6) — no code path writes the strength floats directly.
 
-**Per-sector soft cap** (`SectorData.garrison_cap()`) — frigate-anchored
-fleet pyramid: 1 destroyer per 2 frigates, 1 cruiser per 3 frigates, 1
-support carrier per 4 frigates.
+**Per-sector soft cap** (`SectorData.garrison_cap()`) — frigate-anchored fleet pyramid: 1 destroyer per 2 frigates, 1 cruiser per 3 frigates, 1 support carrier per 4 frigates.
 
 ```
 f = strategic_value + 1
@@ -30,44 +24,40 @@ caps = {
 	support_carriers: f / 4,
 	carriers:         1 if strategic_value >= 4 else 0,
 }
-# HQ / enemy_origin: +1 cruiser, ensure at least 1 SK + 1 K slot
+# HQ / enemy_origin anchor sectors: +1 cruiser cap, and floor SK/K caps to ≥1
 ```
 
-**Per-tick production** (`WarStateManager._produce_fleets()`): every
-controlled sector gets `production_points = strategic_value * 2`. Each
-buy goes to the affordable, under-cap class with the **lowest fill ratio
-(count/cap)** — points spread across classes to maintain the cap pyramid
-rather than saturating the cheapest tier first. Costs:
-`{frigates:1, destroyers:2, cruisers:4, support_carriers:5, carriers:8}`.
-Ties on ratio resolve cheapest-first via `PRODUCTION_ORDER` scan order, so
-a fresh sector still lays frigates before destroyers before cruisers, but
-never fills frigates to cap before laying its first destroyer. Contested
-sectors produce nothing.
+**Per-tick production** (`WarStateManager._produce_fleets()`): every controlled sector — friendly OR enemy, each side producing into its own `*_fleet` dict — accumulates `strategic_value` points each tick onto a per-sector `production_credit` pool. Each buy goes to the affordable, under-cap class with the **lowest fill ratio** (`count / cap`), so points spread across classes to maintain the cap pyramid rather than saturating the cheapest tier first. Costs: `{frigates:1, destroyers:2, cruisers:4, support_carriers:5, carriers:8}`. Ties on fill ratio resolve cheapest-first via `PRODUCTION_ORDER` scan order, so a fresh sector still lays frigates before destroyers before cruisers, but never fills frigates to cap before laying its first destroyer. **Contested sectors produce nothing** — the war freezes production where it's actively contested.
 
-**Migration** (`_migrate_to_front()`): for each contested sector, every
-adjacent same-side sector with at least 1 frigate transfers 1 frigate
-forward (one transfer per donor per tick). Only frigates migrate — capitals
-stay anchored.
+**Point carryover** — unspent points roll over via `SectorData.production_credit` so classes whose cost exceeds the per-tick budget are still reachable. Without carryover, SV1 sectors could never build destroyers (cost 2, budget 1) and no sector could ever build a carrier (cost 8, max SV is 5). Credit persists across save/load and is not reset on sector flip.
 
-**Mission casualties** feed back via
-`WarStateManager.apply_mission_kills(sector_idx, killed)`, called by
-`GameManager.return_to_base(hull, sector_idx, enemy_killed)` *before* the
-war tick. `TacticalView` increments `_enemy_killed_by_class` whenever an
-enemy capital dies (mapped via `_ENEMY_TYPE_TO_CLASS`). The dict is also
-stashed in `debrief_data["enemy_killed"]` for DebriefScreen's "ENEMY
-DESTROYED" stat row.
+**Production debit** — `SectorData.production_debit` is a counter of upcoming ticks during which the sector skips production entirely (no points added, none spent — but `production_credit` is preserved, so a saved-up cruiser purchase isn't wiped). LOGISTIC_STRIKE success calls `WarStateManager.apply_production_debit(sector_idx, 1)` before the war tick, so the very next tick is the one stalled. Decrement happens at the top of `_produce_for_sector`. Persisted in saves (v8+).
 
-Tick order each war tick: `_produce_fleets` → `_migrate_to_front` →
-`_resolve_pressure` (flip eval) → `_recompute_supply_tier` → `_check_hq`.
+> *Pacing dial.* `production_points = strategic_value` (no `*2` multiplier) — bump the formula to slow/speed buildup. Each strategic sector regenerates at a known rate so the player can model time-to-rebuild after a campaign.
 
-- Ticks on `return_to_base()` — tick count scales with carrier hull damage
-  - 90–100% hull → 1 tick, 60–89% → 2, 30–59% → 4, <30% → 7
-- Sectors flip when one side's strength exceeds the other × `FLIP_RATIO` (1.8)
-- `supply_tier` derived from sectors held; affects replacement model quality
-- Losing HQ sector = game over
+**Migration** (`_migrate_to_front()`): donor-centric pass. Each non-contested sector donates at most one frigate plus (independently) at most one capital per tick to its highest-priority adjacent same-side target.
 
-`enemy_fleet` / `friendly_fleet` are persisted by `SaveManager` (v2 schema);
-strength floats are recomputed on load and not written.
+- **Frigate flow** — donor picks the best adjacent target by priority: contested neighbour > same-side border sector under heavy push > same-side border sector. A "border sector" is a same-side sector with at least one enemy or contested neighbour, so frigates now reinforce the front *before* it goes contested. Donor sends at most one frigate per tick regardless of how many qualifying neighbours it has, so a donor adjacent to both a contested target and a border sector reinforces the contested one first.
+- **Capital relief** — independent of the frigate pass, when an adjacent same-side or contested neighbour is under heavy push (`enemy_strength ≥ 2.0 × friendly_strength` for friendly donors, mirrored for enemy donors via `CAPITAL_RELIEF_RATIO`), the donor sends one capital — cheapest available class first (destroyer before cruiser). **Carriers and support carriers never migrate** — they stay anchored at production sectors. One capital per donor per tick.
+- Only **frigates and {destroyer, cruiser}** ever flow. Contested sectors don't donate (they're consumed by the fight). Why: light units flow with pressure, and capitals only come unstuck under genuine relief stress — keeping the strategic decision "where to anchor capital production" load-bearing while still allowing emergency reinforcement of a collapsing front.
+- **Migration ceiling** (`_migration_ceiling()`) — production caps at `garrison_cap()`, but migration would otherwise pile units onto a target unboundedly (every neighbour donating one frigate per tick, every tick). Friendly/enemy targets are capped at exactly `garrison_cap[class]`; contested targets allow `MIGRATION_OVERFLOW_FACTOR = 2 ×` so a battlefront can still bulk up beyond peacetime garrison size during an active push. Without this, contested sectors accumulate hundreds of frigates over a long campaign.
+
+**Mission casualties** feed back via `WarStateManager.apply_mission_kills(sector_idx, killed)` (enemy losses) and `apply_friendly_losses(sector_idx, killed)` (NPC ally losses). Both are called from `GameManager.return_to_base(hull, sector_idx, enemy_killed, friendly_killed)` *before* the war tick. `TacticalView` increments `_enemy_killed_by_class` and `_friendly_killed_by_class` whenever a capital dies (mapped via `_ENEMY_TYPE_TO_CLASS` / `_FRIENDLY_TYPE_TO_CLASS`). Both dicts are stashed in `debrief_data` for DebriefScreen's stat rows.
+
+> RELIEVE and BATTLE missions in particular leak friendly capital deaths back into the sector strength, so playing recklessly with an allied fleet thins your war state.
+
+**Tick order** each war tick: `_produce_fleets` → `_migrate_to_front` → `_resolve_pressure` (flip eval) → `_recompute_supply_tier` → `_check_hq`.
+
+- Ticks fire on `return_to_base()` — tick count scales with carrier hull damage. Cliffs are intentional readable thresholds:
+  - 90–100% hull → 1 tick
+  - 60–89% → 2 ticks
+  - 30–59% → 4 ticks
+  - <30% → 7 ticks
+- A sector flips when one side's strength exceeds the other × `FLIP_RATIO = 1.8`. Why 1.8: a flat ratio prevents constant 50/50 churn — the attacker needs decisive overmatch to entrench gains.
+- `supply_tier` is derived from sectors held; it gates replacement model quality (Obsolete / Outdated / Current) and the ESCORT_RESUPPLY mission trigger. See `WarStateManager._recompute_supply_tier()`.
+- Losing the HQ sector ends the campaign.
+
+`enemy_fleet` / `friendly_fleet` are persisted by `SaveManager`; strength floats are recomputed on load and never written.
 
 ## Carrier Progression
 
@@ -77,33 +67,50 @@ strength floats are recomputed on load and not written.
 | Fleet Carrier | 8 | 4 | 0.60 | 0.82 | 10 missions |
 | Supercarrier | 12 | 6 | 0.80 | 0.90 | 20 missions |
 
-Threshold: `missions_succeeded >= 10 * (carrier_class + 1)`
+`attack` and `defense` are 0–1 base multipliers (e.g. 0.45 = 45% of nominal damage / damage-resistance). They feed the same combat math as wing stats — see `combat.md` damage formula.
 
-Bays house small craft (Scout/Fighter/HF/Bomber/Gunship/Stealth Fighter).
-Escort slots house capital ships (Frigate/Destroyer/Cruiser) that fly
-alongside the carrier and are tracked by `GameManager.carrier_escort_count()`
-and `WingData.ESCORT_SLOTS`.
+**Upgrade threshold**: `missions_succeeded >= 10 * (carrier_class + 1)` — Escort=0 → Fleet at 10, Fleet=1 → Supercarrier at 20.
+
+Bays house small craft (Scout / Fighter / Heavy Fighter / Bomber / Gunship / Stealth Fighter). Escort slots house capital ships (Frigate / Destroyer / Cruiser) that fly alongside the carrier and are tracked by `GameManager.carrier_escort_count()` and `WingData.ESCORT_SLOTS`.
+
+The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` whenever `GameManager.can_upgrade_carrier()` returns true. There is no standalone upgrade screen — accept or skip in the same pre-mission flow.
 
 ## Mission Types
 
-Generated by `MissionGenerator` from war state priority order:
+`MissionGenerator.generate_mission_set(count=3)` produces three candidates per briefing — the top 3 by priority order from the list below, with **distinct mission types AND distinct target sectors**. The player picks one in `BriefingScreen`. If the war state can't yield three distinct types (small/quiet maps), the briefing surfaces fewer than 3 rather than repeating a type.
 
 1. `CARRIER_STRIKE` — enemy carrier in adjacent enemy sector
 2. `DEFEND` (critical) — HQ-adjacent sector under heavy push
-3. `RELIEVE` — friendly/contested sector where allied fleet (≥ 2 capitals) is outnumbered ≥ 1.5×; fail if every NPC capital dies
-4. `BATTLE` — adjacent contested sector with ≥ 2 capitals on each side, both fleets engage
+3. `RELIEVE` — friendly/contested sector where allied fleet (≥ 2 capitals) is outnumbered ≥ 1.5×. **Fail condition**: every NPC capital dies. Surfaced in the briefing and on the debrief screen.
+4. `BATTLE` — adjacent contested sector with ≥ 2 capitals on each side; both fleets engage. **Win condition**: all enemy capitals destroyed. Friendly NPC casualties feed the war sim but don't decide the mission. **Per-side spawn cap** — `TacticalView._cap_battle_fleet()` limits each side to `BATTLE_FLEET_CAP = 40` ships, preserving capitals (heaviest first) and trimming frigates to fit; sectors that have stockpiled past the cap send only their spearhead. Survivors not in the engagement stay in the sector, untouched by mission casualties.
 5. `STRIKE` — enemy cruiser/support carrier in adjacent enemy sector
-6. `SWEEP` — destroyer screen blocking advance
-7. `ESCORT_RESUPPLY` — supply tier < 3, corridor contested
-8. `INTERCEPT` — enemy frigates probing friendly border
-9. `DEFEND` — any friendly sector losing ground
-10. `RECON` — three-node sensor sweep with hunter frigates (low-intel sector)
-11. Fallback `RECON` — nearest non-friendly sector
+6. `SWEEP` — destroyer screen blocking advance (offensive — clear the pack to open a route)
+7. `LOGISTIC_STRIKE` — escorted enemy supply convoy in an adjacent enemy sector (`strategic_value ≥ 2`, no active production debit). Three transports run for the jump-out point under destroyer + frigate escort. **Win**: every transport destroyed before any escapes. **Effect on success**: `WarStateManager.apply_production_debit(sector_idx, 1)` stalls the sector's production for the next war tick.
+8. `ESCORT_RESUPPLY` — `supply_tier < 3`, corridor contested
+9. `INTERCEPT` — enemy frigates probing friendly border (defensive — swat the probe before it reaches HQ)
+10. `DEFEND` — any friendly sector losing ground
+11. `RECON` — three-node sensor sweep with hunter frigates (low-intel sector)
+12. Fallback `RECON` — nearest non-friendly sector
+
+`MissionData.MissionType` is the canonical enum for this list.
 
 ## Save System
 
-- Auto-save: `SaveManager.save_game()` called in `GameManager.return_to_base()`
-- Auto-load: attempted in `BaseScreen._ready()` before `new_campaign()`
-- Format: JSON, `SAVE_VERSION = 6`, path `user://save.json` (v1–v5 load leniently with sane defaults for missing fields; v5 saves load with `owned_variants = {}`)
-- Covers: all GameManager fields (including `deployed_wing_indices`, `reserve_wing_indices`, `owned_mods`, `owned_variants`), wings+pilots (incl. `weapon_choices`, `mods`, `perks`, `perk_picks_available`), all WarStateManager fields, full sector array
-- **Not persisted**: per-mission `TUnit` ordnance (`missiles`, `ammo`, `torpedoes`) and runtime perk flags (`perk_*_used`) — runtime only, reset on each mission spawn
+- **Auto-save** — `SaveManager.save_game()` is called from `GameManager.return_to_base()` after each mission's war tick.
+- **Auto-load** — explicit only. `MainMenu`'s LOAD GAME button calls `SaveManager.load_game()`. There is no auto-restore on app start; opening the game lands on MainMenu and the player chooses to start a new campaign or load.
+- **Format** — JSON, `SAVE_VERSION = 8`, path `user://save.json`. v1–v6 saves load leniently — missing fields fall back to sane defaults via `dict.get(key, default)`. Notable migrations: v5 saves load with `owned_variants = {}`; v6 and earlier saves have small-craft wings normalized to the fixed size of 5 on load (any wing below 5 with at least 1 surviving craft is bumped up free; wiped wings stay at 0); v7 and earlier load with `production_debit = 0` per sector. (v7 was reserved and never shipped.)
+- **Covers** — all `GameManager` fields (including `deployed_wing_indices`, `reserve_wing_indices`, `owned_mods`, `owned_variants`); wings + pilots (incl. `weapon_choices`, `mods`, `perks`, `perk_picks_available`); all `WarStateManager` fields; full sector array.
+
+### Runtime-Only State (Not Persisted)
+
+These fields exist only during a session or mission. None are written to `save.json`:
+
+- **Per-mission ordnance** — `TUnit.missiles`, `ammo`, `torpedoes` (and `max_*` counterparts). Reset from `WING_ORDNANCE` on every spawn / hangar relaunch.
+- **Per-mission perk flags** — `perk_iron_gut_used`, `perk_veteran_crew_used` (once-per-mission perks). `cannon_hit_bonus` (additive cannon accuracy bonus baked at spawn — VETERAN adds +0.15).
+- **Per-mission ability cooldowns** — `dive_until`, `cloak_until`, `siege_until`, `surge_until`, scout ping charges.
+- **Per-frame physics** — `velocity`, `accel`, `turn_rate` on `TUnit` (combat-only momentum).
+- **Per-frame fog state** — `_visible_enemy_ids`, `_last_known`, detection arcs.
+- **Per-mission hazards** — `_hazards` array (nebulas + asteroid fields).
+- **Hangar / dock state** — `dock_timer`, `repair_rate`, AI state (`ai_state`, `engage_id`, target preferences).
+
+If you add a new field to a TUnit or wing and it should survive a quit/reload, add it to `SaveManager`'s serialise/deserialise pair.

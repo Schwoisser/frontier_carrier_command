@@ -8,11 +8,12 @@ extends Node
 #   2. HQ-adjacent sector under heavy enemy push   → DEFEND (critical)
 #   3. Enemy cruiser entrenched in reachable sector → STRIKE
 #   4. Destroyer screen blocking advance            → SWEEP
-#   5. Supply tier < 3 and corridor contested       → ESCORT_RESUPPLY (gated)
-#   6. Enemy frigates probing friendly border       → INTERCEPT
-#   7. Friendly sector losing ground                → DEFEND
-#   8. Unknown or low-intel enemy sector            → RECON (gated)
-#   9. Fallback                                     → RECON nearest contested
+#   5. High-SV adjacent enemy sector with logistics → LOGISTIC_STRIKE
+#   6. Supply tier < 3 and corridor contested       → ESCORT_RESUPPLY (gated)
+#   7. Enemy frigates probing friendly border       → INTERCEPT
+#   8. Friendly sector losing ground                → DEFEND
+#   9. Unknown or low-intel enemy sector            → RECON (gated)
+#  10. Fallback                                     → RECON nearest contested
 #
 # ESCORT_RESUPPLY and RECON are gated by ESCORT_PICK_CHANCE / RECON_PICK_CHANCE
 # at dispatch time so the player sees them less often when higher-priority
@@ -52,6 +53,9 @@ func generate_mission() -> MissionData:
 	mission = _try_sweep(sectors, hq_idx)
 	if mission: return mission
 
+	mission = _try_logistic_strike(sectors, hq_idx)
+	if mission: return mission
+
 	if randf() < ESCORT_PICK_CHANCE:
 		mission = _try_escort_resupply(sectors, hq_idx)
 		if mission: return mission
@@ -85,7 +89,7 @@ func generate_mission_set(count: int = 3) -> Array[MissionData]:
 
 	var builders: Array[Callable] = [
 		_try_priority_strike, _try_critical_defend, _try_relieve, _try_battle,
-		_try_strike, _try_sweep, _try_escort_resupply,
+		_try_strike, _try_sweep, _try_logistic_strike, _try_escort_resupply,
 		_try_intercept, _try_defend, _try_recon,
 	]
 
@@ -98,8 +102,10 @@ func generate_mission_set(count: int = 3) -> Array[MissionData]:
 		if m:
 			candidates.append(m)
 
-	# Pass 1: take candidates with distinct mission_type AND distinct sector,
-	# preserving builder priority order.
+	# All three offered missions must have distinct mission_type AND distinct
+	# target_sector — players should never face two of the same task per
+	# briefing. Pass 1: walk candidates in builder priority order, taking
+	# only those that introduce a new type and a new sector.
 	for m in candidates:
 		if out.size() >= count:
 			break
@@ -111,21 +117,11 @@ func generate_mission_set(count: int = 3) -> Array[MissionData]:
 		used_types[m.mission_type] = true
 		out.append(m)
 
-	# Pass 2: still short — relax the type constraint, keep distinct sectors.
-	if out.size() < count:
-		for m in candidates:
-			if out.size() >= count:
-				break
-			if used_sectors.has(m.target_sector_idx):
-				continue
-			used_sectors[m.target_sector_idx] = true
-			used_types[m.mission_type] = true
-			out.append(m)
-
 	# Pad with fallback recons on un-used non-friendly sectors so the player
-	# always sees `count` choices. Only add when RECON isn't already covered;
-	# if RECON is taken we still pad if there are no other candidates left.
-	if out.size() < count:
+	# typically sees `count` choices. RECON is only added when not already in
+	# the set — duplicate types are not allowed even via the fallback.
+	if out.size() < count \
+			and not used_types.has(MissionData.MissionType.RECON):
 		var dists := _bfs_from_friendly(sectors)
 		var ordered: Array[int] = []
 		for i in sectors.size():
@@ -137,7 +133,9 @@ func generate_mission_set(count: int = 3) -> Array[MissionData]:
 				break
 			var m := _build_recon_for(sectors[idx], idx)
 			used_sectors[idx] = true
+			used_types[MissionData.MissionType.RECON] = true
 			out.append(m)
+			break   # only one RECON allowed in the set
 
 	return out
 
@@ -365,6 +363,45 @@ func _try_sweep(sectors: Array, hq_idx: int) -> MissionData:
 	m.generated_reason   = "Destroyer picket in %s is blocking our advance." % s.sector_name
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Fighters", "Gunships", "Heavy Fighters"]
+	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
+	return m
+
+
+func _try_logistic_strike(sectors: Array, _hq_idx: int) -> MissionData:
+	# Adjacent enemy sector worth interdicting — logistics only matter where
+	# the enemy is actually building. Highest strategic_value adjacent enemy
+	# sector wins; sector must be SV ≥ 2 (SV1 sectors barely produce, so the
+	# penalty is meaningless). Skipped while debit is already applied to avoid
+	# stacking strikes against the same logistics convoy.
+	var dists := _bfs_from_friendly(sectors)
+	var best_idx := -1
+	var best_score := 0
+	for i in sectors.size():
+		var s: SectorData = sectors[i]
+		if s.control != SectorData.SectorControl.ENEMY:
+			continue
+		if dists[i] != 1:
+			continue
+		if s.strategic_value < 2:
+			continue
+		if s.production_debit > 0:
+			continue
+		if s.strategic_value > best_score:
+			best_score = s.strategic_value
+			best_idx = i
+	if best_idx == -1:
+		return null
+
+	var s: SectorData = sectors[best_idx]
+	var m := MissionData.new()
+	m.mission_type       = MissionData.MissionType.LOGISTIC_STRIKE
+	m.target_sector_idx  = best_idx
+	m.difficulty         = clampi(1 + s.strategic_value, 2, 4)
+	m.primary_objective  = "Destroy supply convoy in %s" % s.sector_name
+	m.secondary_objective = "Stall enemy production for the next war tick"
+	m.generated_reason   = "Logistics traffic detected through %s. Hit the convoy and the sector skips its next production cycle." % s.sector_name
+	m.threat_level       = s.threat_level()
+	m.recommended_wings  = ["Bombers", "Heavy Fighters", "Fighters"]
 	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
 	return m
 
