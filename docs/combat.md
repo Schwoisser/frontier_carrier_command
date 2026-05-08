@@ -6,18 +6,57 @@ Tactical-layer mechanics: damage, hardpoints, slot classes, projectile motion, m
 
 ## Damage Formula
 
-Every shot resolves through the same composition. For a hardpoint firing at a target:
+Every shot resolves in two phases: a **hit-chance gate** (defense as evasion) and a **damage roll** (purely attacker-side once a hit registers).
+
+### Hit-chance phase
+
+`defender.defense` is an **evasion stat (0–1)** — bigger silhouette → lower value, agile craft → higher value. It only governs whether a shot lands; it never reduces damage.
+
+- **Cannons** (`_apply_cannon_damage`):
+
+    ```
+    hit_chance = clamp(CANNON_HIT_BASE + attacker.cannon_hit_bonus
+                       - defender.defense * EVASION_SCALE,
+                       CANNON_HIT_MIN, CANNON_HIT_MAX)
+    ```
+
+    Constants in `TacticalView.gd`: `CANNON_HIT_BASE = 0.75`, `EVASION_SCALE = 0.6`, `CANNON_HIT_MIN = 0.10`, `CANNON_HIT_MAX = 0.99`. The VETERAN pilot perk adds `cannon_hit_bonus = 0.15` on top. A miss draws an overshoot tracer and stops; no damage roll happens.
+
+- **Missiles / torpedoes** (`_advance_projectiles`): a guided projectile reaches its target's hit radius (constant 14 px for missiles; size-scaled for torpedoes via `_torpedo_hit_radius`), then rolls evasion:
+
+    ```
+    if randf() < defender.defense * EVASION_SCALE: dodged   # projectile consumed, no damage
+    else: impact → damage roll
+    ```
+
+    Cloaked targets break the lock entirely; the projectile flies straight and never reaches the impact check.
+
+### Damage roll (`_roll_damage`)
+
+Once a hit is confirmed, damage is purely attacker-side:
 
 ```
-base   = attacker.attack_power            # from WING_STATS[1] / ENEMY_STATS[1]
-hit    = base * weapon.damage_mul
-        * (weapon.bias_capital if target_is_capital else weapon.bias_fighter)
-        * (1 + ACE_CRIT_BONUS if Ace-Pilot crit roll else 1)
-        * (HUNTER_BONUS if perk Hunter and target_is_capital else 1)
-defense_dampened = hit * (1 - target.defense * DAMAGE_SCALE)
+dmul = weapon.damage_mul
+if attacker in Siege Mode: dmul *= CAP_SIEGE_DAMAGE_MUL    # 1.5
+bias = weapon.bias_capital if target_is_capital else weapon.bias_fighter
+att_roll = randf() * attacker.attack_power
+                  * skill_mult(attacker)                    # pilot.skill_level / 3.0
+                  * dmul * bias
+damage   = att_roll * DAMAGE_SCALE                          # 0.10
 ```
 
-`DAMAGE_SCALE = 0.10` lives in `TacticalView.gd`. `bias_capital` and `bias_fighter` default to 1.0 — only the few weapons that explicitly favour a target class set them above 1.0.
+`_skill_mult` returns 1.0 for any attacker without a player pilot — i.e. all enemy units, including launched wings. Player pilot skill 1–5 maps to 0.33×–1.67×, so player wings with veteran pilots out-damage parity-stat enemy wings even before `ENEMY_WING_ATK_MUL = 0.85` is applied.
+
+After the roll, two perks adjust the final value in `_apply_damage`:
+
+```
+if attacker has HUNTER perk and target_is_capital: damage *= 1.30
+if defender has VETERAN_CREW and not yet used:     damage = 0   (one-shot absorb)
+```
+
+ACE_PILOT crit applies to cannons only (`_apply_cannon_damage`) — missile/torpedo impacts do not roll the crit.
+
+`bias_capital` and `bias_fighter` default to 1.0 — only weapons that explicitly favour a target class set them above 1.0. There is no defense subtraction in the damage path; toughness comes from `defender.hull`, not from attenuating each hit.
 
 **DPS preservation across the squadron.** Small-craft wings spawn as `max_craft` (5) independent TUnits, so `attack_power` is computed per-craft as `WING_STATS[type][1] / max_craft`. A full-strength wing therefore lands the same total damage per second as the legacy single-blip implementation; losses thin DPS linearly (4 craft = 80% of stock, 3 craft = 60%). Each craft picks its own target every frame via `_pick_enemy_wing_target`, so the squadron splits fire across multiple enemies in arc — wing-level orders (STRIKE target, PATROL waypoint) propagate from the leader but do not force every craft to fire at the same enemy. Enemy carrier-launched wings mirror the model: per-craft `attack_power = WING_STATS[type][1] * ENEMY_WING_ATK_MUL / max_craft`, preserving both the 5-craft split and the 0.85 enemy parity penalty.
 
@@ -100,9 +139,18 @@ See `Weapons.WEAPON_VARIANTS` for the catalog. The armory UI in `LoadoutScreen` 
 |---|---|---|---|---|
 | Cannon (hitscan) | — | tracer life `0.10` | — | — |
 | Missile          | `380` | `5.4`  | `14` | yes — `MISSILE_TURN = 3.0 rad/s` |
-| Torpedo          | `230` | `12.0` | scaled by target size (see below) | no — straight line |
+| Torpedo          | `230` | `12.0` | scaled by target size (see below) | yes — `TORPEDO_TURN = 0.7 rad/s` × variant `torpedo_turn_mul` |
 
-**Torpedo hit radius** scales with target size via `_torpedo_hit_radius`: carrier 48, cruiser 40, destroyer 32, frigate 26, station 42, escort target 30, small craft 14. Torpedoes hit reliably vs capitals; small craft can still dodge.
+All guided projectiles spawn with **lead aim** (`_lead_intercept`) — the launch vector is solved for the predicted impact point given the target's current velocity, so a torpedo on a slow capital lands without needing the in-flight homing budget. Homing then corrects from there: missiles snap to deflection shots (3.0 rad/s), torpedoes drift toward the lead point (0.7 rad/s base) and converge on anything they were close to anyway. Cloaked targets break the lock; the projectile keeps its last vector.
+
+If the attacker dies mid-flight, projectile impact rolls through `_roll_damage_synthetic` at `attack_power = 1.0` and skips both `skill_mult` and Siege Mode multipliers. Niche corner — a salvo whose launcher dies still lands measurable damage.
+
+**Torpedo variant turn-rate trade.** Each torpedo variant (small-craft `TORPEDO`, capital `CAP_TORPEDO_LR`) declares a `torpedo_turn_mul` overlay on `TORPEDO_TURN`:
+- **Heavy / sluggish** (`PLASMA_TORP` 0.5×, `CAP_TORP_LR` 0.4×) — high yield, lazy tracker. Lands consistently on slow / large capitals (cruiser, carrier) where lead aim already nails the shot.
+- **Stock** (`HEAVY_TORP`, `CAP_TORP`) — 1.0× balanced.
+- **Agile** (`RAPID_TORP` 2.2×, `CAP_PLASMA_T` 2.2×) — lighter warhead, tight homing. Chases small fast capitals (frigate, destroyer) that veer wide of a stock shot.
+
+**Torpedo hit radius** scales with target size via `_torpedo_hit_radius`: carrier 48, cruiser 40, support carrier 38, destroyer 32, frigate 26, station 42, escort target 30, small craft 14. Torpedoes hit reliably vs capitals; small craft can still dodge.
 
 All constants live at the top of `Weapons.gd`.
 
@@ -146,7 +194,7 @@ Enemy units are hidden unless detected by a friendly unit within its `detect_ran
 Each mission scatters 2–4 **nebulas** and 1–3 **asteroid fields** across the tactical arena. Spawn corridors at both ends (player side `x < 1300`, enemy side mirrored at `x > WORLD_W - 1300`) are kept clear so neither carrier deploys inside a hazard. Generated in `_spawn_hazards()`, stored in `_hazards: Array` as dicts (`{kind, center, radius, ...}`). Mission-only — not persisted.
 
 - **Nebulas** — irregular gas-cloud blobs (union of overlapping circles). Affect detection per the Fog of War section above. `_in_nebula(pos)` is the lookup.
-- **Asteroid fields** — circular regions of small dot blips. Capitals (player carrier, escort wings FRIGATE/DESTROYER/CRUISER, enemy frigate/destroyer/cruiser/carrier — checked by `_is_capital`) get a strong repulsion push in `_apply_hazard_pushback` whenever they enter the field's radius (+`ASTEROID_PUSH_MARGIN`). Small craft are unimpeded. Cruisers in **Siege Mode** are NOT exempt — the anchor promise yields to hazard physics, so siege parking is a positional skill check (don't anchor inside an asteroid field).
+- **Asteroid fields** — circular regions of small dot blips. Capitals (player carrier, escort wings FRIGATE/DESTROYER/CRUISER, enemy frigate/destroyer/cruiser/carrier — checked by `_is_capital`) get a strong repulsion push in `_apply_hazard_pushback` whenever they enter the field's radius (+`ASTEROID_PUSH_MARGIN`). Small craft are unimpeded. **Siege Mode cannot be activated while the cruiser is inside an asteroid field** — `_try_fire_siege_mode` rejects the activation (prints `SIEGE BLOCKED — CLEAR ASTEROID FIELD`, no charge spent). Stage clear of fields before pressing [Y].
 
 Hazards draw early in `_draw_world` (after grid, before units) and show faintly on the minimap.
 
@@ -158,7 +206,7 @@ Hull silhouettes and lineage live in `wing-abilities.md` (one description per sh
 
 Loadouts mirror the matching player capital (see `WEAPONS_TABLE` lowercase keys `frigate / destroyer / cruiser / carrier / support_carrier`). Player-exclusive active abilities — Surge / Long Lance Salvo / Siege Mode — are not available to enemies.
 
-Stats are intended to be at parity with the player's same-class capital (no atk/def scale-down). Asymmetry will come from later mechanics (captain perks, escort composition), not from baseline stat tiers. *(Note: current `ENEMY_STATS` for capital classes is below `WING_STATS` — code change pending to bring them to parity.)*
+Stats are at parity with the player's same-class capital (no atk/def scale-down). Asymmetry comes from later mechanics (captain perks, escort composition), not from baseline stat tiers.
 
 **Frigate — Phantom Veil** (passive, hull-triggered, once per life). The first time an enemy frigate's hull crosses below `PHANTOM_VEIL_THRESHOLD = 0.40`, it cloaks for `PHANTOM_VEIL_DURATION = 5.0 s` and gains `PHANTOM_VEIL_SPEED_MUL = 1.4` for the duration. Reuses the existing cloak machinery (`cloak_until` / `cloak_decloak_until` / `speed_mul`), so every cloak gate already in the codebase lights up uniformly: fog of war drops the frigate from `_visible_enemy_ids`, friendly target acquisition (incl. NPC capital allies who normally bypass fog) skips it, in-flight missiles drop their lock and lose their proximity hit. Firing exposes the frigate for `CLOAK_DECLOAK_DURATION = 1.0 s` (decloak-on-fire stamp), then it re-cloaks for the rest of the duration. One use per life — `phantom_veil_used` latches `true` at first trigger; the frigate cannot veil again. Strategic implication: a frigate dropping below 40% hull becomes a momentary ghost — focus-fire to finish it before the threshold or expect a fast counter-punch from a flank as it breaks contact and reorients.
 

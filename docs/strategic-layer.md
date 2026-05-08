@@ -6,7 +6,7 @@ Campaign-scale systems: sector map, war simulation, carrier progression, mission
 
 - Procedurally generated per campaign by `SectorMapGenerator`. Syllable-combinator names.
 - HQ is anchored at one end of the map, enemy origin at the opposite end.
-- Sectors are connected by jump-range proximity (adjacency graph). The generator retries until a path between HQ and enemy origin exists — every campaign is solvable.
+- Sectors are connected by jump-range proximity (adjacency graph). After initial sector placement the generator runs `_ensure_connected` which bridges any disconnected components, guaranteeing a path between HQ and enemy origin exists — every campaign is solvable.
 - **Campaign sizes** — Small 15–20, Medium 30–40, Large 50–60. MainMenu offers three NEW GAME buttons — SMALL (18 sectors), MEDIUM (35), LARGE (55) — wired to `GameManager.new_campaign(size, randi())` (which forwards to `WarStateManager.start_campaign`).
 
 ## War Simulation
@@ -24,7 +24,7 @@ caps = {
 	support_carriers: f / 4,
 	carriers:         1 if strategic_value >= 4 else 0,
 }
-# HQ / enemy_origin anchor sectors: +1 cruiser cap, and floor SK/K caps to ≥1
+# HQ / enemy_origin anchor sectors: +1 cruiser cap, and floor support_carrier and carrier caps to ≥1 (maxi(cap, 1))
 ```
 
 **Per-tick production** (`WarStateManager._produce_fleets()`): every controlled sector — friendly OR enemy, each side producing into its own `*_fleet` dict — accumulates `strategic_value` points each tick onto a per-sector `production_credit` pool. Each buy goes to the affordable, under-cap class with the **lowest fill ratio** (`count / cap`), so points spread across classes to maintain the cap pyramid rather than saturating the cheapest tier first. Costs: `{frigates:1, destroyers:2, cruisers:4, support_carriers:5, carriers:8}`. Ties on fill ratio resolve cheapest-first via `PRODUCTION_ORDER` scan order, so a fresh sector still lays frigates before destroyers before cruisers, but never fills frigates to cap before laying its first destroyer. **Contested sectors produce nothing** — the war freezes production where it's actively contested.
@@ -48,6 +48,8 @@ caps = {
 
 **Tick order** each war tick: `_produce_fleets` → `_migrate_to_front` → `_resolve_pressure` (flip eval) → `_recompute_supply_tier` → `_check_hq`.
 
+`apply_mission_kills` / `apply_friendly_losses` call `_evaluate_flip` directly on the affected sector before the next war tick runs. A successful mission can therefore flip a sector before the production/migration pass — read this as "damage from your mission is settled first, then the global tick".
+
 - Ticks fire on `return_to_base()` — tick count scales with carrier hull damage. Cliffs are intentional readable thresholds:
   - 90–100% hull → 1 tick
   - 60–89% → 2 ticks
@@ -61,13 +63,13 @@ caps = {
 
 ## Carrier Progression
 
-| Class | Bays | Escort slots | Attack | Defense | Unlock |
+| Class | Bays | Escort slots | Attack | Defense (evasion) | Unlock |
 |---|---|---|---|---|---|
-| Escort Carrier | 6 | 2 | 0.45 | 0.75 | Start |
-| Fleet Carrier | 8 | 4 | 0.60 | 0.82 | 10 missions |
-| Supercarrier | 12 | 6 | 0.80 | 0.90 | 20 missions |
+| Escort Carrier | 6  | 2 | 0.45 | 0.10 | Start |
+| Fleet Carrier  | 8  | 4 | 0.60 | 0.07 | 10 missions |
+| Supercarrier   | 12 | 6 | 0.80 | 0.04 | 20 missions |
 
-`attack` and `defense` are 0–1 base multipliers (e.g. 0.45 = 45% of nominal damage / damage-resistance). They feed the same combat math as wing stats — see `combat.md` damage formula.
+`attack` is a 0–1 multiplier on damage rolls. `defense` is the **evasion stat** — bigger carrier = lower value = easier to hit. The Supercarrier is the biggest target on the map; the upgrade rewards bays / escorts / attack and the trade is vulnerability. See `combat.md` for the hit-chance / damage formula.
 
 **Upgrade threshold**: `missions_succeeded >= 10 * (carrier_class + 1)` — Escort=0 → Fleet at 10, Fleet=1 → Supercarrier at 20.
 
@@ -94,12 +96,14 @@ The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScree
 
 `MissionData.MissionType` is the canonical enum for this list.
 
+`generate_mission()` (legacy single-mission path) gates ESCORT_RESUPPLY behind a 35% roll and RECON behind 30%. `generate_mission_set()` (the player-facing 3-mission briefing) ignores these gates — every priority is evaluated unconditionally.
+
 ## Save System
 
 - **Auto-save** — `SaveManager.save_game()` is called from `GameManager.return_to_base()` after each mission's war tick.
 - **Auto-load** — explicit only. `MainMenu`'s LOAD GAME button calls `SaveManager.load_game()`. There is no auto-restore on app start; opening the game lands on MainMenu and the player chooses to start a new campaign or load.
 - **Format** — JSON, `SAVE_VERSION = 8`, path `user://save.json`. v1–v6 saves load leniently — missing fields fall back to sane defaults via `dict.get(key, default)`. Notable migrations: v5 saves load with `owned_variants = {}`; v6 and earlier saves have small-craft wings normalized to the fixed size of 5 on load (any wing below 5 with at least 1 surviving craft is bumped up free; wiped wings stay at 0); v7 and earlier load with `production_debit = 0` per sector. (v7 was reserved and never shipped.)
-- **Covers** — all `GameManager` fields (including `deployed_wing_indices`, `reserve_wing_indices`, `owned_mods`, `owned_variants`); wings + pilots (incl. `weapon_choices`, `mods`, `perks`, `perk_picks_available`); all `WarStateManager` fields; full sector array.
+- **Covers** — `GameManager` fields (`carrier_class`, `carrier_hull_pct`, `missions_succeeded`, `fuel`, `rockets`, `torpedoes`, `munitions`, `score`, `owned_mods`, `owned_variants`); wings + pilots (incl. `weapon_choices`, `mods`, `perks`, `perk_picks_available`); all `WarStateManager` fields; full sector array. NOT covered (runtime-only): `deployed_wing_indices`, `reserve_wing_indices` — set by `LoadoutScreen` each mission, no save needed.
 
 ### Runtime-Only State (Not Persisted)
 

@@ -9,12 +9,19 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 - **`draw_colored_polygon(pts, color)` takes a single `Color`, not `PackedColorArray`.**
   Why: the GDScript signature accepts only `Color` — passing a `PackedColorArray` (which works in C++) yields a runtime cast error.
 
+### Capital Sprites
+
+- **Capital blips render at `_CAP_SPRITE_SCALE = 2.0`. Use the `_cap_radius(r)` helper for `draw_circle` radii — it pre-multiplies `r * _SVG_S * 2.0 * _CAP_SPRITE_SCALE`.**
+  Why: capital blip functions pre-scale the `(fwd, perp)` basis but `draw_circle` radii bypass the basis, so manually scaling radii inline (the prior pattern) drifts when the constant changes. See `rendering.md` for the full SVG → world mapping.
+
 ## Math
 
-- **No `sinf` / `cosf` / `absf` / `lerpf` — use `sin` / `cos` / `abs` / `lerp`.**
-  Why: GDScript only exposes the unsuffixed forms. The `*f` suffixed names are GDExtension/C++ symbols and won't resolve.
-- **`abs(sin(...))` returns `Variant` — wrap with `float(...)`.**
-  Why: `sin()` returns a typed float, but `abs()` on a `Variant` arg widens the return back to `Variant`. Without the cast, downstream typed code refuses the value.
+- **Trig and roots have no `*f` suffix — use `sin`, `cos`, `tan`, `atan2`, `sqrt`.**
+  Why: there is no `sinf` / `cosf` / `sqrtf` in GDScript. Trig functions return typed floats directly off the unsuffixed name.
+- **Most other math has both forms — prefer the typed `*f` when both inputs are floats.**
+  Why: `abs`/`absf`, `min`/`minf`, `max`/`maxf`, `clamp`/`clampf`, `wrap`/`wrapf`, `sign`/`signf`, `lerp`/`lerpf`, `snapped`/`snappedf` all exist. The `*f` form skips Variant boxing and reads as a clear "this is a float op". Mixed-type inputs (one int, one float) use the unsuffixed form.
+- **`abs(sin(...))` returns `Variant` — wrap with `float(...)` only when the receiving slot is strictly-typed `float` and the compiler complains.**
+  Why: the unsuffixed `abs()` widens its return to `Variant`, but the implicit Variant→float coercion works in untyped sites and most function arguments. Don't preemptively wrap every site; reach for `absf(...)` instead if you want a typed result up front.
 
 ## Variant Pitfalls
 
@@ -26,7 +33,7 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 ## Naming
 
 - **Avoid type names that shadow Godot built-ins.**
-  Why: declaring `enum Control { ... }` shadows the global `Control` class and breaks any subsequent `extends Control` or `class_name Control` in the same scope. Prefix with the domain — `SectorControl`, not `Control`. Watch for: `Control`, `Node`, `Path`, `Object`, `RID`, `Tween`, `Window`, `Color`, `Rect2`.
+  Why: declaring `enum Control { ... }` shadows the global `Control` class and breaks any subsequent `extends Control` or `class_name Control` in the same scope. Prefix with the domain — `SectorControl`, not `Control`. Watch for Node-hierarchy names: `Control`, `Node`, `Path`, `Object`, `RID`, `Tween`, `Window`. Value types (`Color`, `Rect2`, `Vector2`) aren't subclassed via `extends`/`class_name` so they don't collide the same way.
 - **Single source of truth for canonical enums.**
   Why: e.g. `MissionData.MissionType` is *the* mission-type enum — every screen, mission generator, and save/load path imports it. Defining a parallel enum elsewhere drifts silently and corrupts saves. Each game enum has one canonical home, listed in `CLAUDE.md` § Data Classes.
 
@@ -52,6 +59,6 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 ## RNG
 
 - **Use a per-call `RandomNumberGenerator` for deterministic generation; `randi()` is global and unseeded across sessions.**
-  Why: campaign procedural systems (sector map, mission rolls) need reproducibility for testing and save-replay. Construct an `RNG` with an explicit `seed`, pass it down the call stack. Don't mix `randi()` and a seeded RNG in the same generator — the global state pollutes determinism.
+  Why: campaign procedural systems (sector map, mission rolls) need reproducibility for testing and save-replay. Construct an `RNG` with an explicit `seed`, pass it down the call stack. In **deterministic generators** (sector map, mission rolls, save-replay) don't mix `randi()` / `randf()` with a seeded RNG — the global state pollutes the seed. In non-deterministic systems (combat resolution, hit rolls) the global RNG is fine and `TacticalView.gd` uses it freely.
 - **`RandomNumberGenerator.new()` without `randomize()` produces the same sequence every run.**
   Why: useful for tests, surprising in production. Either call `rng.randomize()` for entropy, or seed explicitly: `rng.seed = mission_seed`.

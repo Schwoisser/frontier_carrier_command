@@ -24,6 +24,7 @@ const ARC_QUARTER  := 0.52360   # 30°   — capital fore/aft half
 const ARC_BROAD    := 0.78540   # 45°   — capital broadside half
 const ARC_REAR     := 1.57080   # 90°   — wing rear turret half (180° total)
 const ARC_OMNI     := 3.15      # ≥ π   — turret has no blind spot
+const ARC_TORP_NARROW := 0.17453   # 10°   — small-craft torpedo bay narrow arc (~10° half-angle)
 
 
 # ── Projectile motion ────────────────────────────────────────────────────
@@ -34,6 +35,11 @@ const MISSILE_HIT_R  := 14.0
 const TORPEDO_SPEED  := 230.0
 const TORPEDO_TTL    := 12.0      # 4× to cover new capital-torpedo 1280 range
 const TORPEDO_HIT_R  := 16.0
+# Slight homing on every torpedo. Loose enough that small craft can dodge and
+# evasive frigates still slip wide shots, tight enough that the spawn-time lead
+# solution sticks vs anything sluggish. Variants scale via `torpedo_turn_mul`:
+# heavy = sluggish (anti-large), agile = chases small fast capitals.
+const TORPEDO_TURN   := 0.7
 const TRACER_LIFE    := 0.10
 
 
@@ -108,7 +114,7 @@ const WEAPONS_TABLE: Dictionary = {
 		# Belly missile rack
 		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 720.0, "cd_max": 2.8,  "damage_mul": 1.0, "hp_y": -5.0},
 		# Single hardpoint torpedo — anti-capital opportunity strike
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": 0.17453,     "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_y": -5.0},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_y": -5.0},
 		# Twin tail turret — paired light defensive cannons, 180° rear arc
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x": -2.0, "hp_y":  4.0},
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x":  2.0, "hp_y":  4.0},
@@ -125,9 +131,9 @@ const WEAPONS_TABLE: Dictionary = {
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -3.0, "hp_y": -3.0},
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  3.0, "hp_y": -3.0},
 		# 3× torpedo bay — triple throw is the signature; Torpedo Salvo (T) fires all three
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": 0.17453,     "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x":  0.0, "hp_y": -5.0},
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": 0.17453,     "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": -2.5, "hp_y": -4.0},
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": 0.17453,     "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x":  2.5, "hp_y": -4.0},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x":  0.0, "hp_y": -5.0},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": -2.5, "hp_y": -4.0},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x":  2.5, "hp_y": -4.0},
 		# Rear turret — 180° aft coverage
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,     "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x":  0.0, "hp_y":  5.0},
 		# Port + starboard side turrets — broadside flank cover
@@ -158,7 +164,7 @@ const WEAPONS_TABLE: Dictionary = {
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 260.0, "cd_max": 0.45, "damage_mul": 0.50, "hp_x": -2.0, "hp_y": -3.0},
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 260.0, "cd_max": 0.45, "damage_mul": 0.50, "hp_x":  2.0, "hp_y": -3.0},
 		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 660.0, "cd_max": 3.5,  "damage_mul": 1.0,  "hp_y": -3.0},
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": 0.17453,     "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8,  "bias_capital": 1.6, "hp_y": -4.0},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8,  "bias_capital": 1.6, "hp_y": -4.0},
 	],
 	# ── Player capital wings ──────────────────────────────────────────────
 	# Frigate — Fletcher-class / WC Venture-class lineage. Fast picket, anti-
@@ -315,6 +321,7 @@ const WING_SLOT_CLASS: Dictionary = {
 #   cd_mul        scales the weapon's cd_max (lower = faster RPM)
 #   damage_mul    scales the weapon's damage_mul
 #   bias_capital_mul / bias_fighter_mul   optional, default 1.0
+#   torpedo_turn_mul  optional, default 1.0 — scales TORPEDO_TURN at spawn
 const WEAPON_VARIANTS: Dictionary = {
 	"L_CANNON": [
 		{"id": "AUTO_CANNON", "name": "Auto-Cannon", "desc": "Stock light repeater. Reliable.",
@@ -352,13 +359,15 @@ const WEAPON_VARIANTS: Dictionary = {
 			"cost": 240, "range_mul": 0.8,  "cd_mul": 1.1,  "damage_mul": 1.5},
 	],
 	"TORPEDO": [
-		{"id": "HEAVY_TORP",  "name": "Heavy Torpedo",  "desc": "Stock anti-capital torpedo.",
-			"cost": 0,   "range_mul": 1.0,  "cd_mul": 1.0,  "damage_mul": 1.0},
-		{"id": "PLASMA_TORP", "name": "Plasma Torpedo", "desc": "More damage at shorter range.",
+		{"id": "HEAVY_TORP",  "name": "Heavy Torpedo",  "desc": "Stock anti-capital torpedo. Slight guidance.",
+			"cost": 0,   "range_mul": 1.0,  "cd_mul": 1.0,  "damage_mul": 1.0,
+			"torpedo_turn_mul": 1.0},
+		{"id": "PLASMA_TORP", "name": "Plasma Torpedo", "desc": "Heavy yield, sluggish tracker. Hits large capitals hardest.",
 			"cost": 320, "range_mul": 0.75, "cd_mul": 1.05, "damage_mul": 1.35,
-			"bias_capital_mul": 1.1},
-		{"id": "RAPID_TORP",  "name": "Rapid Torpedo",  "desc": "Faster reload, lower per-hit damage.",
-			"cost": 260, "range_mul": 1.0,  "cd_mul": 0.55, "damage_mul": 0.7},
+			"bias_capital_mul": 1.1, "torpedo_turn_mul": 0.5},
+		{"id": "RAPID_TORP",  "name": "Pursuit Torpedo", "desc": "Fast cycle, agile homer. Chases smaller capitals.",
+			"cost": 260, "range_mul": 1.0,  "cd_mul": 0.55, "damage_mul": 0.7,
+			"torpedo_turn_mul": 2.2},
 	],
 	# ── Capital classes (Frigate / Destroyer / Cruiser turrets + racks) ──
 	"CAP_CANNON_LIGHT": [
@@ -397,13 +406,15 @@ const WEAPON_VARIANTS: Dictionary = {
 			"cost": 320, "range_mul": 0.85, "cd_mul": 1.10, "damage_mul": 1.50},
 	],
 	"CAP_TORPEDO_LR": [
-		{"id": "CAP_TORP",     "name": "Capital Torpedo",  "desc": "Stock long-range capital torp.",
-			"cost": 0,   "range_mul": 1.0,  "cd_mul": 1.0,  "damage_mul": 1.0},
-		{"id": "CAP_TORP_LR",  "name": "Extended-Range Torpedo","desc": "Even longer reach, slower cycle.",
-			"cost": 380, "range_mul": 1.50, "cd_mul": 1.30, "damage_mul": 1.0},
-		{"id": "CAP_PLASMA_T", "name": "Plasma Torpedo",   "desc": "Shorter reach, harder bite vs hulls.",
-			"cost": 440, "range_mul": 0.80, "cd_mul": 1.10, "damage_mul": 1.40,
-			"bias_capital_mul": 1.15},
+		{"id": "CAP_TORP",     "name": "Capital Torpedo",  "desc": "Stock long-range capital torp. Slight guidance.",
+			"cost": 0,   "range_mul": 1.0,  "cd_mul": 1.0,  "damage_mul": 1.0,
+			"torpedo_turn_mul": 1.0},
+		{"id": "CAP_TORP_LR",  "name": "Long Lance Heavy", "desc": "Extreme reach, sluggish tracker. Devastates large capitals.",
+			"cost": 380, "range_mul": 1.50, "cd_mul": 1.30, "damage_mul": 1.20,
+			"bias_capital_mul": 1.10, "torpedo_turn_mul": 0.4},
+		{"id": "CAP_PLASMA_T", "name": "Pursuit Torpedo",  "desc": "Fast tracker, lighter warhead. Chases smaller capitals.",
+			"cost": 440, "range_mul": 0.95, "cd_mul": 0.95, "damage_mul": 0.90,
+			"torpedo_turn_mul": 2.2},
 	],
 }
 
@@ -441,7 +452,7 @@ const ACE_CRIT_BONUS  := 1.5
 # on capital wings (FRIGATE / DESTROYER / CRUISER). Mirrors PERK_DEFS plumbing
 # but routed through is_capital(). Slots/picks ladder is identical to pilots.
 const CAPITAL_PERK_DEFS: Dictionary = {
-	"DAMAGE_CONTROL":  {"name": "Damage Control",  "desc": "+0.4 hull/sec while ≤ 600 of carrier",  "rank_req": 1},
+	"DAMAGE_CONTROL":  {"name": "Damage Control",  "desc": "Wing self-repairs +0.4 hull/sec while airborne",  "rank_req": 1},
 	"GUNNERY_OFFICER": {"name": "Gunnery Officer", "desc": "+10% cannon damage",                    "rank_req": 1},
 	"SENSOR_OFFICER":  {"name": "Sensor Officer",  "desc": "+25% detect range",                     "rank_req": 1},
 	"CRASH_RELOAD":    {"name": "Crash Reload",    "desc": "+1 charge to airframe signature ability", "rank_req": 3},
@@ -449,9 +460,8 @@ const CAPITAL_PERK_DEFS: Dictionary = {
 	"STEADY_HAND":     {"name": "Steady Hand",     "desc": "+20% range on all weapons",             "rank_req": 5},
 }
 
-# Damage Control passive ranges (capital perk)
+# Damage Control passive (capital perk) — applied anywhere airborne, no carrier proximity gate
 const CAP_REPAIR_RATE       := 0.4    # hull units per second
-const CAP_REPAIR_RANGE      := 600.0  # px from carrier
 
 # Capital captain rank ladder (parallel to pilot rank labels)
 const CAPITAL_RANK_LABELS: PackedStringArray = [

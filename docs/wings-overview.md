@@ -12,21 +12,23 @@ Roster, ordnance, loadout, armory, and orders. For per-airframe role / lineage /
 
 ## Wing Roster
 
-Stats below are read from `WING_STATS` in `TacticalView.gd`. `[speed, attack_power, defense, attack_range, accel, turn_rate, detect_range]`.
+Stats below are read from `WING_STATS` in `TacticalView.gd`. **Def is evasion** — a 0–1 hit-chance penalty stat. Smaller / more agile airframes have higher values; capitals have low values because they're easy to hit. See `combat.md` § Damage Formula for how the evasion stat folds into cannon hit chance and missile/torpedo dodge rolls.
 
 | Type | Slots | Speed | Atk | Def | Turn | Detect | Role | Unlock |
 |---|---|---|---|---|---|---|---|---|
-| Scout            | 1 bay   | 260 | 0.25 | 0.20 | 4.00 | 1000 | Sensor lead — Active Ping | Start |
-| Fighter          | 1 bay   | 175 | 0.55 | 0.35 | 3.70 | 500  | Sustained-cannon dogfighter | Start |
-| Heavy Fighter    | 2 bays  | 145 | 0.72 | 0.50 | 3.00 | 500  | Boom-and-zoom strike — Dive Boost | Start |
-| Bomber           | 2 bays  | 120 | 1.30 | 0.55 | 2.00 | 500  | Torpedo truck — Salvo | Start |
-| Gunship          | 2 bays  | 100 | 0.65 | 0.62 | 2.20 | 500  | 360° defensive screen — Flak Cloud | Start |
-| Stealth Fighter  | 1 bay   | 270 | 0.45 | 0.25 | 4.20 | 800  | Cloaked deep-strike — Cloak | Shop 300 pts |
-| Frigate          | 1 escort| 115 | 0.55 | 0.38 | 0.90 | 620  | AA picket — Point-Defense Surge | Shop 700 pts |
-| Destroyer        | 2 escort| 90  | 0.72 | 0.58 | 0.55 | 500  | Long-range torpedo — Long Lance Salvo | Shop 1100 pts |
-| Cruiser          | 3 escort| 40  | 1.10 | 0.82 | 0.35 | 500  | Heavy bombardment — Siege Mode | Fleet Carrier AND 2000 pts |
+| Scout            | 1 bay   | 260 | 0.25 | 0.65 | 4.00 | 1000 | Sensor lead — Active Ping | Start |
+| Fighter          | 1 bay   | 175 | 0.55 | 0.50 | 3.70 | 500  | Sustained-cannon dogfighter | Start |
+| Heavy Fighter    | 2 bays  | 145 | 0.72 | 0.40 | 3.00 | 500  | Boom-and-zoom strike — Dive Boost | Start |
+| Bomber           | 2 bays  | 120 | 1.30 | 0.30 | 2.00 | 500  | Torpedo truck — Salvo | Start |
+| Gunship          | 2 bays  | 100 | 0.65 | 0.32 | 2.20 | 500  | 360° defensive screen — Flak Cloud | Start |
+| Stealth Fighter  | 1 bay   | 270 | 0.45 | 0.60 | 4.20 | 800  | Cloaked deep-strike — Cloak | Shop 300 pts |
+| Frigate          | 1 escort| 92  | 0.55 | 0.25 | 0.90 | 620  | AA picket — Point-Defense Surge | Shop 700 pts |
+| Destroyer        | 2 escort| 72  | 0.72 | 0.15 | 0.55 | 500  | Long-range torpedo — Long Lance Salvo | Shop 1100 pts |
+| Cruiser          | 3 escort| 32  | 1.10 | 0.08 | 0.35 | 500  | Heavy bombardment — Siege Mode | Fleet Carrier AND 2000 pts |
 
 `Slots` is bay budget for small craft, escort budget for capitals — capitals don't compete with small craft for bays.
+
+A `SHUTTLE` type also exists in code (`WingData.gd:14`, used for the resupply transport) but is not a buyable wing and does not appear in the roster.
 
 ## Wing Ordnance
 
@@ -84,8 +86,8 @@ Right-panel shop tab in `LoadoutScreen`. Three sections.
 
 - Refill missing craft: `60` pts per craft (only shown when wing is below its fixed size)
 - Model upgrade Obsolete → Outdated: `120` pts; Outdated → Current: `200` pts
-- Replace KIA pilot: `80` pts (only shown when wing has no living pilot)
-- Replace KIA captain (capital wings): `200` pts — senior officers don't come cheap
+- Replace KIA pilot: `80` pts — surfaced only when `WingData.pilot` is null. The KIA path must null the pilot reference for this row to appear (currently the case via wing-loss bookkeeping).
+- Replace KIA captain (capital wings): `200` pts — surfaced only when `WingData.pilot` (the captain reference) is null; senior officers don't come cheap.
 
 **FRAME MODS**:
 
@@ -110,7 +112,7 @@ A per-wing armory sub-screen is reachable from each wing row in `LoadoutScreen` 
 Three columns:
 
 1. **Hardpoints** — one row per slot, in `WING_SLOT_CLASS` order (matches the order in `WEAPONS_TABLE`). Each row shows the slot label (e.g. "Nose Cannon", "Rear Turret", "Turret FL") and class tag. Pending changes pulse yellow vs the snapshot.
-2. **Variant catalog** — variants of the selected slot's class. Each row shows a stat strip (RNG / RPM / DMG / vsCAP — multiplicative deltas from stock; `1.30×` reads as +30%), per-variant cost, and an OWNED/STOCK/N PTS tag. Stock variant is always free.
+2. **Variant catalog** — variants of the selected slot's class. Each row shows a stat strip (RNG / RPM / DMG / vsCAP / TURN — multiplicative deltas from stock; `1.30×` reads as +30%; TURN appears on torpedo variants and reflects `torpedo_turn_mul`), per-variant cost, and an OWNED/STOCK/N PTS tag. Stock variant is always free.
 3. **Frame mods + Pilot perks** — top half: mods (max 2 slots, frame-bound; ids must already be in `GameManager.owned_mods`). Bottom half: pilot perks (capitals show captain perks instead) — gated by `rank_req` and consume `PilotData.perk_picks_available`.
 
 **Variant unlock model** — non-stock variants unlock **once per `(slot_class, variant_id)`** into `GameManager.owned_variants` (campaign-persistent, mirrors `owned_mods`). After unlock, equip on any matching hardpoint on any wing for free. Equipping the same unowned variant on multiple slots in one armory session deduplicates to a single charge on APPLY.
@@ -124,7 +126,7 @@ Three columns:
 - **Iron Gut** (rank 5) — survives 1 wing loss this mission as WOUNDED instead of KIA. One use per mission, does *not* refresh on RTB+relaunch.
 - **Veteran** (rank 5) — +15% cannon hit chance (cannons only; missiles/torpedoes unaffected). Stacks on top of the base 75% cannon hit chance — see `combat.md` accuracy mechanic.
 
-Perk slots come from `PilotData.perk_slots()` (1 below rank 4, 2 at rank 4+); picks are awarded at ranks 1, 3, 5 via `perk_picks_available`. A pilot at rank 5 has 2 slots and 3 picks accumulated — the extra pick is wasted unless the system grows a third slot tier later. KIA pilots lose perks (the WingData reference goes null → `_des_pilot` returns null on load).
+Perk slots come from `PilotData.perk_slots()` (1 below rank 4, 2 at rank 4+). A new pilot starts with 1 pick (constructor default). Additional picks are awarded on rank-up at ranks 3 and 5 via `gain_xp`. A pilot at rank 5 has 2 slots and 3 picks accumulated — the extra pick is wasted unless the system grows a third slot tier later. KIA pilots lose perks (the WingData reference goes null → `_des_pilot` returns null on load).
 
 For captain perks (capital wings), see `wing-abilities.md` § Captain System.
 
@@ -139,10 +141,12 @@ For captain perks (capital wings), see `wing-abilities.md` § Captain System.
 | 5 | RECALL  | Return to carrier and dock. |
 | 6 | RECON   | Wide sweep around an assigned waypoint (right-click empty space → RECON, radius 400). Stealth Fighter / Scout retreat from any enemy closer than `SCOUT_SAFE_DIST = 520` so they don't blunder into combat. Hotkey alone sweeps around the carrier. |
 
+A 7th order, **WAYPOINT** (panel tag `WPT`), exists but has no hotkey — it's committed by left-clicking empty space with a wing selected.
+
 **Right-click on a friendly wing** opens the **order rosette** at the cursor — a 6-slice radial menu, labels arc clockwise from top (ESCORT / ATTACK / STRIKE / PATROL / RECALL / RECON). Drag onto a slice and release to issue. Esc cancels.
 
-**Right-click on an enemy** opens an inspect tooltip and offers STRIKE-this-target on the rosette.
+**Right-click on an enemy** opens the inspect tooltip only (no rosette).
 
-**Right-click on empty space** offers PATROL/RECON-this-waypoint on the rosette.
+**Right-click on empty space** begins a camera pan.
 
-Hotkeys 1–6 remain bound and commit immediately; if the rosette is open when a hotkey is pressed, the hotkey commits the order and closes the rosette.
+Hotkeys 1–6 commit immediately whether or not the rosette is open; if the rosette is open when a hotkey is pressed, the hotkey commits the order and closes the rosette.

@@ -65,26 +65,28 @@ const DOCK_RANGE := 45.0
 # detect_range — fog-of-war reveal radius (also drives ESCORT/ATTACK spotting)
 # ---------------------------------------------------------------------------
 const ENEMY_STATS := {
-	"carrier":         [  0.0, 0.90, 0.85, 180.0,   0.0,  10.0,   0.0, 0.15 ],
-	"support_carrier": [ 22.0, 0.65, 0.70, 200.0,   0.0,  60.0,  14.0, 0.20 ],
+	# defense = evasion (0–1). Bigger silhouette → lower value (easier to hit).
 	# Capital classes mirror player WING_STATS for the matching airframe — see
 	# docs/combat.md § Enemy Capitals (parity by class; asymmetry comes from
 	# captain perks / lack of player-only abilities, not stat tiers).
-	"cruiser":         [ 40.0, 1.10, 0.82, 220.0, 500.0, 100.0,  22.0, 0.35 ],
-	"destroyer":       [ 90.0, 0.72, 0.58, 175.0, 500.0, 220.0,  55.0, 0.55 ],
-	"frigate":         [115.0, 0.55, 0.38, 155.0, 620.0, 350.0,  80.0, 0.90 ],
+	"carrier":         [  0.0, 0.90, 0.05, 180.0,   0.0,  10.0,   0.0, 0.15 ],
+	"support_carrier": [ 17.6, 0.65, 0.10, 200.0,   0.0,  60.0,  14.0, 0.20 ],
+	"cruiser":         [ 32.0, 1.10, 0.08, 220.0, 500.0, 100.0,  22.0, 0.35 ],
+	"destroyer":       [ 72.0, 0.72, 0.15, 175.0, 500.0, 220.0,  55.0, 0.55 ],
+	"frigate":         [ 92.0, 0.55, 0.25, 155.0, 620.0, 350.0,  80.0, 0.90 ],
 }
 const WING_STATS := {
-	"SCOUT":         [260.0, 0.25, 0.20,  90.0, 800.0, 4.00, 1000.0 ],
-	"FIGHTER":       [175.0, 0.55, 0.35, 120.0, 500.0, 3.70,  500.0 ],
-	"HEAVY_FIGHTER": [145.0, 0.72, 0.50, 140.0, 380.0, 3.00,  500.0 ],
-	"BOMBER":        [120.0, 1.30, 0.55, 105.0, 300.0, 2.00,  500.0 ],
-	"GUNSHIP":       [100.0, 0.65, 0.62, 130.0, 220.0, 2.20,  500.0 ],
-	"SHUTTLE":       [135.0, 0.10, 0.20,  60.0, 280.0, 2.50,  500.0 ],
-	"RECON":         [270.0, 0.45, 0.25, 130.0, 720.0, 4.20,  800.0 ],
-	"FRIGATE":       [115.0, 0.55, 0.38, 155.0,  80.0, 0.90,  620.0 ],
-	"DESTROYER":     [ 90.0, 0.72, 0.58, 175.0,  55.0, 0.55,  500.0 ],
-	"CRUISER":       [ 40.0, 1.10, 0.82, 220.0,  22.0, 0.35,  500.0 ],
+	# defense = evasion (0–1). Smaller / more agile → higher value (harder to hit).
+	"SCOUT":         [260.0, 0.25, 0.65,  90.0, 800.0, 4.00, 1000.0 ],
+	"FIGHTER":       [175.0, 0.55, 0.50, 120.0, 500.0, 3.70,  500.0 ],
+	"HEAVY_FIGHTER": [145.0, 0.72, 0.40, 140.0, 380.0, 3.00,  500.0 ],
+	"BOMBER":        [120.0, 1.30, 0.30, 105.0, 300.0, 2.00,  500.0 ],
+	"GUNSHIP":       [100.0, 0.65, 0.32, 130.0, 220.0, 2.20,  500.0 ],
+	"SHUTTLE":       [135.0, 0.10, 0.40,  60.0, 280.0, 2.50,  500.0 ],
+	"RECON":         [270.0, 0.45, 0.60, 130.0, 720.0, 4.20,  800.0 ],
+	"FRIGATE":       [ 92.0, 0.55, 0.25, 155.0,  80.0, 0.90,  620.0 ],
+	"DESTROYER":     [ 72.0, 0.72, 0.15, 175.0,  55.0, 0.55,  500.0 ],
+	"CRUISER":       [ 32.0, 1.10, 0.08, 220.0,  22.0, 0.35,  500.0 ],
 }
 
 # Carrier-launched enemy small-craft tuning — applied to FIGHTER /
@@ -114,10 +116,18 @@ const SCOUT_SAFE_DIST := 520.0
 const ESCORT_THREAT_RANGE := 600.0
 
 const DAMAGE_SCALE       := 0.10
-# Cannon accuracy — every cannon shot rolls to hit. Misses still draw a tracer
-# that flies past the target so the player sees the near-miss. Missiles and
-# torpedoes don't roll here: missiles model accuracy via homing, torpedoes via
-# proximity hit-radius. VETERAN pilot perk adds a flat bonus on top.
+# Defense → evasion model. `defender.defense` is a 0–1 evasion stat: larger
+# ships have lower values, smaller / more agile craft have higher values. It
+# only affects hit chance — never damage. EVASION_SCALE caps how much defense
+# can subtract from the base hit chance (a defense of 1.0 would knock the hit
+# chance down by EVASION_SCALE points).
+const EVASION_SCALE      := 0.6
+const CANNON_HIT_MIN     := 0.10  # never below 10% — even hopeless shots have a chance
+const CANNON_HIT_MAX     := 0.99
+# Cannon accuracy — every cannon shot rolls to hit, with the defender's defense
+# subtracted as evasion. Misses still draw a tracer that flies past the target.
+# Missiles / torpedoes proximity-impact and roll evasion at the moment of impact;
+# see _advance_projectiles. VETERAN pilot perk adds a flat bonus on top.
 const CANNON_HIT_BASE    := 0.75
 const CANNON_MISS_OVERSHOOT := 1.4   # extend muzzle→target by this factor on a miss
 const CANNON_MISS_LATERAL   := 15.0  # ± px perpendicular jitter at the miss point
@@ -185,6 +195,10 @@ class TUnit:
 	var strike_target_id: int = -1
 	var docked: bool = false      # RTB complete
 	var dock_timer: float = 0.0   # seconds remaining before relaunch allowed
+	# Initial value of dock_timer at the moment the craft docked. Used by the
+	# rearm progress bar so a damaged wing's bar fills proportionally to its
+	# full repair-scaled dock time, not the base REARM_TIME.
+	var dock_total: float = 0.0
 	var repair_rate: float = 0.0  # hull per second restored while docked
 	var kills: int = 0
 	var initial_hull: float = 1.0
@@ -1198,8 +1212,10 @@ func _draw_hud() -> void:
 		var ihp_x := target_x + float(t_label.length()) * 6.6
 		_draw_resbar_track(ihp_x, 11, 70, 6, pt.hull, C_DANGER)
 
-	# Zoom indicator (row 1 far right of left zone)
-	draw_string(font, Vector2(880, 16), "ZOOM %.1fx" % cam_zoom,
+	# Zoom indicator (row 1, sits in the empty band between the inline target
+	# hp bar and the RETREAT button at x=790; previous position x=880 visually
+	# overlapped the retreat button rect 790..946).
+	draw_string(font, Vector2(728, 16), "ZOOM %.1fx" % cam_zoom,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
 	# Row 2 — carrier resbar trio: HULL · FUEL · AMMO
@@ -1705,6 +1721,8 @@ func _draw_docked_wing_panel(su: TUnit, font: Font) -> void:
 		else su.dock_timer <= 0.0
 	var rearm_left: float = _wing_max_dock_timer(su.wing_idx, 0) if wd_max > 1 \
 		else su.dock_timer
+	var rearm_total: float = _wing_max_dock_total(su.wing_idx, 0) if wd_max > 1 \
+		else su.dock_total
 	if ready:
 		# LAUNCH button — pulsing border
 		_btn_launch_wing = Rect2(440, panel_y + 10, 400, 50)
@@ -1719,7 +1737,7 @@ func _draw_docked_wing_panel(su: TUnit, font: Font) -> void:
 	else:
 		# Rearming — timer and progress bar, no clickable button
 		_btn_launch_wing = Rect2()
-		var pct := 1.0 - (rearm_left / REARM_TIME)
+		var pct := 1.0 - (rearm_left / maxf(rearm_total, 0.001))
 		draw_rect(Rect2(440, panel_y + 10, 400, 50), Color(0.04, 0.06, 0.04))
 		draw_rect(Rect2(440, panel_y + 10, 400, 50), C_HUD_BDR, false, 1.0)
 		_draw_hull_bar(452, panel_y + 38, 376, 10, pct, C_WARN)
@@ -1775,7 +1793,6 @@ func _input(event: InputEvent) -> void:
 								and _rosette_wing_id in _units \
 								and _units[_rosette_wing_id].is_wing:
 							_assign_order(_units[_rosette_wing_id], _rosette_hover)
-							SoundManager.wing_order()
 						_rosette_open    = false
 						_rosette_wing_id = -1
 						_rosette_hover   = -1
@@ -2276,11 +2293,14 @@ func _spawn_carrier() -> void:
 	u.position = Vector2(500.0, WORLD_H * 0.5)
 	u.facing = 0.0
 	u.hull = GameManager.carrier_hull_pct
-	u.speed = 35.0
+	u.speed = 28.0
 	u.accel = 18.0
 	u.turn_rate = 0.32
-	u.attack_power = 0.45
-	u.defense = 0.75
+	# Pull attack/defense from the active carrier class — defense is the evasion
+	# stat, smaller carriers are tougher to hit than supercarriers.
+	var c_stats: Dictionary = GameManager.CARRIER_STATS[GameManager.carrier_class]
+	u.attack_power = float(c_stats.get("attack", 0.45))
+	u.defense = float(c_stats.get("defense", 0.10))
 	u.attack_range = 160.0
 	u.detect_range = 200.0
 	u.initial_hull = u.hull
@@ -2364,28 +2384,13 @@ func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 	u.accel = stats[4]
 	u.turn_rate = stats[5]
 	u.detect_range = stats[6]
-	# Charges live on every craft — abilities fan out across the wing at
-	# fire-time (see _try_fire_*). Bookkeeping is per-craft so a follower
-	# whose leader died still has its own ability state.
-	if type_key == "SCOUT":
-		u.ping_charges = 1
-	elif type_key == "HEAVY_FIGHTER":
-		u.dive_charges = 1
-	elif type_key == "BOMBER":
-		u.salvo_charges = 1
-	elif type_key == "GUNSHIP":
-		u.flak_charges = 1
-	elif type_key == "RECON":
-		u.cloak_charges = 1
-		u.cloak_until   = -1.0
-	elif type_key == "FRIGATE":
-		u.surge_charges = 1
-		u.surge_until   = -1.0
-	elif type_key == "DESTROYER":
-		u.salvo_charges = 1
-	elif type_key == "CRUISER":
-		u.siege_charges = 1
-		u.siege_until   = -1.0
+	# Ability charges live on the wing leader only — hotkey routing resolves
+	# through _selected_wing_leader so followers don't need their own counters.
+	# Without this restriction, leader-promotion on death would hand the new
+	# leader a fresh untouched charge and let the wing fire its signature
+	# ability twice per sortie. Followers init to 0; charges stay with the
+	# original leader (and are gone with it if it dies).
+	_init_ability_charges(u, type_key)
 	var ord: Array = Weapons.WING_ORDNANCE.get(type_key, [0, 0, 0])
 	u.missiles   = ord[0]; u.max_missiles   = ord[0]
 	u.ammo       = ord[1]; u.max_ammo       = ord[1]
@@ -2613,19 +2618,16 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		u.accel = stats[4]
 		u.turn_rate = stats[5]
 		u.detect_range = stats[6]
-		if type_key == "SCOUT":
-			u.ping_charges = 1
-		elif type_key == "HEAVY_FIGHTER":
-			u.dive_charges = 1
+		# Leader-only charge init (see _init_ability_charges). Followers carry 0
+		# so a death-driven leader promotion can't mint a second ability use.
+		# HF still needs the speed_mul / dive_until reset on every craft so the
+		# Dive Boost effect fans out cleanly via _move_follower.
+		if type_key == "HEAVY_FIGHTER":
 			u.speed_mul = 1.0
 			u.dive_until = -1.0
-		elif type_key == "BOMBER":
-			u.salvo_charges = 1
-		elif type_key == "GUNSHIP":
-			u.flak_charges = 1
 		elif type_key == "RECON":
-			u.cloak_charges = 1
 			u.cloak_until   = -1.0
+		_init_ability_charges(u, type_key)
 		u.missiles  = ord[0]; u.max_missiles  = ord[0]
 		u.ammo      = ord[1]; u.max_ammo      = ord[1]
 		u.torpedoes = ord[2]; u.max_torpedoes = ord[2]
@@ -2637,7 +2639,7 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		u.perk_dead_eye      = perk_template.perk_dead_eye
 		u.perk_turn_fighter  = perk_template.perk_turn_fighter
 		u.perk_hunter        = perk_template.perk_hunter
-		u.perk_iron_gut      = perk_template.perk_iron_gut
+		u.perk_veteran       = perk_template.perk_veteran
 		u.cannon_hit_bonus   = perk_template.cannon_hit_bonus
 		# Re-apply turn_fighter's airframe bonus (perks bake stat tweaks per
 		# unit; copying the flag isn't enough for the +25% turn_rate).
@@ -2910,6 +2912,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 					var damage := 1.0 - wing.hull
 					wing.docked      = true
 					wing.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+					wing.dock_total  = wing.dock_timer
 					wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
 					_consume_carrier_ammo_on_dock(wing)
 					print("[Tactical] Wing %s RTB — docked, %.0fs rearm." % [wing.unit_type, wing.dock_timer])
@@ -3115,6 +3118,7 @@ func _enemy_wing_rtb(wing: TUnit, delta: float) -> void:
 		var damage := 1.0 - wing.hull
 		wing.docked      = true
 		wing.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+		wing.dock_total  = wing.dock_timer
 		wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
 		wing.ai_state = "dock"
 	else:
@@ -3156,6 +3160,7 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 			var damage := 1.0 - follower.hull
 			follower.docked      = true
 			follower.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+			follower.dock_total  = follower.dock_timer
 			follower.repair_rate = damage / follower.dock_timer if follower.dock_timer > 0.0 else 0.0
 			_consume_carrier_ammo_on_dock(follower)
 		else:
@@ -3170,6 +3175,7 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 			var damage := 1.0 - follower.hull
 			follower.docked      = true
 			follower.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+			follower.dock_total  = follower.dock_timer
 			follower.repair_rate = damage / follower.dock_timer if follower.dock_timer > 0.0 else 0.0
 			follower.ai_state = "dock"
 		else:
@@ -3497,8 +3503,10 @@ func _skill_mult(attacker: TUnit) -> float:
 	return 1.0
 
 
-# Roll damage given attacker stats, weapon multipliers, and a defender. Pure;
-# returns 0 if defense beats attack.
+# Roll damage given attacker stats, weapon multipliers, and a defender.
+# Defense is *not* a damage subtractor — it gates hit chance only (cannons miss
+# more, missiles/torpedoes "dodge" at impact). Once a hit is registered, the
+# damage rolled here lands in full.
 func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
 	var dmul: float = float(w.get("damage_mul", 1.0))
 	# Cruiser Siege Mode boosts every damage roll while anchored.
@@ -3506,17 +3514,21 @@ func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
 		dmul *= CAP_SIEGE_DAMAGE_MUL
 	var bias: float = _bias_for_target(w, defender)
 	var att_roll: float = randf() * attacker.attack_power * _skill_mult(attacker) * dmul * bias
-	var def_roll: float = randf() * defender.defense
-	return maxf(0.0, att_roll - def_roll) * DAMAGE_SCALE
+	return att_roll * DAMAGE_SCALE
 
 
 func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> void:
 	var muzzle := _hardpoint_world(attacker, w)
 	var col: Color = C_FRIENDLY if attacker.team == 0 else C_ENEMY
-	# Per-shot accuracy roll. Cannons only — missiles/torpedoes route through
-	# their own paths and aren't gated here. VETERAN pilot perk lifts the base.
-	# Clamp the ceiling so there's always residual randomness even at full bonus.
-	var hit_chance: float = clampf(CANNON_HIT_BASE + attacker.cannon_hit_bonus, 0.0, 0.99)
+	# Per-shot accuracy roll. Cannons only — missiles/torpedoes do their own
+	# proximity + evasion roll in _advance_projectiles. The defender's defense
+	# stat (= evasion) subtracts from base hit chance scaled by EVASION_SCALE,
+	# so small / agile targets are harder to hit and capitals are easy. VETERAN
+	# pilot perk lifts the base. Floor + ceiling preserve residual randomness.
+	var hit_chance: float = clampf(
+		CANNON_HIT_BASE + attacker.cannon_hit_bonus - defender.defense * EVASION_SCALE,
+		CANNON_HIT_MIN, CANNON_HIT_MAX
+	)
 	if randf() >= hit_chance:
 		# Miss — tracer flies past the target along the muzzle→target vector,
 		# overshooting by CANNON_MISS_OVERSHOOT with a small lateral jitter so
@@ -3616,15 +3628,23 @@ func _trigger_phantom_veil(u: TUnit) -> void:
 func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		kind: String, speed: float, ttl: float) -> void:
 	var muzzle := _hardpoint_world(attacker, w)
-	var aim := (target.position - muzzle)
+	# Lead aim — solve intercept time so torpedoes (and missiles' initial vector)
+	# point at where the target will be, not where it is now. In-flight homing
+	# corrects from there.
+	var lead_pt := _lead_intercept(muzzle, speed, target.position, target.velocity)
+	var aim := lead_pt - muzzle
 	if aim.length_squared() < 0.001:
 		aim = Vector2(cos(attacker.facing), sin(attacker.facing))
 	var vel: Vector2 = aim.normalized() * speed
-	# DEAD_EYE perk: +50% missile homing turn rate, baked into the projectile
-	# at spawn so the per-frame advance loop doesn't re-read attacker state.
-	var turn_rate: float = Weapons.MISSILE_TURN
-	if kind == "missile" and attacker.perk_dead_eye:
-		turn_rate *= 1.5
+	# Per-projectile homing turn rate. Missiles use MISSILE_TURN (with DEAD_EYE
+	# bake-in); torpedoes use TORPEDO_TURN scaled by the variant's torpedo_turn_mul.
+	var turn_rate: float = 0.0
+	if kind == "missile":
+		turn_rate = Weapons.MISSILE_TURN
+		if attacker.perk_dead_eye:
+			turn_rate *= 1.5
+	elif kind == "torpedo":
+		turn_rate = Weapons.TORPEDO_TURN * float(w.get("torpedo_turn_mul", 1.0))
 	_projectiles.append({
 		"kind": kind,
 		"pos": muzzle,
@@ -3637,8 +3657,37 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		"damage_mul": float(w.get("damage_mul", 1.0)),
 		"bias_capital": float(w.get("bias_capital", 1.0)),
 		"bias_fighter": float(w.get("bias_fighter", 1.0)),
-		"missile_turn": turn_rate,
+		"homing_turn": turn_rate,
 	})
+
+
+# Closed-form intercept: where to aim a constant-speed projectile so it reaches
+# a target moving at constant velocity. Returns the predicted impact point, or
+# the target's current position if no real positive intercept exists (e.g. the
+# target is faster than the projectile and running away).
+func _lead_intercept(start: Vector2, proj_speed: float,
+		t_pos: Vector2, t_vel: Vector2) -> Vector2:
+	var to_t := t_pos - start
+	var a := t_vel.length_squared() - proj_speed * proj_speed
+	var b := 2.0 * to_t.dot(t_vel)
+	var c := to_t.length_squared()
+	var t_intercept := -1.0
+	if absf(a) < 0.0001:
+		if absf(b) > 0.0001:
+			t_intercept = -c / b
+	else:
+		var disc := b * b - 4.0 * a * c
+		if disc >= 0.0:
+			var sq := sqrt(disc)
+			var t1 := (-b - sq) / (2.0 * a)
+			var t2 := (-b + sq) / (2.0 * a)
+			if t1 > 0.0 and (t2 <= 0.0 or t1 < t2):
+				t_intercept = t1
+			elif t2 > 0.0:
+				t_intercept = t2
+	if t_intercept <= 0.0:
+		return t_pos
+	return t_pos + t_vel * t_intercept
 
 
 func _advance_projectiles(delta: float) -> void:
@@ -3652,20 +3701,27 @@ func _advance_projectiles(delta: float) -> void:
 		var pos: Vector2 = p["pos"]
 		var vel: Vector2 = p["vel"]
 		var speed: float = float(p["speed"])
-		# Missiles home weakly toward live target; torpedoes fly straight.
-		# Cloaked Stealth Fighters break the lock — missiles fly straight too.
-		if String(p["kind"]) == "missile":
+		# Missiles and torpedoes both home toward a live target (torpedoes
+		# turn slowly — TORPEDO_TURN × variant mul). Cloaked Stealth Fighters
+		# break the lock; the projectile flies straight from then on.
+		var p_kind := String(p["kind"])
+		var turn_rate: float = float(p.get("homing_turn", 0.0))
+		if turn_rate > 0.0 and (p_kind == "missile" or p_kind == "torpedo"):
 			var tid: int = int(p["target_id"])
 			if tid in _units:
 				var t: TUnit = _units[tid]
 				var t_cloaked: bool = t.cloak_until > _mission_time \
 					and t.cloak_decloak_until <= _mission_time
 				if t.hull > 0.0 and not t.docked and not t_cloaked:
-					var desired := (t.position - pos).normalized() * speed
+					# Lead-correcting homing — chase the predicted impact point,
+					# not the current position, so the curve stays tight and
+					# wide shots converge instead of trailing.
+					var aim_pt := _lead_intercept(pos, speed, t.position, t.velocity)
+					var desired := (aim_pt - pos).normalized() * speed
 					var cur_a := vel.angle()
 					var des_a := desired.angle()
 					var d_a := wrapf(des_a - cur_a, -PI, PI)
-					var max_step: float = float(p.get("missile_turn", Weapons.MISSILE_TURN)) * delta
+					var max_step: float = turn_rate * delta
 					var step: float = clampf(d_a, -max_step, max_step)
 					vel = vel.rotated(step)
 		pos += vel * delta
@@ -3686,6 +3742,12 @@ func _advance_projectiles(delta: float) -> void:
 				and tgt.cloak_decloak_until <= _mission_time
 			if tgt.hull > 0.0 and not tgt.docked and not tgt_cloaked \
 					and pos.distance_to(tgt.position) <= hit_r:
+				# Evasion roll — defense subtracts from the impact chance.
+				# Small / agile craft (high defense) often jink the warhead;
+				# capitals (low defense) almost never dodge. Failed roll
+				# consumes the projectile harmlessly.
+				if randf() < tgt.defense * EVASION_SCALE:
+					continue
 				_apply_projectile_impact(p, tgt)
 				continue
 		alive.append(p)
@@ -3746,8 +3808,7 @@ func _roll_damage_synthetic(p: Dictionary, defender: TUnit) -> float:
 	elif defender.is_wing:
 		bias = float(p["bias_fighter"])
 	var att_roll: float = randf() * 1.0 * dmul * bias
-	var def_roll: float = randf() * defender.defense
-	return maxf(0.0, att_roll - def_roll) * DAMAGE_SCALE
+	return att_roll * DAMAGE_SCALE
 
 
 # World-space hardpoint position for tracer/projectile spawn.
@@ -3805,6 +3866,7 @@ func _make_weapons_for(table_key: String) -> Array:
 		if not w.has("bias_fighter"): w["bias_fighter"] = 1.0
 		if not w.has("hp_x"):         w["hp_x"]         = 0.0
 		if not w.has("hp_y"):         w["hp_y"]         = 0.0
+		if not w.has("torpedo_turn_mul"): w["torpedo_turn_mul"] = 1.0
 		result.append(w)
 	return result
 
@@ -3846,6 +3908,7 @@ func _apply_weapon_variants(u: TUnit, wd: WingData) -> void:
 		w["damage_mul"] = float(w["damage_mul"]) * float(v.get("damage_mul", 1.0))
 		w["bias_capital"] = float(w["bias_capital"]) * float(v.get("bias_capital_mul", 1.0))
 		w["bias_fighter"] = float(w["bias_fighter"]) * float(v.get("bias_fighter_mul", 1.0))
+		w["torpedo_turn_mul"] = float(w.get("torpedo_turn_mul", 1.0)) * float(v.get("torpedo_turn_mul", 1.0))
 		w["variant_id"] = String(v["id"])
 
 
@@ -4453,12 +4516,28 @@ func _draw_unit(unit: TUnit) -> void:
 
 const _SVG_S := 0.5
 
+# Capital sprites render 2× larger than small craft to make the size hierarchy
+# read at a glance. Applied by pre-scaling the (fwd, perp) basis vectors fed
+# into _svg_pt before drawing — every _svg_*-helper call inherits the scale.
+# draw_circle radii and dashed-poly dash widths in capital blip functions are
+# multiplied by this constant manually since they don't go through the basis.
+const _CAP_SPRITE_SCALE := 2.0
+
 
 # Map an SVG point into world space at center sp, given facing and forward/perp
 # basis vectors. SVG -y → +fwd; SVG +x → +perp.
 func _svg_pt(sp: Vector2, fwd: Vector2, perp: Vector2,
 		sx: float, sy: float) -> Vector2:
 	return sp + perp * (sx * _SVG_S) - fwd * (sy * _SVG_S)
+
+
+# Compute a draw_circle radius in capital-blip world space. draw_circle radii
+# bypass the (fwd, perp) basis (which is already pre-scaled by _CAP_SPRITE_SCALE
+# in capital blip functions), so the SVG-authored radius is multiplied by the
+# SVG-to-pixel ratio AND the capital scale. The literal `* 2.0` mirrors the
+# 2× capital-render convention shared with the basis pre-scale.
+func _cap_radius(r: float) -> float:
+	return r * _SVG_S * 2.0 * _CAP_SPRITE_SCALE
 
 
 # Stroke a closed polygon defined by SVG points. Optional translucent fill.
@@ -4487,6 +4566,12 @@ func _svg_line(sp: Vector2, fwd: Vector2, perp: Vector2,
 func _blip_wing(sp: Vector2, facing: float, wtype: String, col: Color) -> void:
 	var fwd  := Vector2(cos(facing), sin(facing))
 	var perp := Vector2(-sin(facing), cos(facing))
+	# Player capitals share this dispatcher with small craft but render at the
+	# capital sprite scale — pre-scale the basis so every routed _svg_pt point
+	# doubles in world space (matches the enemy capital silhouette size).
+	if wtype == "FRIGATE" or wtype == "DESTROYER" or wtype == "CRUISER":
+		fwd *= _CAP_SPRITE_SCALE
+		perp *= _CAP_SPRITE_SCALE
 	var fill_30 := Color(col.r, col.g, col.b, 0.30)
 	var fill_10 := Color(col.r, col.g, col.b, 0.10)
 
@@ -4559,8 +4644,8 @@ func _blip_wing(sp: Vector2, facing: float, wtype: String, col: Color) -> void:
 			_svg_line(sp, fwd, perp, 0, -20, 0, -25, col, 1.0)
 			_svg_line(sp, fwd, perp,  7, 0,  10, 0, col, 0.9)
 			_svg_line(sp, fwd, perp, -7, 0, -10, 0, col, 0.9)
-			draw_circle(_svg_pt(sp, fwd, perp,  2.5, 18), 1.2 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp, -2.5, 18), 1.2 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp,  2.5, 18), _cap_radius(1.2), col)
+			draw_circle(_svg_pt(sp, fwd, perp, -2.5, 18), _cap_radius(1.2), col)
 
 		"DESTROYER":
 			# Chamfered octagon hull, spine, deck divider, 4 turret pips, bridge
@@ -4573,10 +4658,10 @@ func _blip_wing(sp: Vector2, facing: float, wtype: String, col: Color) -> void:
 			_svg_line(sp, fwd, perp, 0, -25, 0, 25, col, 1.0)
 			_svg_line(sp, fwd, perp, -11, 0, 11, 0, col, 0.9)
 			_svg_line(sp, fwd, perp, 0, -28, 0, -34, col, 1.0)
-			draw_circle(_svg_pt(sp, fwd, perp,  6, -12), 1.6 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp, -6, -12), 1.6 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp,  6,  12), 1.6 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp, -6,  12), 1.6 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp,  6, -12), _cap_radius(1.6), col)
+			draw_circle(_svg_pt(sp, fwd, perp, -6, -12), _cap_radius(1.6), col)
+			draw_circle(_svg_pt(sp, fwd, perp,  6,  12), _cap_radius(1.6), col)
+			draw_circle(_svg_pt(sp, fwd, perp, -6,  12), _cap_radius(1.6), col)
 			_svg_poly(sp, fwd, perp, [
 				Vector2(-2, -3), Vector2(2, -3),
 				Vector2(2,  3),  Vector2(-2, 3)
@@ -4595,12 +4680,12 @@ func _blip_wing(sp: Vector2, facing: float, wtype: String, col: Color) -> void:
 			_svg_line(sp, fwd, perp, -15, -12, 15, -12, col, 0.9)
 			_svg_line(sp, fwd, perp, -15,  12, 15,  12, col, 0.9)
 			_svg_line(sp, fwd, perp, 0, -38, 0, -44, col, 1.2)
-			draw_circle(_svg_pt(sp, fwd, perp,  8, -22), 1.8 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp, -8, -22), 1.8 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp,  8,   0), 1.8 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp, -8,   0), 1.8 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp,  8,  22), 1.8 * _SVG_S * 2.0, col)
-			draw_circle(_svg_pt(sp, fwd, perp, -8,  22), 1.8 * _SVG_S * 2.0, col)
+			draw_circle(_svg_pt(sp, fwd, perp,  8, -22), _cap_radius(1.8), col)
+			draw_circle(_svg_pt(sp, fwd, perp, -8, -22), _cap_radius(1.8), col)
+			draw_circle(_svg_pt(sp, fwd, perp,  8,   0), _cap_radius(1.8), col)
+			draw_circle(_svg_pt(sp, fwd, perp, -8,   0), _cap_radius(1.8), col)
+			draw_circle(_svg_pt(sp, fwd, perp,  8,  22), _cap_radius(1.8), col)
+			draw_circle(_svg_pt(sp, fwd, perp, -8,  22), _cap_radius(1.8), col)
 			_svg_poly(sp, fwd, perp, [
 				Vector2(-3, -5), Vector2(3, -5),
 				Vector2(3,  5),  Vector2(-3, 5)
@@ -4658,8 +4743,8 @@ func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, 
 	# basis so SVG +x aligns with `facing` and SVG -y is 90° left of nose.
 	var c := cos(facing)
 	var s := sin(facing)
-	var perp := Vector2(c, s)
-	var fwd  := Vector2(s, -c)
+	var perp := Vector2(c, s) * _CAP_SPRITE_SCALE
+	var fwd  := Vector2(s, -c) * _CAP_SPRITE_SCALE
 
 	# Class config: width × height in SVG units, deck line count, notch count
 	var cfg: Array
@@ -4729,16 +4814,18 @@ func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, 
 	if hull < 0.3:
 		var flick: float = 0.4 + 0.6 * float(abs(sin(_pulse * 3.5 + sp.x * 0.01)))
 		var dot := Color(C_ENEMY.r, C_ENEMY.g, C_ENEMY.b, flick)
-		draw_circle(_svg_pt(sp, fwd, perp,  w * 0.5 - 4.0, -3.0), 1.0 * _SVG_S * 2.0, dot)
-		draw_circle(_svg_pt(sp, fwd, perp, -w * 0.5 + 4.0,  6.0), 1.0 * _SVG_S * 2.0, dot)
-		draw_circle(_svg_pt(sp, fwd, perp,  0.0, h * 0.5 - 2.0),  1.0 * _SVG_S * 2.0, dot)
+		draw_circle(_svg_pt(sp, fwd, perp,  w * 0.5 - 4.0, -3.0), _cap_radius(1.0), dot)
+		draw_circle(_svg_pt(sp, fwd, perp, -w * 0.5 + 4.0,  6.0), _cap_radius(1.0), dot)
+		draw_circle(_svg_pt(sp, fwd, perp,  0.0, h * 0.5 - 2.0),  _cap_radius(1.0), dot)
 
 
 # Capital-ship facing → SVG basis: SVG -y is forward (nose), SVG +x is right of
-# nose. `facing` is the in-world heading angle (radians); 0 = +x.
+# nose. `facing` is the in-world heading angle (radians); 0 = +x. Pre-scaled by
+# `_CAP_SPRITE_SCALE` so every _svg_pt call routed through this basis renders
+# capitals 2× larger than small craft (which use unit basis vectors).
 func _cap_basis(facing: float) -> Array:
-	var fwd  := Vector2(cos(facing),  sin(facing))    # SVG -y → world heading
-	var perp := Vector2(-sin(facing), cos(facing))    # SVG +x → 90° right of nose
+	var fwd  := Vector2(cos(facing),  sin(facing)) * _CAP_SPRITE_SCALE
+	var perp := Vector2(-sin(facing), cos(facing)) * _CAP_SPRITE_SCALE
 	return [fwd, perp]
 
 
@@ -4913,8 +5000,8 @@ func _blip_destroyer(sp: Vector2, col: Color, facing: float) -> void:
 		Vector2( 10, 20), Vector2(  6, 20),
 	], col, 0.8, col)
 	# Twin stern engine pips
-	draw_circle(_svg_pt(sp, fwd, perp, -4, 26), 1.2 * _SVG_S * 2.0, col)
-	draw_circle(_svg_pt(sp, fwd, perp,  4, 26), 1.2 * _SVG_S * 2.0, col)
+	draw_circle(_svg_pt(sp, fwd, perp, -4, 26), _cap_radius(1.2), col)
+	draw_circle(_svg_pt(sp, fwd, perp,  4, 26), _cap_radius(1.2), col)
 	# Forward sensor tick
 	_svg_line(sp, fwd, perp, 0, -36, 0, -42, col, 1.0)
 
@@ -4940,17 +5027,19 @@ func _blip_frigate(sp: Vector2, col: Color, facing: float, stealth: bool = false
 		var flicker: float = float(abs(sin(_pulse * 2.4 + sp.x * 0.007))) \
 			* (0.5 + stealth_phase * 0.5)
 		var fc := Color(col.r, col.g, col.b, 0.20 + flicker * 0.55)
-		_svg_dashed_poly(sp, fwd, perp, dart, fc, 1.2, 3.0, 3.0)
+		_svg_dashed_poly(sp, fwd, perp, dart, fc, 1.2,
+			3.0 * _CAP_SPRITE_SCALE, 3.0 * _CAP_SPRITE_SCALE)
 		_svg_line(sp, fwd, perp, 0, -22, 0, 20, fc, 0.9)
 		_svg_line(sp, fwd, perp, -3, -2, 3, -2, fc, 0.9)
 		_svg_line(sp, fwd, perp, 0, -25, 0, -30, fc, 0.9)
 		return
-	_svg_dashed_poly(sp, fwd, perp, dart, col, 1.4, 3.0, 3.0)
+	_svg_dashed_poly(sp, fwd, perp, dart, col, 1.4,
+		3.0 * _CAP_SPRITE_SCALE, 3.0 * _CAP_SPRITE_SCALE)
 	_svg_line(sp, fwd, perp, 0, -22, 0, 20, col, 1.0)
 	_svg_line(sp, fwd, perp, -3, -2, 3, -2, col, 0.9)
 	# Twin stern engine pips
-	draw_circle(_svg_pt(sp, fwd, perp, -3, 19), 1.0 * _SVG_S * 2.0, col)
-	draw_circle(_svg_pt(sp, fwd, perp,  3, 19), 1.0 * _SVG_S * 2.0, col)
+	draw_circle(_svg_pt(sp, fwd, perp, -3, 19), _cap_radius(1.0), col)
+	draw_circle(_svg_pt(sp, fwd, perp,  3, 19), _cap_radius(1.0), col)
 	# Forward sensor tick
 	_svg_line(sp, fwd, perp, 0, -25, 0, -30, col, 1.0)
 
@@ -5297,8 +5386,9 @@ func _draw_minimap(font: Font) -> void:
 		var r := 3.0 if unit.is_carrier else (2.5 if not unit.is_wing else 1.8)
 		draw_circle(Vector2(mx, my), r, col)
 
-	# Viewport rect on minimap
-	var vt := s2w(Vector2(0, 28))
+	# Viewport rect on minimap. Top edge starts at y=44 to clear the 44 px top
+	# bar; bottom stays at 648 to clear the 72 px docked-wing panel (720 - 72).
+	var vt := s2w(Vector2(0, 44))
 	var vb := s2w(Vector2(1280, 648))
 	var vx  := MM_X + (vt.x / WORLD_W) * MM_W
 	var vy  := MM_Y + (vt.y / WORLD_H) * MM_H
@@ -5343,7 +5433,7 @@ func _call_resupply() -> void:
 	t.accel = 80.0
 	t.turn_rate = 1.0
 	t.attack_power = 0.0
-	t.defense = 0.20
+	t.defense = 0.30   # evasion — small unarmed transport, jinks under fire
 	t.attack_range = 0.0
 	t.detect_range = 200.0
 	_units[t.id] = t
@@ -5810,6 +5900,25 @@ func _wing_mean_hull(wing_idx: int, team: int) -> float:
 	return sum / float(craft.size())
 
 
+# Initialise per-airframe signature-ability charge counters. Charges live on
+# the wing leader (craft_idx == 0) only; followers stay at 0. Hotkey routing
+# resolves through _selected_wing_leader, and leader promotion on death does
+# NOT copy charges — so the originally-loaded leader is the sole carrier of
+# the wing's once-per-sortie ability.
+func _init_ability_charges(u: TUnit, type_key: String) -> void:
+	if u.craft_idx != 0:
+		return
+	match type_key:
+		"SCOUT":          u.ping_charges  = 1
+		"HEAVY_FIGHTER":  u.dive_charges  = 1
+		"BOMBER":         u.salvo_charges = 1
+		"GUNSHIP":        u.flak_charges  = 1
+		"RECON":          u.cloak_charges = 1
+		"FRIGATE":        u.surge_charges = 1
+		"DESTROYER":      u.salvo_charges = 1
+		"CRUISER":        u.siege_charges = 1
+
+
 # Max dock_timer across docked craft of the wing — used as the rearm progress
 # anchor when the panel needs to show "wing not yet ready". 0.0 if no docked
 # craft remain.
@@ -5819,6 +5928,18 @@ func _wing_max_dock_timer(wing_idx: int, team: int) -> float:
 	for c: TUnit in craft:
 		if c.docked and c.dock_timer > hi:
 			hi = c.dock_timer
+	return hi
+
+
+# Max dock_total across docked craft of the wing — paired with
+# _wing_max_dock_timer to drive the rearm progress bar with the correct
+# divisor (a damaged wing's dock cycle is longer than REARM_TIME).
+func _wing_max_dock_total(wing_idx: int, team: int) -> float:
+	var craft: Array = _wing_craft(wing_idx, team)
+	var hi := 0.0
+	for c: TUnit in craft:
+		if c.docked and c.dock_total > hi:
+			hi = c.dock_total
 	return hi
 
 
@@ -5944,7 +6065,7 @@ func _spawn_defend() -> void:
 	st.accel = 0.0
 	st.turn_rate = 0.0
 	st.attack_power = 0.55
-	st.defense = 0.60
+	st.defense = 0.04   # evasion — huge stationary fortress, very easy to hit
 	st.attack_range = 180.0
 	st.detect_range = 200.0
 	_populate_weapons(st)
@@ -5973,7 +6094,7 @@ func _spawn_defend() -> void:
 		d.accel = 0.0
 		d.turn_rate = 0.0
 		d.attack_power = 0.0
-		d.defense = 0.20
+		d.defense = 0.10   # evasion — parked depot, sitting target
 		d.attack_range = 0.0
 		d.detect_range = 200.0
 		_units[d.id] = d
@@ -6311,7 +6432,7 @@ func _spawn_escort(is_resupply: bool) -> void:
 	et.accel = 60.0
 	et.turn_rate = 0.8
 	et.attack_power = 0.0
-	et.defense = 0.15
+	et.defense = 0.25   # evasion — moving freighter, modest jink under fire
 	et.attack_range = 0.0
 	et.detect_range = 200.0
 	_units[et.id] = et
@@ -6374,7 +6495,7 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 		u.accel = 40.0
 		u.turn_rate = 0.7
 		u.attack_power = 0.0
-		u.defense = 0.20
+		u.defense = 0.20   # evasion — convoy transport, light jink
 		u.attack_range = 0.0
 		u.detect_range = 0.0
 		_units[u.id] = u

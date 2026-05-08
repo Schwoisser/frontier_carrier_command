@@ -13,9 +13,12 @@ enum CarrierClass { ESCORT, FLEET, SUPER }
 var carrier_class: CarrierClass = CarrierClass.ESCORT
 
 const CARRIER_STATS := {
-	CarrierClass.ESCORT: {"bays": 6,  "escorts": 2, "attack": 0.45, "defense": 0.75},
-	CarrierClass.FLEET:  {"bays": 8,  "escorts": 4, "attack": 0.60, "defense": 0.82},
-	CarrierClass.SUPER:  {"bays": 12, "escorts": 6, "attack": 0.80, "defense": 0.90},
+	# `defense` is the evasion stat (0–1). Larger carriers are easier to hit —
+	# Supercarrier is the biggest target on the map. The class upgrade rewards
+	# bays / escorts / attack; vulnerability is the trade.
+	CarrierClass.ESCORT: {"bays": 6,  "escorts": 2, "attack": 0.45, "defense": 0.10},
+	CarrierClass.FLEET:  {"bays": 8,  "escorts": 4, "attack": 0.60, "defense": 0.07},
+	CarrierClass.SUPER:  {"bays": 12, "escorts": 6, "attack": 0.80, "defense": 0.04},
 }
 # Successful missions required to unlock each upgrade (cumulative per tier)
 const CARRIER_UPGRADE_MISSIONS := 10

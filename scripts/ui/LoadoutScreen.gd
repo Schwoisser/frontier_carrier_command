@@ -1840,6 +1840,9 @@ func _draw_armory(font: Font) -> void:
 			var bcm := float(v.get("bias_capital_mul", 1.0))
 			if abs(bcm - 1.0) > 0.001:
 				stat_strs.append("vsCAP %+.0f%%" % ((bcm - 1.0) * 100.0))
+			var ttm := float(v.get("torpedo_turn_mul", 1.0))
+			if abs(ttm - 1.0) > 0.001:
+				stat_strs.append("TURN %+.0f%%" % ((ttm - 1.0) * 100.0))
 			if not stat_strs.is_empty():
 				draw_string(font,
 					Vector2(rect_v.position.x + 10, rect_v.position.y + 64),

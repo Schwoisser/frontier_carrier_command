@@ -4,16 +4,18 @@ extends Node
 # MissionGenerator — reads WarStateManager and produces a MissionData.
 #
 # Priority order for mission selection:
-#   1. Enemy carrier detected near friendly space  → CARRIER_STRIKE
-#   2. HQ-adjacent sector under heavy enemy push   → DEFEND (critical)
-#   3. Enemy cruiser entrenched in reachable sector → STRIKE
-#   4. Destroyer screen blocking advance            → SWEEP
-#   5. High-SV adjacent enemy sector with logistics → LOGISTIC_STRIKE
-#   6. Supply tier < 3 and corridor contested       → ESCORT_RESUPPLY (gated)
-#   7. Enemy frigates probing friendly border       → INTERCEPT
-#   8. Friendly sector losing ground                → DEFEND
-#   9. Unknown or low-intel enemy sector            → RECON (gated)
-#  10. Fallback                                     → RECON nearest contested
+#   1. Enemy carrier in adjacent enemy sector       → CARRIER_STRIKE
+#   2. HQ-adjacent sector under heavy enemy push    → DEFEND (critical)
+#   3. Allied capital pack outnumbered ≥1.5×        → RELIEVE
+#   4. Adjacent contested, ≥2 capitals each side    → BATTLE
+#   5. Enemy cruiser/support carrier reachable      → STRIKE
+#   6. Destroyer screen blocking advance            → SWEEP
+#   7. Escorted enemy supply convoy in adj. enemy   → LOGISTIC_STRIKE
+#   8. Supply tier < 3 and corridor contested       → ESCORT_RESUPPLY (gated)
+#   9. Enemy frigates probing friendly border       → INTERCEPT
+#  10. Friendly sector losing ground                → DEFEND
+#  11. Unknown or low-intel enemy sector            → RECON (gated)
+#  12. Fallback                                     → RECON nearest non-friendly
 #
 # ESCORT_RESUPPLY and RECON are gated by ESCORT_PICK_CHANCE / RECON_PICK_CHANCE
 # at dispatch time so the player sees them less often when higher-priority
@@ -590,7 +592,7 @@ func _find_hq(sectors: Array) -> int:
 
 func _fleet_count(fleet: Dictionary) -> int:
 	var n := 0
-	for k in ["frigates", "destroyers", "cruisers", "carriers"]:
+	for k in ["frigates", "destroyers", "cruisers", "support_carriers", "carriers"]:
 		n += int(fleet.get(k, 0))
 	return n
 

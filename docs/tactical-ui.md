@@ -19,11 +19,11 @@ Control surfaces, HUD layout, panels, and audio for the in-mission tactical view
 | Input | Effect |
 |---|---|
 | WASD or arrow keys      | Pan camera (`PAN_SPEED = 480 px/s`, scaled by `1/cam_zoom` so feel stays constant) |
-| Right-click + drag      | Free-pan (no inertia); release reverts to standard cursor |
+| Right-click on empty space + drag | Free-pan (no inertia); release reverts to standard cursor |
 | Mouse wheel up          | Zoom in × 1.12 (clamp `ZOOM_MAX = 2.8`) |
 | Mouse wheel down        | Zoom out × 1.12 (clamp `ZOOM_MIN = 0.22`) |
 
-Right-click drag is the camera pan; right-click-without-drag opens the order rosette on a friendly wing (see `wings-overview.md` § Wing Orders). The two are disambiguated by whether the cursor moved between press and release.
+Right-click is hit-test gated on press: over a friendly wing it opens the order rosette immediately (see `wings-overview.md` § Wing Orders); over an enemy unit it toggles the inspect tooltip; over empty space it begins a camera pan-drag.
 
 The current zoom is shown top-bar as `ZOOM N.Nx`.
 
@@ -36,16 +36,17 @@ Selection is **single-unit** — there is no drag-rect, no shift-click multi-sel
 - **Empty space + wing selected** — left-click queues a waypoint for the wing (sets `WingOrder.WAYPOINT`).
 - **Empty space + nothing selected (or carrier selected)** — left-click queues a carrier waypoint.
 - **Enemy blip + wing selected** — left-click sets that enemy as the wing's STRIKE target.
+- **Right-click on a friendly wing** — opens the order rosette.
+- **Right-click on an enemy or capital** — toggles the inspect tooltip (`_inspect_id`); a second right-click on the same unit closes it.
+- **Right-click on empty space** — begins a camera pan-drag (`_drag_active`); does not open the rosette.
 - **Esc** — closes the order rosette if open. Does not deselect the wing.
-
-Clicking on a wing in the map a second time toggles the inspect tooltip on that unit (`_inspect_id`).
 
 ## Tactical HUD (Top Bar)
 
 Top bar is 44 px tall, two rows. The wings panel starts at `y = 44` (directly below).
 
 - **Row 1**: mission type tag | PRIMARY target name + hull bar
-- **Row 2**: carrier HULL bar | FUEL bar | AMMO (munitions) bar — all sourced from `GameManager.fuel / rockets / torpedoes / munitions`
+- **Row 2**: carrier HULL bar | FUEL bar | AMMO (munitions) bar — sourced from `GameManager.fuel` and `GameManager.munitions`. Rocket and torpedo stores are tracked but not surfaced in the top bar; they're consumed on RTB docking via `_consume_carrier_ammo_on_dock`.
 - **RETREAT button** — between resource bars and resupply panel (`_btn_retreat`, 156×36). Only enabled when the carrier is parked on the friendly exit jump point (`_carrier_in_retreat_zone()`); otherwise reads `DOCK AT EXIT JP` and is disabled. Press to end the mission as a tactical withdrawal (no objective complete, but no death).
 - **RESUPPLY panel** — far right, danger-tint border, spans both rows (`_btn_resupply`, 320×44). See § Resupply.
 - **ZOOM Nx** — top-bar text readout of `cam_zoom`.
@@ -82,11 +83,11 @@ The panel also shows ability charge / cooldown state via the inspect tooltip whe
 
 Right-click on a friendly wing opens a 6-slice radial menu at the cursor (slice indices match `WingOrder` enum, labels arc clockwise from top: ESCORT / ATTACK / STRIKE / PATROL / RECALL / RECON). Drag onto a slice and release to issue. Esc cancels. Hotkeys 1–6 still bound and commit immediately, closing the rosette if open.
 
-Right-click on an enemy → inspect tooltip + STRIKE-this-target on the rosette. Right-click on empty space → PATROL/RECON-this-waypoint on the rosette. Full mechanic in `wings-overview.md` § Wing Orders.
+Right-click on an enemy unit opens the inspect tooltip (no rosette). Right-click on empty space starts a camera pan (`_drag_active`). The rosette opens only on a friendly-wing right-click. Hit-test logic in `TacticalView.gd:1758-1791`.
 
 ## Inspect Tooltip
 
-Floats near the cursor / inspected unit when `_inspect_id >= 0`. Toggled by left-click on a unit (re-clicking the same unit closes it).
+Floats near the cursor / inspected unit when `_inspect_id >= 0`. Toggled by right-click on an enemy or capital (re-clicking the same unit closes it). Friendly-wing right-click opens the order rosette instead — the inspect tooltip for friendly wings appears on selection.
 
 | Context | Shown |
 |---|---|
@@ -102,7 +103,7 @@ Bottom-right of HUD (`MM_X = 1110, MM_Y = 590, MM_W = 162, MM_H = 122`). Drawn a
 
 - **Hazards** drawn first (under units): nebulas as soft blue discs (alpha 0.18), asteroid fields as warm-tan discs with a rim arc.
 - **Units** drawn next, only if not docked and (for enemies) `_visible_enemy_ids` includes them — fog of war respected on the minimap. Carrier dot 3 px, capital 2.5 px, small craft 1.8 px. Primary target uses the primary-target color.
-- **Viewport rect** drawn last in white at 18% alpha, showing the area currently visible in the main view.
+- **Viewport rect** shows the world-space rectangle currently visible in the main view at the current `cam_zoom`, drawn in white at 18% alpha.
 - Left-click on the minimap recenters the main view at the clicked world position; drag continues to follow the cursor.
 - "MAP" label in the top-left of the minimap area in dim text.
 

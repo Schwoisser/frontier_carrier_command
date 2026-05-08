@@ -26,47 +26,47 @@ Each signature ability is gated by selection — press the hotkey while a wing o
 - **Torpedo Salvo [T]** / **Long Lance Salvo [L]** / **Flak Cloud [F]** — `_try_fire_torpedo_salvo_for(leader)` / flak handler walks every craft and force-fires its hardpoints at each craft's own picked target. Total alpha matches the legacy single-blip output because per-craft `attack_power` is divided by `max_craft`.
 - **Cloak [C]** — `cloak_until` stamped on every craft; the squadron goes invisible together. Decloak-on-fire stays per-craft (one craft firing exposes only itself for 1 s).
 
-Capital abilities (Surge / Long Lance / Siege) are unaffected — capitals stay single-craft so the hotkey just resolves to the unit directly. When a small-craft leader dies, the lowest-`craft_idx` survivor is promoted (`_promote_wing_leader`) and inherits the unused charge count.
+Capital abilities (Surge / Long Lance / Siege) are unaffected — capitals stay single-craft so the hotkey just resolves to the unit directly. When the leader dies, `_wing_leader()` promotes the lowest-`craft_idx` survivor on the next call. Ability charges are stamped only on the originally-loaded leader; promoted craft do NOT carry a fresh charge.
 
 ## Scout Wing
 
-- `SCOUT` — speed 260, defense 0.20, detect_range 1000 (longest sensor reach in the fleet). Twin nose L-cannons (range 230) + 1 missile rack (range 660). Ordnance 8 missiles + 16 ammo.
+- `SCOUT` — speed 260, defense 0.65 (high evasion — small / fast / hard to hit), detect_range 1000 (longest sensor reach in the fleet). Twin nose L-cannons (range 230) + 1 missile rack (range 660). Ordnance 8 missiles + 16 ammo.
 - **Active Ping [P]** — spawns a `_pings` entry centred on the Scout's current position. Every team-1 unit within `PING_RADIUS = 1500` is force-revealed for `PING_DURATION = 4.0 s`, bypassing fog and nebulas. Visualised as an expanding accent-coloured ring + faint reveal disk drawn in `_draw_world` ahead of unit blips. Charge count shown in the wing inspect tooltip as `PING N [P]`.
 - Strategic role: the eyes of the fleet (WW2 carrier scout / WC Arrow). Ping over a suspected enemy carrier sector to commit a strike before they spot you.
 
 ## Fighter Wing
 
-- `FIGHTER` — speed 175, defense 0.35, detect 500. Hellcat / WC Hornet lineage. 5 hardpoints: 2× wing L-cannon (range 260) + 2× inner M-cannon (range 300) + belly missile (range 690). Ordnance 6 missiles + 48 ammo. No signature ability — the Fighter is the workhorse, fast turning (3.7 rad/s), pure forward fire.
+- `FIGHTER` — speed 175, defense 0.50 (mid evasion), detect 500. Hellcat / WC Hornet lineage. 5 hardpoints: 2× wing L-cannon (range 260) + 2× inner M-cannon (range 300) + belly missile (range 690). Ordnance 6 missiles + 48 ammo. No signature ability — the Fighter is the workhorse, fast turning (3.7 rad/s), pure forward fire.
 - Strategic role: dogfighter and strike escort. Pair with Bomber/HF on capital runs to clear interceptors; with Frigate on carrier defence.
 
 ## Heavy Fighter Wing
 
-- `HEAVY_FIGHTER` — speed 145, defense 0.50, turn 3.0. Thunderbolt lineage (P-47 / WC Thunderbolt VII). Massive forward battery: 4× wing M-cannon (range 300) + 2× nose H-cannon (range 350, `bias_capital 1.4`), belly missile (range 720), opportunity torpedo (range 780, `damage_mul 1.8`, `bias_capital 1.6`), twin rear L-cannon turret (range 240, 180° rear arc).
+- `HEAVY_FIGHTER` — speed 145, defense 0.40 (less evasive than a Fighter — bigger silhouette), turn 3.0. Thunderbolt lineage (P-47 / WC Thunderbolt VII). Massive forward battery: 4× wing M-cannon (range 300) + 2× nose H-cannon (range 350, `bias_capital 1.4`), belly missile (range 720), opportunity torpedo (range 780, `damage_mul 1.8`, `bias_capital 1.6`), twin rear L-cannon turret (range 240, 180° rear arc).
 - The single torpedo is **opportunity ordnance** — fires under normal weapon AI whenever the HF holds an in-arc capital target with the bay loaded. No dedicated player button; Dive Boost is the signature.
 - **Dive Boost [B]** — sets `speed_mul = DIVE_MULT (1.6)` for `DIVE_DURATION = 4.0 s`; expiry checked at the top of `_process` once `_mission_time` crosses `dive_until`. Visual: trail thickens by ×1.7 and brightens (R/G channels lifted). Tooltip shows `DIVE N [B]` or `DIVE ACTIVE [B]`.
 - Strategic role: boom-and-zoom committed strike. Cruise to engagement, dive in, dump alpha-strike + torpedo, dive out. Pair with Bomber for capital hunt or with Fighters for fleet cover.
 
 ## Bomber Wing
 
-- `BOMBER` — speed 120, defense 0.55, turn 2.0 (clumsy). Broadsword lineage (Wing Commander 2). 10 hardpoints: 4× wing M-cannon (range 300, mass-driver array) + 3× torpedo bay (range 780, `damage_mul 1.8`, `bias_capital 1.6`) + rear L-cannon turret (range 240) + 2× side L-cannon turrets (port + starboard broadside, range 240). No missile rack — Bomber is pure cannon-and-torpedo. Ordnance 0 missiles + 56 ammo + 8 torpedoes.
+- `BOMBER` — speed 120, defense 0.30 (low evasion — big slow target), turn 2.0 (clumsy). Broadsword lineage (Wing Commander 2). 10 hardpoints: 4× wing M-cannon (range 300, mass-driver array) + 3× torpedo bay (range 780, `damage_mul 1.8`, `bias_capital 1.6`) + rear L-cannon turret (range 240) + 2× side L-cannon turrets (port + starboard broadside, range 240). No missile rack — Bomber is pure cannon-and-torpedo. Ordnance 0 missiles + 56 ammo + 8 torpedoes.
 - **Torpedo Salvo [T]** — force-fires every torpedo hardpoint at the bomber's current target, bypassing per-hardpoint cooldowns; each shot still consumes one torpedo from `u.torpedoes`. Aborts (no charge spent) if no torpedo hardpoint can find a target in arc, or if torpedoes are dry. With the stock 3-bay loadout, one salvo lands ~5.4 effective `damage_mul` of capital-biased torpedoes in a single window — the Broadsword's signature cruiser/carrier killshot. Tooltip shows `SALVO N [T]`.
 - Strategic role: slow brick that bites. Position early, escort with Fighters against interceptors, then commit a salvo run when a capital is in range. Side+rear turret coverage punishes flankers; the 4× M-cannon array keeps pressure on screen during the approach.
 
 ## Gunship Wing
 
-- `GUNSHIP` — speed 100 (slowest small craft), defense 0.62, turn 2.2. Flying Fortress lineage (B-17 / TBF Avenger turret philosophy, with a WC Sabre nod). Pure omni platform: every hardpoint is all-arc. 6 hardpoints: 4× M-cannon corner turrets (FL/FR/RL/RR, omni, range 260) + 2× omni missile racks (range 660). Ordnance 8 missiles + 64 ammo. No fixed forward arc — Gunship doesn't aim, it projects.
+- `GUNSHIP` — speed 100 (slowest small craft), defense 0.32 (low evasion — slow and broad), turn 2.2. Flying Fortress lineage (B-17 / TBF Avenger turret philosophy, with a WC Sabre nod). Pure omni platform: every hardpoint is all-arc. 6 hardpoints: 4× M-cannon corner turrets (FL/FR/RL/RR, omni, range 260) + 2× omni missile racks (range 660). Ordnance 8 missiles + 64 ammo. No fixed forward arc — Gunship doesn't aim, it projects.
 - **Flak Cloud [F]** — force-fires every cannon and missile hardpoint at any in-range enemy in any quadrant, bypassing per-hardpoint cooldowns; ordnance still drains via `_fire_weapon`. Aborts (no charge spent) if no hardpoint finds a target. Tooltip shows `FLAK N [F]`.
 - Strategic role: 360° defensive screen for the carrier and the slow strike ships (Bomber, HF on cruise). Pop Flak Cloud when an interceptor swarm closes — six simultaneous hits in any direction wipes a wing-row in one beat. Pair with Bomber for the capital lane (Bomber kills the cruiser, Gunship eats the screening fighters) or with the carrier on ESCORT for late-mission survivability.
 
 ## Stealth Fighter Wing
 
-- `RECON` wing type, display name "Stealth Fighter" — speed 270, defense 0.25, detect_range 800 (between Fighter 500 and Scout 1000), turn 4.20 (snappy). Excalibur lineage (Wing Commander 3 cloaked Confed flagship). 4 hardpoints: 2× nose L-cannon (range 260) + 1 missile rack (range 660) + **1 torpedo bay** (range 780, `damage_mul 1.8`, `bias_capital 1.6`). Ordnance 4 missiles + 24 ammo + 1 torpedo. The single torpedo is the bite — fires on its normal cooldown under standard weapon AI, no dedicated salvo button.
+- `RECON` wing type, display name "Stealth Fighter" — speed 270, defense 0.60 (high evasion — small / fast / hard to hit, on top of the 4 s Cloak), detect_range 800 (between Fighter 500 and Scout 1000), turn 4.20 (snappy). Excalibur lineage (Wing Commander 3 cloaked Confed flagship). 4 hardpoints: 2× nose L-cannon (range 260) + 1 missile rack (range 660) + **1 torpedo bay** (range 780, `damage_mul 1.8`, `bias_capital 1.6`). Ordnance 4 missiles + 24 ammo + 1 torpedo. The single torpedo is the bite — fires on its normal cooldown under standard weapon AI, no dedicated salvo button.
 - **Cloak [C]** — sets `cloak_until = _mission_time + CLOAK_DURATION (4.0 s)`. While cloaked, the wing is skipped by enemy target acquisition (`_find_target_for_weapon`, `_pick_enemy_wing_target`) and any in-flight missiles drop their lock (fly straight) and lose their proximity hit. **Firing decloaks for 1 s, then re-cloaks** — the wing flickers visible during the post-shot window so committed alpha-strikes briefly expose the hull. Cloak ends naturally when `cloak_until` is reached. Visual: blip + trail dim with a soft pulse, faint cloak ring around the hull; the post-shot 1 s window drops the dim. Tooltip shows `CLOAK N [C]` or `CLOAK ACTIVE [C]`.
 - Strategic role: lone-wolf infiltrator. Find a straggler (isolated cruiser, damaged destroyer, supply carrier out of escort), pop Cloak to close to torpedo range, salvo the torpedo + missile, eat the 1 s exposure per shot, and break contact before the duration burns out. Pair with Scout for target identification (Scout's Ping reveals the enemy fleet, Stealth Fighter picks off the weakest hull).
 
 ## Frigate Wing (Player Capital)
 
-- `FRIGATE` — speed 115, defense 0.38, detect 620, turn 0.90. Fletcher-class destroyer / WC Venture-class corvette lineage. Light hull — dies first by design. 4 hardpoints, all `bias_fighter ≥ 1.3` (it's the AA picket, not a capital killer):
+- `FRIGATE` — speed 92, defense 0.25 (low evasion — small capital but still a much bigger silhouette than a fighter), detect 620, turn 0.90. Fletcher-class destroyer / WC Venture-class corvette lineage. Light hull — dies first by design. 4 hardpoints, all `bias_fighter ≥ 1.3` (it's the AA picket, not a capital killer):
   - Fore cannon (range 620, 30° arc)
   - Aft cannon (range 560, 30° arc)
   - Port AA sponson (range 560, 45° beam)
@@ -77,7 +77,7 @@ Capital abilities (Surge / Long Lance / Siege) are unaffected — capitals stay 
 
 ## Destroyer Wing (Player Capital)
 
-- `DESTROYER` — speed 90 (frigate is the fastest capital, destroyer second), defense 0.58, detect 500, turn 0.55. Shimakaze-class super-destroyer / Kilrathi Ralari lineage. 8 hardpoints:
+- `DESTROYER` — speed 72 (frigate is the fastest capital, destroyer second), defense 0.15 (low evasion — large capital, easy to hit), detect 500, turn 0.55. Shimakaze-class super-destroyer / Kilrathi Ralari lineage. 8 hardpoints:
   - Fore + aft medium cannon (range 700, 30° arc)
   - Port + starboard light AA cannon (range 580, 45° arc, `bias_fighter 1.4`)
   - 4× forward torpedo tube (range 1280 — longest reach in the fleet, 30° arc, `damage_mul 1.6`, `bias_capital 1.6`, `cd 6.0`)
@@ -87,7 +87,7 @@ Capital abilities (Surge / Long Lance / Siege) are unaffected — capitals stay 
 
 ## Cruiser Wing (Player Capital)
 
-- `CRUISER` — speed 40 (slowest in the fleet — deliberate, anchored doctrine), defense 0.82 (toughest hull), detect 500, turn 0.35 (sluggish). Plunkett-class avenger / Iowa-class battleship lineage. Forward arc dominates; turn beam-on to bring broadsides into play. 7 hardpoints:
+- `CRUISER` — speed 32 (slowest in the fleet — deliberate, anchored doctrine), defense 0.08 (very low evasion — biggest player capital, easy to hit; toughness comes from hull, not defense), detect 500, turn 0.35 (sluggish). Plunkett-class avenger / Iowa-class battleship lineage. Forward arc dominates; turn beam-on to bring broadsides into play. 7 hardpoints:
   - 3× fore heavy cannon (range 880, 30° arc, `bias_capital 1.2–1.3`, `cd 1.1`) — the centerline bow turret hits hardest
   - Port + starboard medium broadside (range 700, 45° arc)
   - 2× omni capital missile rack (range 780, `bias_capital 1.3`, `damage_mul 1.10`)
@@ -102,6 +102,7 @@ Capital wings (`FRIGATE` / `DESTROYER` / `CRUISER`) get a **captain** — manage
 - Captain callsigns draw from a separate naval-themed pool (`_CAPTAIN_CALLSIGNS` in `GameManager.gd`).
 - Replacement captain costs `COST_CAPTAIN_REPLACE = 200` pts (vs 80 for a pilot) — senior officers don't come cheap.
 - Captains earn XP, rank up, and pick perks via the same `perk_picks_available` system as pilots.
+- Captain perk slots follow the same ladder: 1 slot below rank 4, 2 slots at rank 4+ (`PilotData.perk_slots()`).
 
 **Captain perks** live in `Weapons.CAPITAL_PERK_DEFS` (separate pool from `PERK_DEFS`). The armory perk panel routes by `wing.is_capital()`:
 
