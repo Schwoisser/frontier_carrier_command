@@ -106,6 +106,9 @@ static func generate(count: int, seed_val: int) -> Array:
 			sectors[i].control = SectorData.SectorControl.CONTESTED
 			_seed_contested_fleet(sectors[i], rng)
 
+		# Friendly/contested sectors start scanned (our forces have eyes-on);
+		# enemy sectors require a RECON to reveal their roster.
+		sectors[i].scanned = sectors[i].control != SectorData.SectorControl.ENEMY
 		sectors[i].recompute_strength()
 
 	return sectors
@@ -237,20 +240,20 @@ static func _seed_friendly_fleet(s: SectorData, _rng: RandomNumberGenerator,
 	#   Anchor (HQ): 100 % of cap on every class.
 	#   1 hop away:  60 % rounded, all classes.
 	#   Further:     30 % on frigates only.
-	s.enemy_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.enemy_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "support_carriers": 0, "carriers": 0}
 	s.friendly_fleet = _cap_shaped_fleet(s, dist, is_hq)
 
 
 static func _seed_enemy_fleet(s: SectorData, _rng: RandomNumberGenerator,
 		dist: int, is_origin: bool) -> void:
-	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "support_carriers": 0, "carriers": 0}
 	s.enemy_fleet = _cap_shaped_fleet(s, dist, is_origin)
 
 
 static func _seed_contested_fleet(s: SectorData, _rng: RandomNumberGenerator) -> void:
 	# Contested sectors start empty — fleets converge on them via migration.
-	s.enemy_fleet    = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
-	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.enemy_fleet    = {"frigates": 0, "destroyers": 0, "cruisers": 0, "support_carriers": 0, "carriers": 0}
+	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "support_carriers": 0, "carriers": 0}
 
 
 static func _cap_shaped_fleet(s: SectorData, dist: int, is_anchor: bool) -> Dictionary:
@@ -264,7 +267,7 @@ static func _cap_shaped_fleet(s: SectorData, dist: int, is_anchor: bool) -> Dict
 
 
 static func _scale_caps(caps: Dictionary, frac: float, frigates_only: bool) -> Dictionary:
-	var out := {"frigates": 0, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	var out := {"frigates": 0, "destroyers": 0, "cruisers": 0, "support_carriers": 0, "carriers": 0}
 	for k: String in caps:
 		if frigates_only and k != "frigates":
 			continue

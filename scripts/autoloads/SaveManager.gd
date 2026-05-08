@@ -9,10 +9,17 @@ extends Node
 # =============================================================================
 
 const SAVE_PATH    := "user://save.json"
-# v2: drops enemy_strength / friendly_strength from sectors. Strength is now
-# derived from enemy_fleet / friendly_fleet via SectorData.recompute_strength
-# on load. v1 saves are still readable — the floats on disk are ignored.
-const SAVE_VERSION := 2
+# v3: adds support_carriers to enemy_fleet / friendly_fleet. v1/v2 saves are
+# read by defaulting the missing key to 0 — the deserialiser only copies
+# keys that exist in the saved dict, so SectorData's default 0 stands.
+# v4: adds per-sector `scanned` intel flag; missing in older saves defaults to
+# `control != ENEMY` so legacy campaigns surface the same starting intel.
+# v5: adds wing armory state — weapon_choices and mods on each wing, perks
+# and perk_picks_available on each pilot, and GameManager.owned_mods.
+# Older saves load with empty arrays (stock loadout, no mods, no perks).
+# v6: adds GameManager.owned_variants (slot_class -> [variant_id ...]) for
+# globally-unlocked weapon variants. Missing in v1–v5 → empty dict.
+const SAVE_VERSION := 6
 
 
 func has_save() -> bool:
@@ -49,6 +56,8 @@ func save_game() -> void:
 			"torpedoes":           GameManager.torpedoes,
 			"munitions":           GameManager.munitions,
 			"score":               GameManager.score,
+			"owned_mods":          GameManager.owned_mods.duplicate(),
+			"owned_variants":      _ser_owned_variants(GameManager.owned_variants),
 			"wings":               wings_data,
 		},
 		"war": {
@@ -95,7 +104,8 @@ func load_game() -> bool:
 
 	var data: Dictionary = parsed
 	var ver: int = int(data.get("version", 0))
-	if ver != SAVE_VERSION and ver != 1:
+	if ver != SAVE_VERSION and ver != 1 and ver != 2 and ver != 3 and ver != 4 \
+			and ver != 5:
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
 			ver, SAVE_VERSION])
 		return false
@@ -112,6 +122,8 @@ func load_game() -> bool:
 	GameManager.torpedoes          = g.get("torpedoes", 1.0)
 	GameManager.munitions          = g.get("munitions", 1.0)
 	GameManager.score              = g.get("score",     0)
+	GameManager.owned_mods         = (g.get("owned_mods", []) as Array).duplicate()
+	GameManager.owned_variants     = _des_owned_variants(g.get("owned_variants", {}))
 
 	GameManager.wings.clear()
 	for wd in g.get("wings", []):
@@ -142,6 +154,23 @@ func load_game() -> bool:
 # Serialisers
 # ---------------------------------------------------------------------------
 
+func _ser_owned_variants(d: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k in d:
+		out[String(k)] = (d[k] as Array).duplicate()
+	return out
+
+
+func _des_owned_variants(d: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k in d:
+		var arr: Array = []
+		for vid in (d[k] as Array):
+			arr.append(String(vid))
+		out[String(k)] = arr
+	return out
+
+
 func _ser_pilot(p: PilotData) -> Dictionary:
 	if p == null:
 		return {}
@@ -154,17 +183,22 @@ func _ser_pilot(p: PilotData) -> Dictionary:
 		"skill_level":             p.skill_level,
 		"status":                  int(p.status),
 		"wound_missions_remaining": p.wound_missions_remaining,
+		"perks":                   p.perks.duplicate(),
+		"perk_picks_available":    p.perk_picks_available,
+		"is_captain":              p.is_captain,
 	}
 
 
 func _ser_wing(w: WingData) -> Dictionary:
 	return {
-		"wing_type":     int(w.wing_type),
-		"bay_index":     w.bay_index,
-		"craft_count":   w.craft_count,
-		"max_craft":     w.max_craft,
-		"model_variant": w.model_variant,
-		"pilot":         _ser_pilot(w.pilot),
+		"wing_type":      int(w.wing_type),
+		"bay_index":      w.bay_index,
+		"craft_count":    w.craft_count,
+		"max_craft":      w.max_craft,
+		"model_variant":  w.model_variant,
+		"weapon_choices": w.weapon_choices.duplicate(),
+		"mods":           w.mods.duplicate(),
+		"pilot":          _ser_pilot(w.pilot),
 	}
 
 
@@ -181,6 +215,7 @@ func _ser_sector(s: SectorData) -> Dictionary:
 		"is_enemy_origin":  s.is_enemy_origin,
 		"enemy_fleet":      s.enemy_fleet.duplicate(),
 		"friendly_fleet":   s.friendly_fleet.duplicate(),
+		"scanned":          s.scanned,
 		"adjacent_indices": Array(s.adjacent_indices),
 	}
 
@@ -201,17 +236,25 @@ func _des_pilot(d: Dictionary) -> PilotData:
 	p.skill_level             = int(d.get("skill_level",     1))
 	p.status                  = int(d.get("status",          0)) as PilotData.Status
 	p.wound_missions_remaining = int(d.get("wound_missions_remaining", 0))
+	p.perks                   = (d.get("perks", []) as Array).duplicate()
+	p.perk_picks_available    = int(d.get("perk_picks_available", 0))
+	p.is_captain              = bool(d.get("is_captain", false))
 	return p
 
 
 func _des_wing(d: Dictionary) -> WingData:
 	var w := WingData.new()
-	w.wing_type     = int(d.get("wing_type",     1)) as WingData.WingType
-	w.bay_index     = int(d.get("bay_index",     0))
-	w.craft_count   = int(d.get("craft_count",   0))
-	w.max_craft     = int(d.get("max_craft",     1))
-	w.model_variant = int(d.get("model_variant", 0))
-	w.pilot         = _des_pilot(d.get("pilot", {}))
+	w.wing_type      = int(d.get("wing_type",     1)) as WingData.WingType
+	w.bay_index      = int(d.get("bay_index",     0))
+	w.craft_count    = int(d.get("craft_count",   0))
+	w.max_craft      = int(d.get("max_craft",     1))
+	w.model_variant  = int(d.get("model_variant", 0))
+	w.weapon_choices = (d.get("weapon_choices", []) as Array).duplicate()
+	w.mods           = (d.get("mods",           []) as Array).duplicate()
+	w.pilot          = _des_pilot(d.get("pilot", {}))
+	# Backward compat for pre-captain saves: capital wings always have is_captain.
+	if w.pilot != null and w.is_capital():
+		w.pilot.is_captain = true
 	return w
 
 
@@ -223,6 +266,9 @@ func _des_sector(d: Dictionary) -> SectorData:
 	s.strategic_value   = int(d.get("strategic_value", 1))
 	s.is_hq             = d.get("is_hq",            false)
 	s.is_enemy_origin   = d.get("is_enemy_origin",  false)
+	# Legacy default: sectors held or contested by us were always visible.
+	s.scanned           = d.get("scanned",
+		s.control != SectorData.SectorControl.ENEMY)
 	# Strength floats are derived from fleets — recompute_strength runs after
 	# the fleet dicts are restored below.
 

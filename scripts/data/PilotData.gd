@@ -1,6 +1,8 @@
 class_name PilotData
 extends Resource
 
+const Weapons = preload("res://scripts/data/Weapons.gd")
+
 enum Status { ACTIVE, WOUNDED, KIA }
 
 @export var pilot_name: String = ""
@@ -11,6 +13,17 @@ enum Status { ACTIVE, WOUNDED, KIA }
 @export var skill_level: int = 1        # 1–5
 @export var status: Status = Status.ACTIVE
 @export var wound_missions_remaining: int = 0  # missions to sit out when WOUNDED
+
+# Captain mode: PilotData also serves capital wings (Frigate/Destroyer/Cruiser).
+# When `is_captain` is true rank labels switch to naval ranks and the perk
+# catalog routes through Weapons.CAPITAL_PERK_DEFS instead of PERK_DEFS.
+@export var is_captain: bool = false
+
+# ── Perks ──────────────────────────────────────────────────────────────────
+# perks: 0–perk_slots() ids from PERK_DEFS in scripts/data/Weapons.gd. Earned via
+# perk_picks_available, granted on promotion at ranks 1, 3, 5.
+@export var perks: Array              = []
+@export var perk_picks_available: int = 1   # one starter pick at rank 1
 
 
 func accuracy_bonus() -> float:
@@ -35,7 +48,17 @@ func gain_xp(amount: int) -> void:
 	var threshold := skill_level * 100
 	if xp >= threshold and skill_level < 5:
 		skill_level += 1
+		# Perk picks awarded at ranks 3 and 5 (rank 1 starter pick is granted
+		# at construction). Rank 4 unlocks a second perk slot but no new pick;
+		# the player chooses when (or if) to fill that slot.
+		if skill_level == 3 or skill_level == 5:
+			perk_picks_available += 1
 		print("[Pilot] %s '%s' promoted to %s" % [pilot_name, callsign, rank_label()])
+
+
+# Number of perk slots based on rank: 1 below rank 4, 2 at rank 4+.
+func perk_slots() -> int:
+	return 2 if skill_level >= 4 else 1
 
 
 func begin_mission() -> void:
@@ -65,6 +88,9 @@ func is_available() -> bool:
 
 
 func rank_label() -> String:
+	if is_captain:
+		var idx: int = clampi(skill_level - 1, 0, 4)
+		return Weapons.CAPITAL_RANK_LABELS[idx]
 	match skill_level:
 		1: return "Rookie"
 		2: return "Pilot"
@@ -72,6 +98,12 @@ func rank_label() -> String:
 		4: return "Veteran"
 		5: return "Ace"
 	return "Unknown"
+
+
+# Title prefix for the role: "Lt." for capital captains, "Lt." also for pilots
+# (kept generic for UI labels — most code just calls callsign directly).
+func role_label() -> String:
+	return "CAPT" if is_captain else "PILOT"
 
 
 func status_label() -> String:

@@ -11,6 +11,7 @@ func run() -> void:
 	_test_control_label()
 	_test_recompute_strength()
 	_test_has_friendly_adjacent()
+	_test_enemy_intel_visible()
 
 
 func _test_fleet_strength() -> void:
@@ -86,3 +87,20 @@ func _test_has_friendly_adjacent() -> void:
 	var isolated := SectorData.new()
 	isolated.control = SectorData.SectorControl.ENEMY
 	ok("isolated has no friendly adj", not isolated.has_friendly_adjacent(sectors))
+
+
+func _test_enemy_intel_visible() -> void:
+	var s := SectorData.new()
+	s.control = SectorData.SectorControl.FRIENDLY
+	s.scanned = false
+	ok("friendly always reveals enemy intel", s.enemy_intel_visible())
+
+	s.control = SectorData.SectorControl.CONTESTED
+	ok("contested always reveals enemy intel", s.enemy_intel_visible())
+
+	s.control = SectorData.SectorControl.ENEMY
+	s.scanned = false
+	ok("unscanned enemy hides intel", not s.enemy_intel_visible())
+
+	s.scanned = true
+	ok("scanned enemy reveals intel", s.enemy_intel_visible())

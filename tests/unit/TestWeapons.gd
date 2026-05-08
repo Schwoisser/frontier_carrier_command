@@ -23,7 +23,7 @@ const ARC_BROAD    := 0.78540   # 45°
 const ARC_REAR     := 1.57080   # 90°
 const ARC_OMNI     := 3.15
 
-const DAMAGE_SCALE  := 0.08
+const DAMAGE_SCALE  := 0.10
 const MISSILE_SPEED := 380.0
 const MISSILE_TURN  := 3.0
 const MISSILE_TTL   := 1.8
@@ -316,7 +316,7 @@ const WING_ORDNANCE := {
 	"FIGHTER":       [8,  20,  0],
 	"HEAVY_FIGHTER": [10, 24,  0],
 	"BOMBER":        [0,  16,  6],
-	"GUNSHIP":       [0,  36,  0],
+	"GUNSHIP":       [0,  48,  0],
 	"SHUTTLE":       [0,   0,  0],
 	"RECON":         [6,  14,  0],
 	"FRIGATE":       [0,   0,  0],

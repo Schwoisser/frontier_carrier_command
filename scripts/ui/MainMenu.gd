@@ -1,0 +1,394 @@
+extends Node2D
+
+# ---------------------------------------------------------------------------
+# Layout constants — mirrors `Frontier Carrier Command UI.html`
+# ---------------------------------------------------------------------------
+const SCREEN_W := 1280.0
+const SCREEN_H := 720.0
+const CENTER   := Vector2(640.0, 360.0)
+
+# Palette — same vocabulary as BaseScreen.gd
+const C_BG          := Color(0.04, 0.06, 0.10)
+const C_BG_DEEP     := Color(0.02, 0.03, 0.06)
+const C_GRID        := Color(0.08, 0.15, 0.12)
+const C_GRID_FAINT  := Color(0.05, 0.10, 0.08)
+const C_HEADER      := Color(0.24, 0.40, 0.32)
+const C_DIM         := Color(0.35, 0.52, 0.43)
+const C_TEXT        := Color(0.65, 0.88, 0.75)
+const C_ACCENT      := Color(0.22, 0.92, 0.48)
+const C_ACCENT_HOT  := Color(0.28, 1.00, 0.55)
+const C_DANGER      := Color(0.92, 0.22, 0.22)
+const C_DANGER_BDR  := Color(0.60, 0.20, 0.20)
+const C_DANGER_TEXT := Color(1.00, 0.46, 0.46)
+
+# Button geometry — three stacked
+const BTN_W      := 480.0
+const BTN_H      := 60.0
+const BTN_GAP    := 14.0
+const BTN_TOP_Y  := 360.0
+const BTN_X      := (SCREEN_W - BTN_W) * 0.5
+const BTN_PAD_L  := 80.0       # chevron + label start
+const BTN_STRIPE := 4.0
+
+const CONFIRM_MS    := 4000     # overwrite confirm window
+const LOAD_FLASH_MS := 1800     # "LOAD FAILED" flash duration
+
+enum BtnId { NEW_GAME, LOAD_GAME, EXIT }
+
+# ---------------------------------------------------------------------------
+# State
+# ---------------------------------------------------------------------------
+var _btn_rects: Array[Rect2] = [Rect2(), Rect2(), Rect2()]
+var _hover_idx: int = -1
+var _confirm_until: int = 0       # msec
+var _load_failed_until: int = 0   # msec
+var _sweep_angle: float = 0.0
+var _pulse: float = 0.0
+
+
+func _ready() -> void:
+	set_process_input(true)
+
+
+func _process(delta: float) -> void:
+	_sweep_angle = fmod(_sweep_angle + delta * (TAU / 9.0), TAU)
+	_pulse = fmod(_pulse + delta * 1.6, TAU)
+	queue_redraw()
+
+
+# ---------------------------------------------------------------------------
+# Draw
+# ---------------------------------------------------------------------------
+func _draw() -> void:
+	var font := ThemeDB.fallback_font
+
+	# Background — flat then faint center vignette
+	draw_rect(Rect2(0, 0, SCREEN_W, SCREEN_H), C_BG_DEEP)
+	for r: float in [520.0, 380.0, 260.0]:
+		var a: float = 0.06 + (520.0 - r) / 520.0 * 0.05
+		draw_circle(CENTER, r, Color(0.05, 0.09, 0.15, a))
+
+	_draw_grid()
+	_draw_radar_rings()
+	_draw_radar_sweep()
+	_draw_corner_brackets()
+	_draw_title(font)
+	_draw_buttons(font)
+	_draw_footer(font)
+	_draw_load_failed(font)
+
+
+func _draw_grid() -> void:
+	# Coarse grid — every 80px
+	var gx := 80.0
+	while gx < SCREEN_W:
+		draw_line(Vector2(gx, 0), Vector2(gx, SCREEN_H), C_GRID_FAINT, 1.0)
+		gx += 80.0
+	var gy := 80.0
+	while gy < SCREEN_H:
+		draw_line(Vector2(0, gy), Vector2(SCREEN_W, gy), C_GRID_FAINT, 1.0)
+		gy += 80.0
+	# Center cross — slightly brighter
+	draw_line(Vector2(CENTER.x, 0), Vector2(CENTER.x, SCREEN_H),
+		Color(C_GRID.r, C_GRID.g, C_GRID.b, 0.6), 1.0)
+	draw_line(Vector2(0, CENTER.y), Vector2(SCREEN_W, CENTER.y),
+		Color(C_GRID.r, C_GRID.g, C_GRID.b, 0.6), 1.0)
+
+
+func _draw_radar_rings() -> void:
+	var col := Color(C_GRID.r, C_GRID.g, C_GRID.b, 0.55)
+	draw_arc(CENTER, 120.0, 0.0, TAU, 96, col, 1.0)
+	draw_arc(CENTER, 220.0, 0.0, TAU, 96, col, 1.0)
+	# Dashed ring at 320 — emulate via short arc segments
+	_draw_dashed_ring(320.0, 3.0, 5.0, col)
+	# Faint outer dashed ring
+	_draw_dashed_ring(420.0, 2.0, 8.0, Color(col.r, col.g, col.b, 0.4))
+
+
+func _draw_dashed_ring(radius: float, dash_arc_deg: float, gap_arc_deg: float, col: Color) -> void:
+	var step := deg_to_rad(dash_arc_deg + gap_arc_deg)
+	var on   := deg_to_rad(dash_arc_deg)
+	var a := 0.0
+	while a < TAU:
+		draw_arc(CENTER, radius, a, a + on, 6, col, 1.0)
+		a += step
+
+
+func _draw_radar_sweep() -> void:
+	# Wedge from center spanning ~80° trailing the arm.
+	var arm_len := 420.0
+	var arm := Vector2.RIGHT.rotated(_sweep_angle) * arm_len
+	# Filled wedge (cheap fan of segments) for the gradient feel.
+	var slices := 28
+	var span_deg := 80.0
+	var span := deg_to_rad(span_deg)
+	var step := span / slices
+	for i in slices:
+		var t0 := _sweep_angle - step * (i + 1)
+		var t1 := _sweep_angle - step * i
+		var alpha: float = 0.32 * (1.0 - float(i) / slices)
+		var pts := PackedVector2Array([
+			CENTER,
+			CENTER + Vector2.RIGHT.rotated(t0) * arm_len,
+			CENTER + Vector2.RIGHT.rotated(t1) * arm_len,
+		])
+		draw_colored_polygon(pts, Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, alpha))
+	# Bright leading edge
+	draw_line(CENTER, CENTER + arm, Color(C_ACCENT_HOT.r, C_ACCENT_HOT.g, C_ACCENT_HOT.b, 0.85), 1.0)
+	# A few static distant blips for life
+	var blips := [Vector2(940, 180), Vector2(240, 500), Vector2(380, 170), Vector2(1080, 540)]
+	for p: Vector2 in blips:
+		draw_circle(p, 1.6, C_HEADER)
+
+
+func _draw_corner_brackets() -> void:
+	var len := 36.0
+	var pad := 18.0
+	var col := Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.85)
+	# top-left
+	draw_line(Vector2(pad, pad), Vector2(pad + len, pad), col, 1.0)
+	draw_line(Vector2(pad, pad), Vector2(pad, pad + len), col, 1.0)
+	# top-right
+	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad - len, pad), col, 1.0)
+	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad, pad + len), col, 1.0)
+	# bottom-left
+	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad + len, SCREEN_H - pad), col, 1.0)
+	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad, SCREEN_H - pad - len), col, 1.0)
+	# bottom-right
+	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad - len, SCREEN_H - pad), col, 1.0)
+	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad, SCREEN_H - pad - len), col, 1.0)
+
+
+func _draw_title(font: Font) -> void:
+	var eyebrow := "// CLASSIFIED  //  SECTOR COMMAND  //  ALPHA-7"
+	var ey_size := font.get_string_size(eyebrow, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	draw_string(font, Vector2((SCREEN_W - ey_size.x) * 0.5, 96.0),
+		eyebrow, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_HEADER)
+
+	# Title — three accent words separated by dim slashes
+	var words := ["FRONTIER", "/", "CARRIER", "/", "COMMAND"]
+	var word_cols := [C_ACCENT_HOT, C_HEADER, C_ACCENT_HOT, C_HEADER, C_ACCENT_HOT]
+	var title_size := 56
+	var gap := 18.0
+	var widths: Array[float] = []
+	var total := 0.0
+	for w: String in words:
+		var sz: float = font.get_string_size(w, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x
+		widths.append(sz)
+		total += sz
+	total += gap * (words.size() - 1)
+	var tx: float = (SCREEN_W - total) * 0.5
+	var ty := 168.0
+	for i in words.size():
+		draw_string(font, Vector2(tx, ty), words[i],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, word_cols[i])
+		tx += widths[i] + gap
+
+	var sub := "TACTICAL OPERATIONS  ::  DYNAMIC CAMPAIGN  ::  v0.42"
+	var sub_size := font.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	draw_string(font, Vector2((SCREEN_W - sub_size.x) * 0.5, 210.0),
+		sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_DIM)
+
+	# Underline — gradient rule beneath subtitle
+	var ul_w := 540.0
+	var ul_x := (SCREEN_W - ul_w) * 0.5
+	var ul_y := 232.0
+	var seg := 36
+	for i in seg:
+		var t0: float = float(i) / seg
+		var t1: float = float(i + 1) / seg
+		var ramp := func(t: float) -> float:
+			if t < 0.2:    return t / 0.2
+			if t > 0.8:    return (1.0 - t) / 0.2
+			return 1.0
+		var a: float = 0.55 * ramp.call((t0 + t1) * 0.5)
+		draw_line(
+			Vector2(ul_x + ul_w * t0, ul_y),
+			Vector2(ul_x + ul_w * t1, ul_y),
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, a), 1.0)
+
+
+func _draw_buttons(font: Font) -> void:
+	var has_save := SaveManager.has_save()
+	for i in 3:
+		var rect := Rect2(BTN_X, BTN_TOP_Y + i * (BTN_H + BTN_GAP), BTN_W, BTN_H)
+		_btn_rects[i] = rect
+		_draw_button(font, i, rect, has_save)
+
+
+func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
+	var disabled := (idx == BtnId.LOAD_GAME and not has_save)
+	var hover := (_hover_idx == idx) and not disabled
+	var danger := (idx == BtnId.NEW_GAME and _confirm_armed())
+
+	var bg: Color
+	var bdr: Color
+	var stripe: Color
+	var text_col: Color
+	var label: String
+
+	match idx:
+		BtnId.NEW_GAME:  label = "NEW GAME"
+		BtnId.LOAD_GAME: label = "LOAD GAME"
+		BtnId.EXIT:      label = "EXIT"
+
+	if disabled:
+		bg = Color(C_BG.r, C_BG.g, C_BG.b, 0.7)
+		bdr = C_GRID
+		stripe = C_GRID
+		text_col = C_DIM
+		label = "%s   —   NO SAVE" % label
+	elif danger:
+		bg = Color(0.12, 0.04, 0.04, 0.85)
+		bdr = C_DANGER_BDR
+		stripe = C_DANGER
+		text_col = C_DANGER_TEXT
+		label = "OVERWRITE?  CLICK AGAIN"
+	elif hover:
+		bg = Color(0.10, 0.38, 0.22, 0.85)
+		bdr = C_ACCENT
+		stripe = C_ACCENT_HOT
+		text_col = C_ACCENT_HOT
+	else:
+		bg = Color(0.06, 0.22, 0.14, 0.55)
+		bdr = C_HEADER
+		stripe = C_ACCENT
+		text_col = C_ACCENT
+
+	draw_rect(rect, bg)
+	draw_rect(rect, bdr, false, 1.0)
+	# Left accent stripe
+	draw_rect(Rect2(rect.position.x, rect.position.y, BTN_STRIPE, rect.size.y), stripe)
+
+	# Chevron — small rotated square outline at left padding
+	var cx := rect.position.x + 32.0
+	var cy := rect.position.y + rect.size.y * 0.5
+	var ch_size := 6.0
+	var ch_col := stripe if not disabled else C_DIM
+	var p_top    := Vector2(cx, cy - ch_size)
+	var p_right  := Vector2(cx + ch_size, cy)
+	draw_line(p_top, p_right, ch_col, 1.0)
+	draw_line(p_right, Vector2(cx, cy + ch_size), ch_col, 1.0)
+
+	# Label
+	var label_size := 16
+	var label_y := rect.position.y + rect.size.y * 0.5 + 6.0
+	draw_string(font,
+		Vector2(rect.position.x + BTN_PAD_L, label_y),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, text_col)
+
+	# Right index marker
+	var idx_lbl := "0%d" % (idx + 1)
+	var idx_size := font.get_string_size(idx_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	draw_string(font,
+		Vector2(rect.position.x + rect.size.x - idx_size.x - 18.0, label_y - 1.0),
+		idx_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_HEADER)
+
+
+func _draw_footer(font: Font) -> void:
+	var fy := SCREEN_H - 26.0
+	var build := "FCC // BUILD 0.42.0 // GODOT 4.6"
+	draw_string(font, Vector2(60.0, fy), build,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_HEADER)
+
+	var status: String
+	var status_col := C_DIM
+	if SaveManager.has_save():
+		var mtime := FileAccess.get_modified_time(SaveManager.SAVE_PATH)
+		var dt := Time.get_datetime_dict_from_unix_time(mtime)
+		status = "LAST SAVE  %04d·%02d·%02d  ·  %02d:%02d" % [
+			dt.year, dt.month, dt.day, dt.hour, dt.minute
+		]
+		status_col = C_ACCENT
+	else:
+		status = "NO ACTIVE CAMPAIGN"
+		status_col = C_DIM
+
+	var status_size := font.get_string_size(status, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
+	draw_string(font, Vector2(SCREEN_W - 60.0 - status_size.x, fy),
+		status, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, status_col)
+
+
+func _draw_load_failed(font: Font) -> void:
+	if Time.get_ticks_msec() >= _load_failed_until:
+		return
+	var msg := "LOAD FAILED — SAVE FILE UNREADABLE"
+	var size := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	var x: float = (SCREEN_W - size.x) * 0.5
+	var y := BTN_TOP_Y + 3 * (BTN_H + BTN_GAP) + 16.0
+	draw_string(font, Vector2(x, y), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_DANGER_TEXT)
+
+
+# ---------------------------------------------------------------------------
+# Input
+# ---------------------------------------------------------------------------
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		var prev := _hover_idx
+		_hover_idx = -1
+		for i in 3:
+			if _btn_rects[i].has_point(event.position):
+				_hover_idx = i
+				break
+		if _hover_idx != prev:
+			queue_redraw()
+		return
+
+	if event is InputEventMouseButton and event.pressed \
+			and event.button_index == MOUSE_BUTTON_LEFT:
+		for i in 3:
+			if _btn_rects[i].has_point(event.position):
+				_activate(i)
+				return
+
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_ESCAPE:
+				if _confirm_armed():
+					_confirm_until = 0
+					queue_redraw()
+			KEY_ENTER, KEY_KP_ENTER:
+				_activate(BtnId.LOAD_GAME if SaveManager.has_save() else BtnId.NEW_GAME)
+			KEY_1: _activate(BtnId.NEW_GAME)
+			KEY_2: _activate(BtnId.LOAD_GAME)
+			KEY_3: _activate(BtnId.EXIT)
+
+
+func _activate(idx: int) -> void:
+	match idx:
+		BtnId.NEW_GAME:
+			_on_new_game()
+		BtnId.LOAD_GAME:
+			_on_load_game()
+		BtnId.EXIT:
+			SoundManager.ui_click()
+			get_tree().quit()
+
+
+func _on_new_game() -> void:
+	if SaveManager.has_save() and not _confirm_armed():
+		_confirm_until = Time.get_ticks_msec() + CONFIRM_MS
+		SoundManager.ui_click()
+		queue_redraw()
+		return
+	_confirm_until = 0
+	SoundManager.ui_click()
+	SaveManager.delete_save()
+	GameManager.new_campaign(30, randi())
+	get_node("/root/Main").go_to(GameManager.State.BASE)
+
+
+func _on_load_game() -> void:
+	if not SaveManager.has_save():
+		return
+	if SaveManager.load_game():
+		SoundManager.ui_click()
+		get_node("/root/Main").go_to(GameManager.State.BASE)
+	else:
+		SoundManager.failure()
+		_load_failed_until = Time.get_ticks_msec() + LOAD_FLASH_MS
+		queue_redraw()
+
+
+func _confirm_armed() -> bool:
+	return _confirm_until > 0 and Time.get_ticks_msec() < _confirm_until

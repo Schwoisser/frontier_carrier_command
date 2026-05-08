@@ -2,7 +2,6 @@ extends Node2D
 
 const MissionBadge   = preload("res://scripts/ui/MissionBadge.gd")
 const UIChrome       = preload("res://scripts/ui/UIChrome.gd")
-const PilotPortrait  = preload("res://scripts/ui/PilotPortrait.gd")
 
 # ---------------------------------------------------------------------------
 # Layout constants
@@ -32,8 +31,13 @@ var _mission_options: Array[MissionData] = []
 var _selected_idx: int = 0
 var _btn_rect     := Rect2(0, 0, 0, 0)
 var _btn_hovered  := false
-var _btn_new_game := Rect2(0, 0, 0, 0)
-var _btn_ng_hover := false
+var _btn_save_rect  := Rect2(0, 0, 0, 0)
+var _btn_save_hover := false
+var _btn_menu_rect  := Rect2(0, 0, 0, 0)
+var _btn_menu_hover := false
+var _save_flash_until: int = 0      # msec — show "SAVED" until this time
+
+const SAVE_FLASH_MS := 1500
 # Clickable card rects (one per mission option) — set during _draw, read in _input.
 var _card_rects: Array[Rect2] = []
 var _hover_card_idx: int = -1
@@ -52,10 +56,10 @@ func _process(delta: float) -> void:
 
 
 func _ready() -> void:
-	# Try to resume a saved campaign; fall back to a fresh one
-	if WarStateManager.sectors.is_empty():
-		if not SaveManager.load_game():
-			GameManager.new_campaign(30, randi())
+	# Campaign creation/load is owned by MainMenu now. Reaching BaseScreen
+	# without a live campaign is a programming error.
+	assert(not WarStateManager.sectors.is_empty(),
+		"BaseScreen entered without an active campaign — must come via MainMenu")
 
 	_mission_options = MissionGenerator.generate_mission_set(3)
 	_selected_idx = 0
@@ -113,37 +117,62 @@ func _draw() -> void:
 	ry = _resbar(font, px, ry, pw, "AMMO",      GameManager.munitions)
 	y += res_h + 6
 
-	# ── WING ROSTER panel ────────────────────────────────────────────────
-	var roster_count: int = GameManager.wings.size()
-	var roster_h: float = 22.0 + float(roster_count) * 28.0 + 6.0
-	_draw_panel_chrome(px, y, pw, roster_h)
-	_draw_kv_band(px, y, pw, "WING ROSTER")
-	var wy := y + 22.0
-	for w: WingData in GameManager.wings:
-		_draw_roster_row(font, px, wy, pw, w)
-		wy += 28
-	y += roster_h + 6
-
 	# ── MISSION OPTIONS ───────────────────────────────────────────────────
 	if not _mission_options.is_empty():
 		y = _draw_mission_options(y, font)
 
-	# ── NEW GAME button (fixed bottom of panel) ──────────────────────────
-	_btn_new_game = Rect2(PANEL_X, SCREEN_H - 32, PANEL_W - 4, 26)
-	var ng_bg  := Color(0.12, 0.04, 0.04) if _btn_ng_hover else Color(0.07, 0.03, 0.03)
-	var ng_bdr := Color(0.60, 0.18, 0.18) if _btn_ng_hover else Color(0.30, 0.10, 0.10)
-	draw_rect(_btn_new_game, ng_bg)
-	draw_rect(_btn_new_game, ng_bdr, false, 1.0)
-	# Left danger stripe
-	draw_rect(Rect2(_btn_new_game.position.x, _btn_new_game.position.y,
-		2.0, _btn_new_game.size.y),
-		Color(0.60, 0.18, 0.18))
-	var ng_lbl := "[ NEW GAME ]"
-	var ng_size := font.get_string_size(ng_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-	var ng_lx: float = PANEL_X + (PANEL_W - 4) * 0.5 - ng_size.x * 0.5
-	draw_string(font, Vector2(ng_lx, SCREEN_H - 14),
-		ng_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
-		Color(0.80, 0.35, 0.35) if _btn_ng_hover else Color(0.50, 0.22, 0.22))
+	# ── SECTOR INTEL ─────────────────────────────────────────────────────
+	y = _draw_sector_intel(y, font)
+
+	# ── SAVE GAME / EXIT TO MENU buttons (fixed bottom of panel) ─────────
+	var strip_w := PANEL_W - 4
+	var half := (strip_w - 4.0) * 0.5
+	_btn_save_rect = Rect2(PANEL_X, SCREEN_H - 32, half, 26)
+	_btn_menu_rect = Rect2(PANEL_X + half + 4.0, SCREEN_H - 32, half, 26)
+
+	var save_flashing := Time.get_ticks_msec() < _save_flash_until
+
+	# SAVE GAME — radar green
+	var sv_bg: Color
+	var sv_bdr: Color
+	var sv_text: Color
+	if save_flashing:
+		sv_bg = Color(0.10, 0.38, 0.22, 0.85)
+		sv_bdr = C_BTN_BORDER
+		sv_text = C_BTN_TEXT
+	elif _btn_save_hover:
+		sv_bg = C_BTN_HOVER
+		sv_bdr = C_BTN_BORDER
+		sv_text = C_BTN_TEXT
+	else:
+		sv_bg = C_BTN_IDLE
+		sv_bdr = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, 0.6)
+		sv_text = C_ACCENT
+	draw_rect(_btn_save_rect, sv_bg)
+	draw_rect(_btn_save_rect, sv_bdr, false, 1.0)
+	draw_rect(Rect2(_btn_save_rect.position.x, _btn_save_rect.position.y,
+		2.0, _btn_save_rect.size.y), C_BTN_BORDER)
+	var sv_lbl := "[ SAVED ]" if save_flashing else "[ SAVE GAME ]"
+	var sv_size := font.get_string_size(sv_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	draw_string(font, Vector2(
+			_btn_save_rect.position.x + (_btn_save_rect.size.x - sv_size.x) * 0.5,
+			SCREEN_H - 14),
+		sv_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, sv_text)
+
+	# EXIT TO MENU — neutral
+	var em_bg: Color  = Color(0.06, 0.10, 0.08, 0.85) if _btn_menu_hover else Color(0.04, 0.07, 0.06, 0.85)
+	var em_bdr: Color = C_DIM if _btn_menu_hover else C_BORDER
+	var em_text: Color = C_TEXT if _btn_menu_hover else C_DIM
+	draw_rect(_btn_menu_rect, em_bg)
+	draw_rect(_btn_menu_rect, em_bdr, false, 1.0)
+	draw_rect(Rect2(_btn_menu_rect.position.x, _btn_menu_rect.position.y,
+		2.0, _btn_menu_rect.size.y), C_DIM)
+	var em_lbl := "[ EXIT TO MENU ]"
+	var em_size := font.get_string_size(em_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	draw_string(font, Vector2(
+			_btn_menu_rect.position.x + (_btn_menu_rect.size.x - em_size.x) * 0.5,
+			SCREEN_H - 14),
+		em_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, em_text)
 
 
 func _draw_mission_options(y: float, font: Font) -> float:
@@ -252,19 +281,164 @@ func _draw_mission_options(y: float, font: Font) -> float:
 	return y
 
 
+const FLEET_CLASSES := [
+	["frigates",         "F"],
+	["destroyers",       "D"],
+	["cruisers",         "C"],
+	["support_carriers", "S"],
+	["carriers",         "K"],
+]
+
+
+func _draw_sector_intel(y: float, font: Font) -> float:
+	var sectors: Array = WarStateManager.sectors
+	var idx: int = _map.selected_idx if _map else -1
+	if idx < 0 or idx >= sectors.size():
+		return y
+	var s: SectorData = sectors[idx]
+
+	var px := PANEL_X - 4
+	var pw := PANEL_W + 4
+	var panel_h := 144.0
+
+	_draw_panel_chrome(px, y, pw, panel_h)
+	_draw_kv_band(px, y, pw, "SECTOR INTEL")
+
+	# Row 1: sector name (left) + scan-status pill (right)
+	var row_y := y + 32.0
+	draw_string(font, Vector2(px + 12, row_y),
+		s.sector_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
+	var pill := "SCANNED" if s.scanned else "NO INTEL"
+	var pill_col: Color = C_ACCENT if s.scanned else C_WARN
+	if not s.scanned and s.control == SectorData.SectorControl.ENEMY:
+		pill_col = C_DANGER
+	var pill_size := font.get_string_size(pill, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+	var pill_w := pill_size.x + 12.0
+	var pill_x: float = px + pw - 12.0 - pill_w
+	var pill_rect := Rect2(pill_x, row_y - 10.0, pill_w, 14.0)
+	draw_rect(pill_rect, Color(pill_col.r, pill_col.g, pill_col.b, 0.10))
+	draw_rect(pill_rect, pill_col, false, 1.0)
+	draw_string(font, Vector2(pill_x + 6.0, row_y),
+		pill, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pill_col)
+
+	# Row 2: control · strategic value
+	row_y += 14.0
+	var ctrl_col: Color = _control_color(s.control)
+	draw_string(font, Vector2(px + 12, row_y),
+		"%s · SV %d" % [s.control_label(), s.strategic_value],
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ctrl_col)
+
+	# Row 3: column headers
+	row_y += 16.0
+	var col_w: float = (pw - 24.0) * 0.5
+	var col_friendly_x: float = px + 12.0
+	var col_enemy_x: float = px + 12.0 + col_w
+	draw_string(font, Vector2(col_friendly_x, row_y),
+		"FRIENDLY", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+	draw_string(font, Vector2(col_enemy_x, row_y),
+		"ENEMY", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DANGER)
+	# Faint vertical divider between columns
+	draw_line(
+		Vector2(col_enemy_x - 6.0, row_y - 10.0),
+		Vector2(col_enemy_x - 6.0, row_y + 70.0),
+		C_BORDER, 1.0)
+
+	# Rows 4–8: per-class fleet rosters
+	row_y += 12.0
+	if s.enemy_intel_visible():
+		_draw_fleet_column(font, col_friendly_x, row_y, s.friendly_fleet, C_TEXT)
+		_draw_fleet_column(font, col_enemy_x,    row_y, s.enemy_fleet,    C_TEXT)
+	else:
+		_draw_fleet_column(font, col_friendly_x, row_y, s.friendly_fleet, C_TEXT)
+		_draw_recon_required(col_enemy_x, row_y, col_w - 12.0, font)
+
+	return y + panel_h + 6.0
+
+
+func _draw_fleet_column(font: Font, x: float, y_top: float,
+		fleet: Dictionary, value_col: Color) -> void:
+	var row_h := 14.0
+	for i in FLEET_CLASSES.size():
+		var key: String = FLEET_CLASSES[i][0]
+		var glyph: String = FLEET_CLASSES[i][1]
+		var count: int = int(fleet.get(key, 0))
+		var ry: float = y_top + float(i) * row_h
+		# Glyph badge: 12-px square with class letter
+		var badge := Rect2(x, ry - 10.0, 14.0, 12.0)
+		var glyph_col: Color = C_DIM if count == 0 else value_col
+		draw_rect(badge, Color(glyph_col.r, glyph_col.g, glyph_col.b, 0.10))
+		draw_rect(badge, glyph_col, false, 0.9)
+		draw_string(font, Vector2(x + 4.0, ry),
+			glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, glyph_col)
+		# Count + dotted leader
+		var label: String = "—" if count == 0 else str(count)
+		var lbl_col: Color = C_DIM if count == 0 else value_col
+		draw_string(font, Vector2(x + 22.0, ry),
+			label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, lbl_col)
+
+
+func _draw_recon_required(x: float, y_top: float, w: float, font: Font) -> void:
+	var box := Rect2(x, y_top - 8.0, w, 5.0 * 14.0 - 4.0)
+	# Dashed border to signal "no intel" without being noisy
+	_dashed_rect(box, C_WARN, 3.0, 3.0)
+	var msg := "REQUIRES RECON"
+	var sz := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+	draw_string(font, Vector2(box.position.x + (box.size.x - sz.x) * 0.5,
+		box.position.y + box.size.y * 0.5 + 3.0),
+		msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_WARN)
+
+
+func _dashed_rect(r: Rect2, col: Color, dash: float, gap: float) -> void:
+	var pts := [
+		[r.position, r.position + Vector2(r.size.x, 0)],
+		[r.position + Vector2(r.size.x, 0), r.position + r.size],
+		[r.position + r.size, r.position + Vector2(0, r.size.y)],
+		[r.position + Vector2(0, r.size.y), r.position],
+	]
+	for p in pts:
+		_dashed_line(p[0], p[1], col, 1.0, dash, gap)
+
+
+func _dashed_line(a: Vector2, b: Vector2, col: Color,
+		width: float, dash: float, gap: float) -> void:
+	var total := a.distance_to(b)
+	if total < 1.0:
+		return
+	var dir := (b - a) / total
+	var t := 0.0
+	var on := true
+	while t < total:
+		var seg: float = dash if on else gap
+		if on:
+			draw_line(a + dir * t, a + dir * minf(t + seg, total), col, width)
+		t += seg
+		on = !on
+
+
+func _control_color(control: int) -> Color:
+	match control:
+		SectorData.SectorControl.FRIENDLY:  return C_ACCENT
+		SectorData.SectorControl.CONTESTED: return C_WARN
+		SectorData.SectorControl.ENEMY:     return C_DANGER
+	return C_TEXT
+
+
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var was_m := _btn_hovered
-		var was_n := _btn_ng_hover
+		var was_s := _btn_save_hover
+		var was_e := _btn_menu_hover
 		var was_h := _hover_card_idx
-		_btn_hovered  = _btn_rect.has_point(event.position)
-		_btn_ng_hover = _btn_new_game.has_point(event.position)
+		_btn_hovered    = _btn_rect.has_point(event.position)
+		_btn_save_hover = _btn_save_rect.has_point(event.position)
+		_btn_menu_hover = _btn_menu_rect.has_point(event.position)
 		_hover_card_idx = -1
 		for i in _card_rects.size():
 			if _card_rects[i].has_point(event.position):
 				_hover_card_idx = i
 				break
-		if was_m != _btn_hovered or was_n != _btn_ng_hover or was_h != _hover_card_idx:
+		if was_m != _btn_hovered or was_s != _btn_save_hover \
+				or was_e != _btn_menu_hover or was_h != _hover_card_idx:
 			queue_redraw()
 
 	if event is InputEventMouseButton and event.pressed \
@@ -283,23 +457,28 @@ func _input(event: InputEvent) -> void:
 		if _btn_rect.has_point(event.position) and _current_mission() != null:
 			_accept_mission()
 			return
-		if _btn_new_game.has_point(event.position):
-			_start_new_game()
+		if _btn_save_rect.has_point(event.position):
+			_on_save_game()
+			return
+		if _btn_menu_rect.has_point(event.position):
+			_on_exit_to_menu()
+			return
 
 
 func _on_sector_selected(idx: int) -> void:
 	queue_redraw()
 
 
-func _start_new_game() -> void:
-	SaveManager.delete_save()
-	GameManager.new_campaign(30, randi())
-	_mission_options = MissionGenerator.generate_mission_set(3)
-	_selected_idx = 0
-	var sel := _current_mission()
-	if sel and _map:
-		_map.set_selected(sel.target_sector_idx)
+func _on_save_game() -> void:
+	SaveManager.save_game()
+	_save_flash_until = Time.get_ticks_msec() + SAVE_FLASH_MS
+	SoundManager.ui_click()
 	queue_redraw()
+
+
+func _on_exit_to_menu() -> void:
+	SoundManager.ui_click()
+	get_node("/root/Main").go_to(GameManager.State.MENU)
 
 
 func _accept_mission() -> void:
@@ -356,50 +535,6 @@ func _resbar(font: Font, x: float, y: float, w: float,
 	draw_string(font, Vector2(x + w - 12 - p_size.x, y + 12),
 		pct_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, _pct_col(pct))
 	return y + 16.0
-
-
-# Roster row: 28 px tall, bay code + class · "callsign" + craft count
-func _draw_roster_row(font: Font, x: float, y: float, w: float, w_data: WingData) -> void:
-	var op := w_data.is_operational()
-	var alpha: float = 1.0 if op else 0.5
-	# Subtle row background
-	if not op:
-		draw_rect(Rect2(x + 4, y + 2, w - 8, 24),
-			Color(0.04, 0.06, 0.04, 0.6))
-
-	# §08 portrait monogram tile (16-px) at the row's left edge
-	PilotPortrait.draw(self, Vector2(x + 8, y + 6), w_data.pilot, 0.5)
-
-	# Bay code · class · "Callsign"
-	var bay_code := "B%d" % w_data.bay_index
-	var pilot_str := "—"
-	if w_data.pilot:
-		pilot_str = "\"%s\"" % w_data.pilot.callsign
-	var line := "%s · %s · %s" % [bay_code, w_data.type_label(), pilot_str]
-	draw_string(font, Vector2(x + 32, y + 12),
-		line, HORIZONTAL_ALIGNMENT_LEFT, w - 130, 11,
-		Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, alpha))
-
-	# Craft count + model (right-aligned)
-	var rstr := "%d× [%s]" % [w_data.craft_count, w_data.model_label()]
-	var r_size := font.get_string_size(rstr, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
-	draw_string(font, Vector2(x + w - 12 - r_size.x, y + 12),
-		rstr, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-		Color(C_DIM.r, C_DIM.g, C_DIM.b, alpha))
-
-	# Pilot status sub-line
-	var sub := ""
-	var sub_col := C_DIM
-	if w_data.pilot:
-		var p: PilotData = w_data.pilot
-		sub = "Sk%d  %s  K%d" % [p.skill_level, p.status_label(), p.kills]
-		if not p.is_available():
-			sub_col = C_WARN
-	else:
-		sub = "— NO PILOT —"
-		sub_col = C_DANGER
-	draw_string(font, Vector2(x + 32, y + 24),
-		sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, sub_col)
 
 
 func _diff_col(diff: int) -> Color:

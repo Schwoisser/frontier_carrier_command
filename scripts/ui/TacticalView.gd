@@ -2,6 +2,7 @@ extends Node2D
 
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
+const Weapons = preload("res://scripts/data/Weapons.gd")
 
 # =============================================================================
 #  TacticalView — real-time RTS combat layer
@@ -57,28 +58,38 @@ const DOCK_RANGE := 45.0
 #   ENEMY_STATS [speed, attack_power, defense, attack_range,
 #                detect_range, patrol_radius, accel, turn_rate]
 #   WING_STATS  [speed, attack_power_base, defense, attack_range,
-#                accel, turn_rate]
+#                accel, turn_rate, detect_range]
 # accel  — units/s² that velocity ramps toward facing*speed
 # turn_rate — radians/s cap on |Δfacing| per second
+# detect_range — fog-of-war reveal radius (also drives ESCORT/INTERCEPT spotting)
 # ---------------------------------------------------------------------------
 const ENEMY_STATS := {
-	"carrier":   [  0.0, 0.90, 0.85, 180.0,   0.0,  10.0,   0.0, 0.15 ],
-	"cruiser":   [ 35.0, 0.80, 0.65, 220.0, 320.0, 100.0,  20.0, 0.30 ],
-	"destroyer": [ 75.0, 0.60, 0.40, 155.0, 420.0, 220.0,  80.0, 0.55 ],
-	"frigate":   [100.0, 0.40, 0.25, 110.0, 460.0, 350.0, 150.0, 0.85 ],
+	"carrier":         [  0.0, 0.90, 0.85, 180.0,   0.0,  10.0,   0.0, 0.15 ],
+	"support_carrier": [ 22.0, 0.65, 0.70, 200.0,   0.0,  60.0,  14.0, 0.20 ],
+	"cruiser":         [ 35.0, 0.80, 0.65, 220.0, 320.0, 100.0,  20.0, 0.30 ],
+	"destroyer":       [ 75.0, 0.60, 0.40, 155.0, 420.0, 220.0,  80.0, 0.55 ],
+	"frigate":         [100.0, 0.40, 0.25, 110.0, 460.0, 350.0, 150.0, 0.85 ],
 }
 const WING_STATS := {
-	"SCOUT":         [230.0, 0.25, 0.20,  90.0, 700.0, 4.00 ],
-	"FIGHTER":       [175.0, 0.55, 0.30, 120.0, 500.0, 3.50 ],
-	"HEAVY_FIGHTER": [145.0, 0.72, 0.38, 140.0, 380.0, 3.00 ],
-	"BOMBER":        [115.0, 1.30, 0.18, 105.0, 220.0, 1.80 ],
-	"GUNSHIP":       [105.0, 0.65, 0.52, 130.0, 220.0, 2.20 ],
-	"SHUTTLE":       [135.0, 0.10, 0.20,  60.0, 280.0, 2.50 ],
-	"RECON":         [260.0, 0.28, 0.18, 100.0, 700.0, 4.00 ],
-	"FRIGATE":       [ 90.0, 0.55, 0.40, 155.0,  60.0, 0.70 ],
-	"DESTROYER":     [ 70.0, 0.72, 0.58, 175.0,  40.0, 0.50 ],
-	"CRUISER":       [ 45.0, 1.10, 0.76, 205.0,  25.0, 0.35 ],
+	"SCOUT":         [260.0, 0.25, 0.20,  90.0, 800.0, 4.00, 1000.0 ],
+	"FIGHTER":       [175.0, 0.55, 0.35, 120.0, 500.0, 3.70,  500.0 ],
+	"HEAVY_FIGHTER": [145.0, 0.72, 0.50, 140.0, 380.0, 3.00,  500.0 ],
+	"BOMBER":        [120.0, 1.30, 0.55, 105.0, 300.0, 2.00,  500.0 ],
+	"GUNSHIP":       [100.0, 0.65, 0.62, 130.0, 220.0, 2.20,  500.0 ],
+	"SHUTTLE":       [135.0, 0.10, 0.20,  60.0, 280.0, 2.50,  500.0 ],
+	"RECON":         [270.0, 0.45, 0.25, 130.0, 720.0, 4.20,  800.0 ],
+	"FRIGATE":       [115.0, 0.55, 0.38, 155.0,  80.0, 0.90,  620.0 ],
+	"DESTROYER":     [ 90.0, 0.72, 0.58, 175.0,  55.0, 0.55,  500.0 ],
+	"CRUISER":       [ 40.0, 1.10, 0.82, 220.0,  22.0, 0.35,  500.0 ],
 }
+
+# Carrier-launched enemy small-craft tuning — applied to FIGHTER /
+# HEAVY_FIGHTER / BOMBER spawned via _new_enemy_wing. Enemy fighters
+# share player airframes (same WING_STATS / WEAPONS_TABLE / WING_ORDNANCE),
+# but their attack_power and defense are knocked down at spawn so a player
+# wing of equal craft count + a perked pilot consistently wins parity.
+const ENEMY_WING_ATK_MUL := 0.85
+const ENEMY_WING_DEF_MUL := 0.95
 
 # Safe distance for RECON wings on SCOUT order (just above max enemy detect range)
 const SCOUT_SAFE_DIST := 520.0
@@ -86,160 +97,26 @@ const SCOUT_SAFE_DIST := 520.0
 # ESCORT order: any visible enemy within this radius of the carrier is engaged
 const ESCORT_THREAT_RANGE := 600.0
 
-const DAMAGE_SCALE       := 0.08
+const DAMAGE_SCALE       := 0.10
 const REARM_TIME         := 12.0  # base dock time (ordnance reload at full health)
 const REPAIR_TIME_SCALE  := 48.0  # extra seconds added per 100 % damage taken
 
-# ── Firing arcs (radians, half-angle from arc_center) ────────────────────
-# Forward cannons use a narrow 25° cone (12.5° half), missiles a slightly
-# wider 35° cone, capital fore/aft turrets 60° (30° half), broadsides 90°.
-const ARC_NARROW   := 0.21817   # 12.5° — forward cannon half
-const ARC_MISSILE  := 0.30543   # 17.5° — missile launcher half
-const ARC_QUARTER  := 0.52360   # 30°   — capital fore/aft half
-const ARC_BROAD    := 0.78540   # 45°   — capital broadside half
-const ARC_REAR     := 1.57080   # 90°   — wing rear turret half (180° total)
-const ARC_OMNI     := 3.15      # ≥ π   — turret has no blind spot
-
-# Projectile motion
-const MISSILE_SPEED  := 380.0
-const MISSILE_TURN   := 3.0       # rad/s homing turn-rate cap
-const MISSILE_TTL    := 1.8
-const MISSILE_HIT_R  := 14.0
-const TORPEDO_SPEED  := 230.0
-const TORPEDO_TTL    := 3.0
-const TORPEDO_HIT_R  := 16.0
-const TRACER_LIFE    := 0.10
-
-# Ordnance loads  [missiles, ammo, torpedoes]  — 0 = not carried
-const WING_ORDNANCE: Dictionary = {
-	"SCOUT":         [4,  12,  0],
-	"FIGHTER":       [8,  20,  0],
-	"HEAVY_FIGHTER": [10, 24,  0],
-	"BOMBER":        [0,  16, 6],
-	"GUNSHIP":       [0,  36,  0],
-	"SHUTTLE":       [0,   0,  0],
-	"RECON":         [6,  14,  0],
-	"FRIGATE":       [0,   0,  0],   # capital — no WINCHESTER tracking
-	"DESTROYER":     [0,   0,  0],
-	"CRUISER":       [0,   0,  0],
-}
-
-# ---------------------------------------------------------------------------
-# Hardpoint table — per unit_type, an array of weapon definitions.
-# Each weapon dict (defaults filled by _make_weapons_for):
-#   kind:         "cannon" (hitscan) | "missile" | "torpedo"
-#   ordnance:     "ammo" | "missile" | "torpedo" | "none" (capital — never depletes)
-#   arc_center:   radians offset from forward (0=fore, PI=aft, ±PI/2 = port/star)
-#   arc_half:     half-angle in radians; >= PI is treated as omni
-#   range:        max engagement distance (world units)
-#   cd_max:       reload time in seconds
-#   damage_mul:   multiplier on attacker.attack_power roll (default 1.0)
-#   bias_capital: extra damage_mul vs capital-class targets (default 1.0)
-#   bias_fighter: extra damage_mul vs fighter-class targets (default 1.0)
-#   hp_x, hp_y:   SVG-space hardpoint anchor (for muzzle flash; default 0,0)
-# ---------------------------------------------------------------------------
-const WEAPONS_TABLE: Dictionary = {
-	# ── Player wings ───────────────────────────────────────────────────────
-	"SCOUT": [
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 110.0, "cd_max": 0.45, "damage_mul": 0.55, "hp_y": -3.0},
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 220.0, "cd_max": 3.5,  "damage_mul": 1.0,  "hp_y": -3.0},
-	],
-	"FIGHTER": [
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 130.0, "cd_max": 0.45, "damage_mul": 0.6, "hp_y": -4.0},
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 230.0, "cd_max": 3.0,  "damage_mul": 1.0, "hp_y": -4.0},
-	],
-	"HEAVY_FIGHTER": [
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 150.0, "cd_max": 0.40, "damage_mul": 0.7, "hp_y": -5.0},
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 240.0, "cd_max": 2.8,  "damage_mul": 1.0, "hp_y": -5.0},
-		# Rear turret — light defensive cannon, 180° rear arc
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 120.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_y":  4.0},
-	],
-	"BOMBER": [
-		# Heavy forward cannon — anti-capital bias (penetrates armor)
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 170.0, "cd_max": 0.7,  "damage_mul": 0.85, "bias_capital": 1.6, "hp_y": -6.0},
-		# Torpedo — long range, heavy, narrow arc
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": 0.17453,     "range": 280.0, "cd_max": 5.5,  "damage_mul": 1.0,  "bias_capital": 1.3, "hp_y": -6.0},
-		# Rear turret — light, anti-fighter bias
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 110.0, "cd_max": 0.65, "damage_mul": 0.35, "bias_fighter": 1.5, "hp_y":  6.0},
-	],
-	"GUNSHIP": [
-		# 4 omni turrets at corners — covers any direction
-		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x":  4.0, "hp_y": -2.0},
-		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -4.0, "hp_y": -2.0},
-		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x":  4.0, "hp_y":  2.0},
-		{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 130.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -4.0, "hp_y":  2.0},
-	],
-	"SHUTTLE": [],
-	"RECON": [
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 110.0, "cd_max": 0.55, "damage_mul": 0.55, "hp_y": -3.0},
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 200.0, "cd_max": 4.0,  "damage_mul": 1.0,  "hp_y": -3.0},
-	],
-	# ── Player capital wings (fore/aft, broadside blind on Frigate) ───────
-	"FRIGATE": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_BROAD, "range": 155.0, "cd_max": 0.9, "damage_mul": 0.7, "hp_y": -8.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,  "arc_half": ARC_BROAD, "range": 130.0, "cd_max": 1.0, "damage_mul": 0.5, "hp_y":  8.0},
-	],
-	"DESTROYER": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 175.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_y": -10.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,   "arc_half": ARC_BROAD,   "range": 175.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x":  6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 175.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 175.0, "cd_max": 1.0,  "damage_mul": 0.4,  "hp_y":  10.0},
-	],
-	"CRUISER": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 205.0, "cd_max": 1.0, "damage_mul": 0.55, "hp_y": -14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_y":  14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y":  6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 205.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y":  6.0},
-	],
-	# ── Enemy capitals (lowercase keys match unit_type) ───────────────────
-	"frigate": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_BROAD, "range": 110.0, "cd_max": 0.9, "damage_mul": 0.65, "hp_y": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,  "arc_half": ARC_BROAD, "range":  95.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_y":  6.0},
-	],
-	"destroyer": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 155.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_y": -8.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 155.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x":  5.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 155.0, "cd_max": 0.85, "damage_mul": 0.45, "hp_x": -5.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 155.0, "cd_max": 1.0,  "damage_mul": 0.4,  "hp_y":  8.0},
-	],
-	"cruiser": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 220.0, "cd_max": 1.0, "damage_mul": 0.55, "hp_y": -12.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_y":  12.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x": -8.0, "hp_y":  6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 220.0, "cd_max": 1.0, "damage_mul": 0.5,  "hp_x":  8.0, "hp_y":  6.0},
-	],
+# Enemy carrier-class hangar rosters (Phase 2 — wing-launching).
+# Composition mirrors the 2:1:1 ratio (fighters : heavies : bombers).
+# carrier         → 6 wings (3F / 2HF / 1B)
+# support_carrier → 4 wings (2F / 1HF / 1B)
+const ENEMY_HANGAR_COMPOSITION: Dictionary = {
 	"carrier": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_y": -14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_y":  14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x": -10.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 180.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x":  10.0},
+		["FIGHTER", 3], ["HEAVY_FIGHTER", 2], ["BOMBER", 1],
 	],
-	# Player carrier — keyed separately to differentiate from enemy "carrier"
-	"PLAYER_CARRIER": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_y": -14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_y":  14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x": -10.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 160.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x":  10.0},
+	"support_carrier": [
+		["FIGHTER", 2], ["HEAVY_FIGHTER", 1], ["BOMBER", 1],
 	],
-	# Defense station — 4 omni point-defense turrets (no rotation, fortified)
-	"station": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x":  6.0, "hp_y": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x": -6.0, "hp_y": -6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x":  6.0, "hp_y":  6.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 180.0, "cd_max": 0.9, "damage_mul": 0.5, "hp_x": -6.0, "hp_y":  6.0},
-	],
-	"transport": [],
 }
-
-# Carrier reload costs per full wing resupply (fraction of carrier stores)
-const RELOAD_ROCKETS     := 0.05
-const RELOAD_MUNITIONS   := 0.03
-const RELOAD_TORPS       := 0.06
-const FUEL_COST_RTB      := 0.01
+# Seconds between launches from the same hangar; staggers the wave.
+const ENEMY_LAUNCH_INTERVAL := 3.0
+# Hull threshold below which an enemy wing breaks off and RTBs to its parent.
+const ENEMY_WING_RTB_HULL := 0.30
 
 # ---------------------------------------------------------------------------
 # Wing orders
@@ -283,6 +160,11 @@ class TUnit:
 	var kills: int = 0
 	var initial_hull: float = 1.0
 
+	# Enemy carrier-launched wings: id of the parent carrier unit; -1 once feral
+	# (parent died). For enemy carriers themselves: countdown to next launch.
+	var parent_id: int = -1
+	var launch_cooldown: float = 0.0
+
 	# Ordnance — depleted per attack; 0 on irrelevant types
 	var missiles:   int = 0   # scout, fighter, heavy_fighter
 	var ammo:       int = 0   # scout, fighter, heavy_fighter, gunship, bomber
@@ -300,6 +182,12 @@ class TUnit:
 	var patrol_radius: float = 100.0
 	var patrol_angle: float = 0.0
 	var target_id: int = -1
+	# Hunter state (RECON missions): committed waypoint plus repath countdown
+	var search_waypoint:    Vector2 = Vector2.ZERO
+	var search_repath_timer: float  = 0.0
+	# BATTLE missions: when true, units fall back to "advance" instead of
+	# "patrol" after losing a target — keeps both fleets pushing forward.
+	var is_aggressive: bool = false
 
 	# Special roles
 	var is_station:      bool    = false
@@ -311,8 +199,77 @@ class TUnit:
 	# but seeks team-1 targets.
 	var is_npc_capital:  bool    = false
 
-	# Hardpoints — populated from WEAPONS_TABLE on spawn / relaunch
-	var weapons: Array = []   # Array[Dictionary] — see WEAPONS_TABLE for shape
+	# Lazy-baked per-unit constants. Both depend purely on flags / unit_type
+	# (set at spawn, never mutated), so we compute once on first read and reuse.
+	# Sentinels: int < 0 means "not computed", float < 0 means same.
+	var capital_cached:    int   = -1   # 0=false, 1=true
+
+	# Hardpoints — populated from Weapons.WEAPONS_TABLE on spawn / relaunch, then
+	# overlaid with WingData.weapon_choices variants in _populate_weapons.
+	var weapons: Array = []   # Array[Dictionary] — see Weapons.WEAPONS_TABLE for shape
+
+	# ── Pilot perks (baked at spawn from WingData.pilot.perks) ───────────
+	# Per-mission flags so combat hooks don't re-read GameManager.wings each
+	# frame. perk_*_used track one-shot perks that have already triggered.
+	var perk_ace_pilot:    bool = false
+	var perk_dead_eye:     bool = false
+	var perk_turn_fighter: bool = false
+	var perk_hunter:       bool = false
+	var perk_iron_gut:     bool = false
+	var perk_veteran:      bool = false
+	var perk_veteran_used:  bool = false
+	var perk_iron_gut_used: bool = false
+
+	# Capital captain perks (baked at spawn from wing.pilot.perks when is_captain).
+	var perk_damage_control: bool = false
+	var perk_veteran_crew:   bool = false
+
+	# Scout active sensor ping — one charge per sortie. Spent via KEY_P; spawns
+	# a _pings entry that briefly reveals every enemy inside PING_RADIUS.
+	var ping_charges: int = 0
+
+	# Heavy Fighter Dive Boost — one charge per sortie. Spent via KEY_B; sets
+	# speed_mul = DIVE_MULT until _mission_time exceeds dive_until. speed_mul
+	# is consumed inside _steer_toward to scale desired velocity.
+	var dive_charges: int = 0
+	var dive_until:   float = -1.0
+	var speed_mul:    float = 1.0
+
+	# Bomber Torpedo Salvo — one charge per sortie. Spent via KEY_T; force-fires
+	# every torpedo hardpoint at the bomber's current target, bypassing per-hp
+	# cooldowns. Each fired torpedo still consumes one from u.torpedoes.
+	var salvo_charges: int = 0
+
+	# Gunship Flak Cloud — one charge per sortie. Spent via KEY_F; force-fires
+	# every cannon and missile hardpoint at any in-range enemy in any quadrant
+	# (Gunship hardpoints are all omni). Bypasses cooldowns; ordnance still
+	# drains normally.
+	var flak_charges: int = 0
+
+	# Stealth Fighter Cloak — one charge per sortie. Spent via KEY_C; sets
+	# cloak_until = _mission_time + CLOAK_DURATION. While cloaked the wing is
+	# skipped by enemy target acquisition and in-flight missiles stop homing
+	# on it (they fly straight). Weapons still fire through cloak.
+	var cloak_charges: int = 0
+	var cloak_until:   float = -1.0
+
+	# Frigate Point-Defense Surge — capital ability. Spent via KEY_G; sets
+	# surge_until = _mission_time + CAP_SURGE_DURATION. While active every
+	# hardpoint cooldown is multiplied by CAP_SURGE_CD_MUL (faster RPM) and
+	# the omni missile rack force-fires. Charges refresh on mission spawn
+	# only — capitals don't RTB/relaunch.
+	var surge_charges: int = 0
+	var surge_until:   float = -1.0
+
+	# Cruiser Siege Mode — capital ability. Spent via KEY_Y; sets
+	# siege_until = _mission_time + CAP_SIEGE_DURATION. While active the
+	# cruiser is anchored (no movement), every cannon range is multiplied by
+	# CAP_SIEGE_RANGE_MUL, damage by CAP_SIEGE_DAMAGE_MUL, and cooldowns by
+	# CAP_SIEGE_CD_MUL. One charge per mission.
+	var siege_charges: int = 0
+	var siege_until:   float = -1.0
+	# Captain perk runtime flags (capital wings)
+	var perk_veteran_crew_used:   bool = false   # one-time damage absorb consumed
 
 	# Trail (scouts + fighters)
 	var trail: Array = []
@@ -346,6 +303,36 @@ var _flashes: Array = []
 var _explosions: Array = []   # [{pos, ttl, life, scale, capital, debris[]}]
 var _jump_flashes: Array = [] # [{pos, ttl, life}] — F8 jump-in flash
 
+# Active sensor pings (Scout ability). Each entry:
+#   {pos: Vector2, ttl: float, life: float}
+# While ttl > 0: the visual ring expands and any enemy within PING_RADIUS of
+# pos is force-added to _visible_enemy_ids, regardless of fog/nebula.
+var _pings: Array = []
+const PING_RADIUS   := 1500.0
+const PING_DURATION := 4.0
+
+# Heavy Fighter Dive Boost — speed multiplier and burn duration.
+const DIVE_MULT     := 1.6
+const DIVE_DURATION := 4.0
+
+# Stealth Fighter Cloak — duration in seconds. While active the wing is
+# untargetable by enemy fire and missiles already in flight lose their lock.
+const CLOAK_DURATION := 4.0
+
+# Frigate Point-Defense Surge — duration and CD multiplier. While active every
+# hardpoint cycles at CAP_SURGE_CD_MUL of base cd_max (lower = faster) and the
+# omni missile rack force-fires at any in-range target.
+const CAP_SURGE_DURATION := 5.0
+const CAP_SURGE_CD_MUL   := 0.4
+
+# Cruiser Siege Mode — anchor in place for CAP_SIEGE_DURATION, with weapon
+# range scaled by CAP_SIEGE_RANGE_MUL, damage by CAP_SIEGE_DAMAGE_MUL, and
+# cooldowns by CAP_SIEGE_CD_MUL. The cruiser cannot move while sieging.
+const CAP_SIEGE_DURATION   := 8.0
+const CAP_SIEGE_RANGE_MUL  := 1.4
+const CAP_SIEGE_DAMAGE_MUL := 1.5
+const CAP_SIEGE_CD_MUL     := 0.6
+
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
 # (impassable to capitals, traversable by small craft). Mission-only state.
 # Schema:
@@ -361,25 +348,28 @@ const ASTEROID_PUSH_MARGIN := 24.0   # extra repulsion buffer outside the field 
 # to WarStateManager via GameManager.return_to_base on RTB so the sector's
 # enemy_fleet decrements directly.
 var _enemy_killed_by_class: Dictionary = {
-	"frigates":   0,
-	"destroyers": 0,
-	"cruisers":   0,
-	"carriers":   0,
+	"frigates":         0,
+	"destroyers":       0,
+	"cruisers":         0,
+	"support_carriers": 0,
+	"carriers":         0,
 }
 const _ENEMY_TYPE_TO_CLASS := {
-	"frigate":   "frigates",
-	"destroyer": "destroyers",
-	"cruiser":   "cruisers",
-	"carrier":   "carriers",
+	"frigate":         "frigates",
+	"destroyer":       "destroyers",
+	"cruiser":         "cruisers",
+	"support_carrier": "support_carriers",
+	"carrier":         "carriers",
 }
 
 # Friendly NPC capital losses during BATTLE missions — reported back via
 # GameManager so the sector's friendly_fleet decrements like enemy kills do.
 var _friendly_killed_by_class: Dictionary = {
-	"frigates":   0,
-	"destroyers": 0,
-	"cruisers":   0,
-	"carriers":   0,
+	"frigates":         0,
+	"destroyers":       0,
+	"cruisers":         0,
+	"support_carriers": 0,
+	"carriers":         0,
 }
 
 # Cannon tracers — short fading lines from shooter to target at fire-time.
@@ -419,12 +409,20 @@ var _wave_timer:        float  = 0.0
 var _all_waves_spawned: bool   = false
 const WAVE_INTERVAL := 28.0
 
-# RECON scan zone
-var _scan_center:   Vector2 = Vector2.ZERO
-var _scan_radius:   float   = 200.0
-var _scan_progress: float   = 0.0
-var _scan_done:     bool    = false
-const SCAN_DURATION := 5.0
+# DEFEND depots — 2-3 supply depots scattered near the station. Lose if
+# more than half are destroyed (station death is also a fail). Boss wave
+# tags one cruiser as the command target — killing it ends the mission
+# in a victory immediately.
+var _depot_ids: Array[int] = []
+var _depot_initial_count: int = 0
+var _command_target_id: int = -1
+
+# RECON scan nodes — array of dicts {center, radius, progress, done}
+var _scan_nodes: Array = []
+var _scan_done:  bool  = false
+const SCAN_NODE_DURATION := 4.0  # per-node hold time; total ≈ 12s serial
+const SCAN_NODE_RADIUS   := 200.0
+const SEARCH_REPATH_INTERVAL := 8.0  # hunter ai_state repath cadence
 
 # Encounter / jump points
 var _jump_points: Array = []   # Array[Vector2]
@@ -443,6 +441,27 @@ var _btn_resupply     := Rect2()
 var _resupply_hover   := false
 var _resupply_msg     := ""
 var _resupply_msg_ttl := 0.0
+
+# Friendly retreat jump point — placed behind the carrier spawn. When the
+# carrier overlaps it, the [ RETREAT ▶ ] button activates and ends the
+# mission as a tactical withdrawal — treated as a non-success outcome,
+# but the player still gets 50% of the per-kill score (RETREAT_SCORE_MULT).
+var _retreat_jp: Vector2 = Vector2.ZERO
+const RETREAT_RADIUS := 90.0
+var _btn_retreat   := Rect2()
+var _retreat_hover := false
+var _retreated: bool = false
+const RETREAT_SCORE_MULT := 0.5
+
+# Per-class score awarded for capital kills (used on retreat for partial
+# credit). Mission-success score is unchanged: 100 * difficulty.
+const KILL_SCORE := {
+	"frigates":          10,
+	"destroyers":        25,
+	"cruisers":          60,
+	"support_carriers":  80,
+	"carriers":         150,
+}
 
 # Inspected enemy (right-click info tooltip)
 var _inspect_id := -1
@@ -508,6 +527,12 @@ func _process(delta: float) -> void:
 	if _mission_state == "active":
 		_mission_time += delta
 
+	# Expire any active Dive Boosts whose burn window has elapsed.
+	for unit: TUnit in _units.values():
+		if unit.speed_mul > 1.0 and unit.dive_until > 0.0 and _mission_time >= unit.dive_until:
+			unit.speed_mul = 1.0
+			unit.dive_until = -1.0
+
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
 			continue
@@ -517,30 +542,18 @@ func _process(delta: float) -> void:
 			_move_enemy(unit, delta)
 		unit.push_trail()
 
-	_apply_separation(delta)
+	_apply_hazard_pushback(delta)
 
 	_update_weapons(delta)
 	_advance_projectiles(delta)
 
-	# Decay tracers
-	_tracers = _tracers.filter(func(tr): return tr.ttl > 0.0)
-	for tr in _tracers:
-		tr.ttl -= delta
-
-	# Decay flashes
-	_flashes = _flashes.filter(func(f): return f.ttl > 0.0)
-	for f in _flashes:
-		f.ttl -= delta
-
-	# Decay explosions
-	_explosions = _explosions.filter(func(e): return e.ttl > 0.0)
-	for e in _explosions:
-		e.ttl -= delta
-
-	# Decay jump-in flashes (F8 — ~6-frame ≈ 0.10 s)
-	_jump_flashes = _jump_flashes.filter(func(j): return j.ttl > 0.0)
-	for j in _jump_flashes:
-		j.ttl -= delta
+	# Decay timed visual effects — single backwards pass per list,
+	# decrement-then-remove to avoid the per-frame .filter() allocation.
+	_decay_ttl_list(_tracers, delta)
+	_decay_ttl_list(_flashes, delta)
+	_decay_ttl_list(_explosions, delta)
+	_decay_ttl_list(_jump_flashes, delta)
+	_decay_ttl_list(_pings, delta)
 
 	# Decay carrier hit flash
 	if _carrier_hit_flash > 0.0:
@@ -553,21 +566,30 @@ func _process(delta: float) -> void:
 			_wave_timer = WAVE_INTERVAL
 			_spawn_next_wave()
 
-	# RECON scan progress
-	if _scan_center != Vector2.ZERO and not _scan_done:
-		var in_zone := false
-		for u in _units.values():
-			if u.team == 0 and u.is_wing and not u.docked and u.hull > 0.0:
-				if u.position.distance_to(_scan_center) <= _scan_radius:
-					in_zone = true
-					break
-		if in_zone:
-			_scan_progress = minf(_scan_progress + delta, SCAN_DURATION)
-			if _scan_progress >= SCAN_DURATION:
-				_scan_done = true
-				_notif("SCAN COMPLETE", 3.0)
-		else:
-			_scan_progress = maxf(0.0, _scan_progress - delta * 0.4)
+	# RECON scan progress (multi-node)
+	if not _scan_nodes.is_empty() and not _scan_done:
+		var all_done := true
+		for node in _scan_nodes:
+			if node["done"]:
+				continue
+			var in_zone := false
+			for u in _units.values():
+				if u.team == 0 and u.is_wing and not u.docked and u.hull > 0.0:
+					if u.position.distance_to(node["center"]) <= node["radius"]:
+						in_zone = true
+						break
+			if in_zone:
+				node["progress"] = minf(node["progress"] + delta, SCAN_NODE_DURATION)
+				if node["progress"] >= SCAN_NODE_DURATION:
+					node["done"] = true
+					_notif("NODE %d/3 SCANNED" % _nodes_done(), 2.5)
+			else:
+				node["progress"] = maxf(0.0, node["progress"] - delta * 0.4)
+			if not node["done"]:
+				all_done = false
+		if all_done:
+			_scan_done = true
+			_notif("SCAN COMPLETE", 3.0)
 
 	# Stealth encounter timer
 	if _jump_points.size() > 0 and _mission_state == "active":
@@ -581,13 +603,15 @@ func _process(delta: float) -> void:
 	if _notif_ttl > 0.0:
 		_notif_ttl -= delta
 
+	var carrier: TUnit = _units.get(_carrier_id) as TUnit
+
 	# Resupply dock check
-	if _transport_id in _units and _carrier_id in _units:
-		var tr: TUnit = _units[_transport_id]
-		if tr.hull > 0.0 and not _resupply_done:
-			if _units[_carrier_id].position.distance_to(tr.position) <= DOCK_RANGE:
+	var transport: TUnit = _units.get(_transport_id) as TUnit
+	if transport != null and carrier != null:
+		if transport.hull > 0.0 and not _resupply_done:
+			if carrier.position.distance_to(transport.position) <= DOCK_RANGE:
 				_do_resupply()
-		elif tr.hull <= 0.0 and not _resupply_done:
+		elif transport.hull <= 0.0 and not _resupply_done:
 			_resupply_msg     = "TRANSPORT DESTROYED"
 			_resupply_msg_ttl = 3.0
 
@@ -600,11 +624,22 @@ func _process(delta: float) -> void:
 			unit.dock_timer = maxf(0.0, unit.dock_timer - delta)
 			unit.hull = minf(1.0, unit.hull + unit.repair_rate * delta)
 
+	# DAMAGE_CONTROL captain perk — capital wings within range of the carrier
+	# regenerate hull while alive. Skips dead/docked wings (capitals don't dock).
+	if carrier != null:
+		var dc_r2: float = Weapons.CAP_REPAIR_RANGE * Weapons.CAP_REPAIR_RANGE
+		for unit: TUnit in _units.values():
+			if not unit.perk_damage_control or unit.hull <= 0.0 or unit.hull >= 1.0:
+				continue
+			if unit.position.distance_squared_to(carrier.position) > dc_r2:
+				continue
+			unit.hull = minf(1.0, unit.hull + Weapons.CAP_REPAIR_RATE * delta)
+
 	# Auto-scramble: if the carrier just took damage, launch every ready wing
 	if _scramble_cooldown > 0.0:
 		_scramble_cooldown = maxf(0.0, _scramble_cooldown - delta)
-	if _carrier_id in _units and _mission_state == "active":
-		var ch: float = (_units[_carrier_id] as TUnit).hull
+	if carrier != null and _mission_state == "active":
+		var ch: float = carrier.hull
 		if ch < _carrier_prev_hull - 0.0001:
 			_scramble_ready_wings()
 		_carrier_prev_hull = ch
@@ -629,38 +664,72 @@ func _update_visibility() -> void:
 	# Primary target is always revealed (mission objective)
 	if _primary_id in _units:
 		_visible_enemy_ids[_primary_id] = true
+
+	# Snapshot friendlies once with their per-unit constants precomputed:
+	# (position, detect_range², detect_range²·NEBULA_SENSOR_MULT², in_nebula).
+	# This collapses the previous E× F .values() allocation into a single
+	# friendly-side scan and lifts _in_nebula(friendly) out of the inner loop.
+	var f_pos:    PackedVector2Array = PackedVector2Array()
+	var f_dr2:    PackedFloat32Array = PackedFloat32Array()
+	var f_eff2:   PackedFloat32Array = PackedFloat32Array()
+	var f_in_neb: Array[bool]        = []
+	var neb_mult2 := NEBULA_SENSOR_MULT * NEBULA_SENSOR_MULT
+	for friendly: TUnit in _units.values():
+		if friendly.team != 0 or friendly.hull <= 0.0 or friendly.docked:
+			continue
+		if friendly.detect_range <= 0.0:
+			continue
+		var dr2 := friendly.detect_range * friendly.detect_range
+		f_pos.append(friendly.position)
+		f_dr2.append(dr2)
+		f_eff2.append(dr2 * neb_mult2)
+		f_in_neb.append(_in_nebula(friendly.position))
+	var nf := f_pos.size()
+
 	for enemy: TUnit in _units.values():
 		if enemy.team != 1 or enemy.hull <= 0.0:
 			continue
 		if _visible_enemy_ids.has(enemy.id):
 			continue
 		var enemy_in_neb := _in_nebula(enemy.position)
-		for friendly: TUnit in _units.values():
-			if friendly.team != 0 or friendly.hull <= 0.0 or friendly.docked:
-				continue
-			if friendly.detect_range <= 0.0:
-				continue
+		var ep := enemy.position
+		for i in nf:
+			var d2 := ep.distance_squared_to(f_pos[i])
 			# Nebulas obscure both ways: half sensor range if either party is
-			# inside the cloud.
-			var eff_range: float = friendly.detect_range
-			if enemy_in_neb or _in_nebula(friendly.position):
-				eff_range *= NEBULA_SENSOR_MULT
-			if friendly.position.distance_to(enemy.position) <= eff_range:
+			# inside the cloud. eff² is the squared, nebula-applied range.
+			var lim2: float = f_eff2[i] if (enemy_in_neb or f_in_neb[i]) else f_dr2[i]
+			if d2 <= lim2:
 				_visible_enemy_ids[enemy.id] = true
 				break
+
+	# Active sensor pings (Scout ability) force-reveal every enemy inside their
+	# radius for the duration of the pulse — bypasses fog and nebulas.
+	if not _pings.is_empty():
+		var ping_r2 := PING_RADIUS * PING_RADIUS
+		for ping: Dictionary in _pings:
+			var pp: Vector2 = ping.get("pos", Vector2.ZERO)
+			for enemy: TUnit in _units.values():
+				if enemy.team != 1 or enemy.hull <= 0.0:
+					continue
+				if _visible_enemy_ids.has(enemy.id):
+					continue
+				if enemy.position.distance_squared_to(pp) <= ping_r2:
+					_visible_enemy_ids[enemy.id] = true
+
 	# Update last-known positions for all currently visible enemies
 	for id: int in _visible_enemy_ids:
-		if id in _units:
-			var u: TUnit = _units[id]
+		var u: TUnit = _units.get(id) as TUnit
+		if u != null:
 			_last_known[id] = {
 				"pos": u.position,
 				"facing": u.facing,
 				"type": u.unit_type,
 				"last_seen": _mission_time,
 			}
-	# Prune last-known entries for dead enemies
+	# Prune last-known entries for dead-or-erased enemies
 	for id: int in _last_known.keys():
-		if id in _units and (_units[id] as TUnit).hull <= 0.0:
+		var u: TUnit = _units.get(id) as TUnit
+		if u == null or u.hull <= 0.0:
 			_last_known.erase(id)
 
 
@@ -681,8 +750,29 @@ func _draw_world() -> void:
 	# Map hazards (drawn early so units render on top)
 	_draw_hazards()
 
-	# Scan zone
-	if _scan_center != Vector2.ZERO:
+	# Active sensor pings — expanding ring + faint reveal disk. Drawn early so
+	# blips sit on top.
+	if not _pings.is_empty():
+		for ping: Dictionary in _pings:
+			var pp: Vector2 = ping.get("pos", Vector2.ZERO)
+			var pttl: float = ping.get("ttl", 0.0)
+			var plife: float = ping.get("life", PING_DURATION)
+			if plife <= 0.0:
+				continue
+			var t: float = clamp(1.0 - pttl / plife, 0.0, 1.0)   # 0 → 1 over life
+			var r_ring: float = PING_RADIUS * t * cam_zoom
+			var sp: Vector2 = w2s(pp)
+			# Expanding wavefront — bright ring fading as it widens
+			var ring_a: float = (1.0 - t) * 0.85
+			draw_arc(sp, r_ring, 0.0, TAU, 48,
+				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, ring_a), 1.4)
+			# Faint reveal disk — full radius, gentle fade
+			var disk_r: float = PING_RADIUS * cam_zoom
+			draw_arc(sp, disk_r, 0.0, TAU, 56,
+				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.10 * (1.0 - t)), 1.0)
+
+	# Scan zone(s)
+	if not _scan_nodes.is_empty():
 		_draw_scan_zone()
 
 	# Escort destination marker
@@ -702,6 +792,50 @@ func _draw_world() -> void:
 				Color(C_ENEMY.r, C_ENEMY.g, C_ENEMY.b, 0.35 + abs(sin(_pulse)) * 0.25), 1.0)
 			draw_string(ThemeDB.fallback_font, jps + Vector2(12, 4),
 				"JP", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+
+	# Friendly retreat jump point — radar-blip aesthetic, accent-tinted,
+	# distinct from the enemy JPs above. Two concentric pulsing rings, a
+	# dashed outer ring, three rearward chevrons (◂◂◂) pointing out of the
+	# sector, plus an "EXIT JUMP" label. Highlights when the carrier is
+	# inside RETREAT_RADIUS.
+	if _retreat_jp != Vector2.ZERO:
+		var rjps := w2s(_retreat_jp)
+		if _on_screen(rjps, 80.0):
+			var carrier_in: bool = _carrier_in_retreat_zone()
+			var pulse: float = 0.45 + abs(sin(_pulse * 1.4)) * 0.35
+			var base_col: Color = C_ACCENT if carrier_in else C_DIM
+			var ring_col := Color(base_col.r, base_col.g, base_col.b, pulse)
+			var faint_col := Color(base_col.r, base_col.g, base_col.b, pulse * 0.45)
+			# Activation radius (matches RETREAT_RADIUS in world units, scales
+			# with camera zoom so the dock circle reads at any zoom level)
+			var rr: float = RETREAT_RADIUS * cam_zoom
+			draw_arc(rjps, rr, 0.0, TAU, 36, faint_col, 1.0)
+			# Dashed outer ring — 16 segments (8 dashes)
+			var outer_r: float = 18.0
+			for i in 16:
+				if i % 2 == 0:
+					var a0: float = float(i) / 16.0 * TAU + _pulse * 0.5
+					var a1: float = float(i + 1) / 16.0 * TAU + _pulse * 0.5
+					draw_arc(rjps, outer_r, a0, a1, 4, ring_col, 1.4)
+			# Solid inner ring
+			draw_arc(rjps, 10.0, 0.0, TAU, 16, ring_col, 1.6)
+			# Centre cross-hair
+			draw_line(rjps + Vector2(-4, 0), rjps + Vector2(4, 0), ring_col, 1.0)
+			draw_line(rjps + Vector2(0, -4), rjps + Vector2(0, 4), ring_col, 1.0)
+			draw_circle(rjps, 1.4, ring_col)
+			# Three rearward chevrons (◂◂◂) — exit indicator pointing -x
+			for i in 3:
+				var ox := -22.0 - float(i) * 6.0
+				var alpha := 1.0 - float(i) * 0.28
+				var c_col := Color(base_col.r, base_col.g, base_col.b, pulse * alpha)
+				draw_line(rjps + Vector2(ox, 0), rjps + Vector2(ox + 4, -3), c_col, 1.4)
+				draw_line(rjps + Vector2(ox, 0), rjps + Vector2(ox + 4,  3), c_col, 1.4)
+			# Label — "EXIT JUMP" above, optional "[ DOCK ]" prompt below when active
+			draw_string(ThemeDB.fallback_font, rjps + Vector2(-22, -26),
+				"EXIT JUMP", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, base_col)
+			if carrier_in:
+				draw_string(ThemeDB.fallback_font, rjps + Vector2(-26, 32),
+					"[ CARRIER IN ZONE ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
 
 	# Station hull bar in world space
 	if _station_id in _units:
@@ -768,6 +902,14 @@ func _draw_world() -> void:
 		if unit.trail.size() >= 2 and (unit.is_wing or unit.unit_type == "frigate"):
 			var col := C_FRIENDLY if unit.team == 0 else C_ENEMY
 			var dim := Color(col.r * 0.55, col.g * 0.55, col.b * 0.55)
+			var diving: bool = unit.speed_mul > 1.0
+			# Diving HFs spit a brighter, fatter exhaust plume.
+			var trail_scale: float = 1.7 if diving else 1.0
+			# Cloaked Stealth Fighters dampen the trail to a thin ghost.
+			var cloaked: bool = unit.team == 0 and unit.cloak_until > _mission_time
+			var trail_alpha_mul: float = 0.30 if cloaked else 1.0
+			if cloaked:
+				trail_scale *= 0.55
 			var n_trail: int = unit.trail.size()
 			for k in 6:
 				# Sample from newest (back of array) toward older
@@ -775,9 +917,11 @@ func _draw_world() -> void:
 				if idx < 0:
 					break
 				var p := w2s(unit.trail[idx])
-				var r: float = 1.0 - k * 0.12
-				var op: float = 1.0 - k * 0.14
+				var r: float = (1.0 - k * 0.12) * trail_scale
+				var op: float = (1.0 - k * 0.14) * trail_alpha_mul
 				var c: Color = col if k < 3 else dim
+				if diving:
+					c = Color(min(1.0, c.r + 0.30), min(1.0, c.g + 0.20), c.b)
 				draw_circle(p, r, Color(c.r, c.g, c.b, op))
 
 	# Jump-in flashes — F8: white core line + accent flanks, ≈92 px tall
@@ -811,12 +955,17 @@ func _draw_world() -> void:
 		if not _on_screen(ghost_sp, 24.0):
 			continue
 		var ghost_col := Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.45)
-		match lk["type"] as String:
-			"carrier":   _blip_enemy_carrier(ghost_sp, ghost_col)
-			"cruiser":   _blip_cruiser(ghost_sp, ghost_col)
-			"destroyer": _blip_destroyer(ghost_sp, ghost_col)
-			"frigate":   _blip_frigate(ghost_sp, ghost_col, false)
-			_:           _blip_cruiser(ghost_sp, ghost_col)
+		var ghost_facing: float = float(lk.get("facing", -PI * 0.5))
+		var lk_type: String = lk["type"] as String
+		match lk_type:
+			"carrier":         _blip_enemy_carrier(ghost_sp, ghost_col, ghost_facing)
+			"support_carrier": _blip_support_carrier(ghost_sp, ghost_col, ghost_facing)
+			"cruiser":         _blip_cruiser(ghost_sp, ghost_col, ghost_facing)
+			"destroyer":       _blip_destroyer(ghost_sp, ghost_col, ghost_facing)
+			"frigate":         _blip_frigate(ghost_sp, ghost_col, ghost_facing, false)
+			"FIGHTER", "HEAVY_FIGHTER", "BOMBER":
+				_blip_wing(ghost_sp, ghost_facing, lk_type, ghost_col)
+			_:                 _blip_cruiser(ghost_sp, ghost_col, ghost_facing)
 		# §06 F7 — dashed-diamond tracking bracket around ghost
 		var bracket: Array = [
 			Vector2(0, -32), Vector2(32, 0), Vector2(0, 32), Vector2(-32, 0)
@@ -966,6 +1115,30 @@ func _draw_hud() -> void:
 		_draw_resbar(font, 290, 28, "FUEL", GameManager.fuel, _pct_col(GameManager.fuel))
 		_draw_resbar(font, 534, 28, "AMMO", GameManager.munitions, _pct_col(GameManager.munitions))
 
+	# ── RETREAT button — sits between resource bars and resupply panel.
+	# Active (accent) when the carrier is over the friendly exit jump
+	# point; otherwise dim with a "DOCK AT EXIT JP" hint.
+	var can_retreat := _carrier_in_retreat_zone() and _mission_state == "active"
+	_btn_retreat = Rect2(790, 4, 156, 36)
+	var rt_bg: Color
+	var rt_bdr: Color
+	var rt_txt: Color
+	if can_retreat:
+		rt_bg = Color(0.04, 0.16, 0.10) if _retreat_hover else Color(0.02, 0.10, 0.06)
+		rt_bdr = C_ACCENT
+		rt_txt = C_ACCENT
+	else:
+		rt_bg = Color(0.06, 0.06, 0.08)
+		rt_bdr = Color(0.20, 0.28, 0.24)
+		rt_txt = C_DIM
+	draw_rect(_btn_retreat, rt_bg)
+	draw_rect(_btn_retreat, rt_bdr, false, 1.0)
+	var rt_label := "[ RETREAT ◂ ]" if can_retreat else "DOCK AT EXIT JP"
+	var rt_label_w := float(rt_label.length()) * 6.2
+	draw_string(font, Vector2(_btn_retreat.position.x + (156 - rt_label_w) * 0.5,
+		_btn_retreat.position.y + 23),
+		rt_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, rt_txt)
+
 	# ── CALL RESUPPLY panel (right, danger-tint per SVG topbar .right) ────
 	var can_resupply := _can_call_resupply()
 	_btn_resupply = Rect2(960, 0, 320, 44)
@@ -1026,18 +1199,40 @@ func _draw_hud() -> void:
 			_notif_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
 			Color(C_WARN.r, C_WARN.g, C_WARN.b, n_alpha))
 
-	# RECON — scan progress bar below top bar (only during RECON missions)
-	if _scan_center != Vector2.ZERO:
-		draw_string(font, Vector2(8, 62), "SCAN:", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-		_draw_hull_bar(52, 52, 110, 8, _scan_progress / SCAN_DURATION, C_ACCENT)
+	# RECON — three node bars below top bar (only during RECON missions)
+	if not _scan_nodes.is_empty():
+		var nd := _nodes_done()
+		var total: int = _scan_nodes.size()
+		draw_string(font, Vector2(8, 62), "NODES %d/%d" % [nd, total],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+		var bx := 70
+		for i in total:
+			var node: Dictionary = _scan_nodes[i]
+			var pct: float = node["progress"] / SCAN_NODE_DURATION
+			var col: Color = C_ACCENT if node["done"] else C_ACCENT
+			_draw_hull_bar(bx + i * 36, 52, 32, 8, pct, col)
 		if _scan_done:
-			draw_string(font, Vector2(168, 62), "DONE", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
+			draw_string(font, Vector2(bx + total * 36 + 4, 62), "DONE",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
 
-	# DEFEND — wave counter below top bar (only during DEFEND missions)
+	# DEFEND — wave counter + depot status below top bar
 	if not _wave_data.is_empty():
 		var w_txt := "WAVE %d/%d" % [mini(_wave_num, _wave_data.size()), _wave_data.size()]
 		draw_string(font, Vector2(8, 62), w_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10,
 			C_WARN if not _all_waves_spawned else C_DIM)
+		if _depot_initial_count > 0:
+			var lost := _depots_lost()
+			var alive := _depot_initial_count - lost
+			var d_txt := "DEPOTS %d/%d" % [alive, _depot_initial_count]
+			var d_col: Color = C_ACCENT
+			if lost > _depot_initial_count / 2:
+				d_col = C_DANGER
+			elif lost > 0:
+				d_col = C_WARN
+			draw_string(font, Vector2(80, 62), d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, d_col)
+		if _command_target_id != -1:
+			draw_string(font, Vector2(170, 62), "CMD CRUISER",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DANGER)
 
 	# ── Wings panel (persistent top-left) ────────────────────────────────
 	_draw_hangar_panel(font)
@@ -1195,7 +1390,7 @@ func _draw_hangar_panel(font: Font) -> void:
 	_hangar_row_rects.clear()
 	var all_wings: Array = []
 	for unit: TUnit in _units.values():
-		if unit.is_wing and unit.hull > 0.0:
+		if unit.is_wing and unit.team == 0 and unit.hull > 0.0:
 			all_wings.append(unit)
 	all_wings.sort_custom(func(a: TUnit, b: TUnit) -> bool: return a.wing_idx < b.wing_idx)
 
@@ -1480,6 +1675,9 @@ func _input(event: InputEvent) -> void:
 			# Resupply button hover
 			var prev_rs := _resupply_hover
 			_resupply_hover = _btn_resupply.has_point(event.position)
+			# Retreat button hover
+			var prev_rt := _retreat_hover
+			_retreat_hover = _btn_retreat.has_point(event.position)
 			# Order button hover
 			var prev := _order_btn_hover
 			_order_btn_hover = -1
@@ -1498,6 +1696,7 @@ func _input(event: InputEvent) -> void:
 			var prev_lw := _launch_wing_hover
 			_launch_wing_hover = _btn_launch_wing.has_point(event.position)
 			if prev != _order_btn_hover or prev_rs != _resupply_hover \
+					or prev_rt != _retreat_hover \
 					or prev_hh != _hangar_hover_id or prev_lw != _launch_wing_hover:
 				queue_redraw()
 
@@ -1522,6 +1721,13 @@ func _input(event: InputEvent) -> void:
 				KEY_4: _hotkey_order(3)
 				KEY_5: _hotkey_order(4)
 				KEY_6: _hotkey_order(5)
+				KEY_P: _try_fire_scout_ping()
+				KEY_B: _try_fire_dive_boost()
+				KEY_T: _try_fire_torpedo_salvo()
+				KEY_F: _try_fire_flak_cloud()
+				KEY_C: _try_fire_cloak()
+				KEY_G: _try_fire_pd_surge()
+				KEY_Y: _try_fire_siege_mode()
 				# Right-click carrier waypoint clear
 				KEY_X:
 					if _selected_id in _units and _units[_selected_id].is_wing:
@@ -1538,6 +1744,196 @@ func _hotkey_order(order: int) -> void:
 	if _selected_id in _units and _units[_selected_id].is_wing:
 		_assign_order(_units[_selected_id], order)
 		queue_redraw()
+
+
+# Scout active sensor ping. Spends one ping_charges on the selected Scout and
+# spawns a _pings entry centred on its current position; any enemy inside
+# PING_RADIUS will be force-revealed for PING_DURATION seconds (the ring
+# expands visually, but reveal is immediate and persists for the same window).
+func _try_fire_scout_ping() -> void:
+	if not (_selected_id in _units):
+		return
+	var u: TUnit = _units[_selected_id]
+	if not u.is_wing or u.unit_type != "SCOUT" or u.docked or u.hull <= 0.0:
+		return
+	if u.ping_charges <= 0:
+		return
+	u.ping_charges -= 1
+	_pings.append({"pos": u.position, "ttl": PING_DURATION, "life": PING_DURATION})
+	if SoundManager:
+		SoundManager.scan_complete()
+	queue_redraw()
+
+
+# Heavy Fighter Dive Boost. Spends one dive_charges on the selected HF and
+# sets speed_mul = DIVE_MULT for DIVE_DURATION seconds (boom-and-zoom). The
+# boost is consumed inside _steer_toward; expiry is handled at the top of
+# _process when _mission_time crosses dive_until.
+func _try_fire_dive_boost() -> void:
+	if not (_selected_id in _units):
+		return
+	var u: TUnit = _units[_selected_id]
+	if not u.is_wing or u.unit_type != "HEAVY_FIGHTER" or u.docked or u.hull <= 0.0:
+		return
+	if u.dive_charges <= 0 or u.speed_mul > 1.0:
+		return
+	u.dive_charges -= 1
+	u.speed_mul    = DIVE_MULT
+	u.dive_until   = _mission_time + DIVE_DURATION
+	if SoundManager:
+		SoundManager.jump_tone()
+	queue_redraw()
+
+
+# Torpedo Salvo. Spends one salvo_charges on the selected wing and force-fires
+# every torpedo hardpoint at a single target, bypassing per-hp cooldowns. Used
+# by both Bomber (Salvo) and Destroyer (Long Lance) — same mechanic, different
+# lineage. The target is whatever the first torpedo hardpoint can see; bombers
+# also drain u.torpedoes, capitals don't (their torpedo hardpoints have
+# ordnance: "none"). Dry runs (no target in arc, or bomber out of torpedoes)
+# abort without spending the charge.
+func _try_fire_torpedo_salvo() -> void:
+	if not (_selected_id in _units):
+		return
+	var u: TUnit = _units[_selected_id]
+	if not u.is_wing or u.docked or u.hull <= 0.0:
+		return
+	if u.unit_type != "BOMBER" and u.unit_type != "DESTROYER":
+		return
+	if u.salvo_charges <= 0:
+		return
+	if u.unit_type == "BOMBER" and u.torpedoes <= 0:
+		return
+	var tgt: TUnit = null
+	for w: Dictionary in u.weapons:
+		if String(w.get("kind", "")) != "torpedo":
+			continue
+		tgt = _find_target_for_weapon(u, w)
+		if tgt != null:
+			break
+	if tgt == null:
+		return
+	var fired := 0
+	for w: Dictionary in u.weapons:
+		if String(w.get("kind", "")) != "torpedo":
+			continue
+		if u.unit_type == "BOMBER" and u.torpedoes <= 0:
+			break
+		if not _in_arc(u.facing, u.position, tgt.position,
+				float(w["arc_center"]), float(w["arc_half"])):
+			continue
+		w["cd"] = 0.0
+		_fire_weapon(u, w, tgt)
+		fired += 1
+	if fired == 0:
+		return
+	u.salvo_charges -= 1
+	if SoundManager:
+		SoundManager.wave_alarm()
+	queue_redraw()
+
+
+# Gunship Flak Cloud. Spends one flak_charges on the selected Gunship and
+# force-fires every cannon and missile hardpoint at any in-range enemy,
+# bypassing per-hp cooldowns. Each fired weapon still drains its ordnance via
+# _fire_weapon. Aborts (no charge spent) if no hardpoint finds a target — the
+# Gunship is dry, surrounded by fog, or simply alone.
+func _try_fire_flak_cloud() -> void:
+	if not (_selected_id in _units):
+		return
+	var u: TUnit = _units[_selected_id]
+	if not u.is_wing or u.unit_type != "GUNSHIP" or u.docked or u.hull <= 0.0:
+		return
+	if u.flak_charges <= 0:
+		return
+	var fired := 0
+	for w: Dictionary in u.weapons:
+		if not _weapon_can_fire(u, w):
+			continue
+		var tgt := _find_target_for_weapon(u, w)
+		if tgt == null:
+			continue
+		w["cd"] = 0.0
+		_fire_weapon(u, w, tgt)
+		fired += 1
+	if fired == 0:
+		return
+	u.flak_charges -= 1
+	if SoundManager:
+		SoundManager.wave_alarm()
+	queue_redraw()
+
+
+# Stealth Fighter Cloak. Spends one cloak_charges on the selected Recon and
+# sets cloak_until = _mission_time + CLOAK_DURATION. While active the wing is
+# skipped by enemy target acquisition (_find_target_for_weapon, _pick_enemy_
+# wing_target) and in-flight missiles stop homing on it. Weapons still fire,
+# so the player can decloak naturally by burning the duration on a torp run.
+func _try_fire_cloak() -> void:
+	if not (_selected_id in _units):
+		return
+	var u: TUnit = _units[_selected_id]
+	if not u.is_wing or u.unit_type != "RECON" or u.docked or u.hull <= 0.0:
+		return
+	if u.cloak_charges <= 0 or u.cloak_until > _mission_time:
+		return
+	u.cloak_charges -= 1
+	u.cloak_until   = _mission_time + CLOAK_DURATION
+	if SoundManager:
+		SoundManager.jump_tone()
+	queue_redraw()
+
+
+# Frigate Point-Defense Surge. Spends one surge_charges on the selected Frigate
+# and sets surge_until = _mission_time + CAP_SURGE_DURATION. While active every
+# cooldown is multiplied by CAP_SURGE_CD_MUL (≈2.5× RPM); the omni missile rack
+# also force-fires immediately at the best in-range target. Capitals don't RTB
+# so charges only refresh on mission spawn (or via Crash Reload perk).
+func _try_fire_pd_surge() -> void:
+	if not (_selected_id in _units):
+		return
+	var u: TUnit = _units[_selected_id]
+	if not u.is_wing or u.unit_type != "FRIGATE" or u.hull <= 0.0:
+		return
+	if u.surge_charges <= 0 or u.surge_until > _mission_time:
+		return
+	u.surge_charges -= 1
+	u.surge_until   = _mission_time + CAP_SURGE_DURATION
+	# Force-fire the omni missile rack(s) at any in-range target ignoring cd
+	for w_dict in u.weapons:
+		if w_dict["kind"] != "missile":
+			continue
+		var tgt: TUnit = _find_target_for_weapon(u, w_dict)
+		if tgt == null:
+			continue
+		w_dict["cd"] = 0.0
+		_fire_weapon(u, w_dict, tgt)
+	if SoundManager:
+		SoundManager.wave_alarm()
+	queue_redraw()
+
+
+# Cruiser Siege Mode. Spends one siege_charges on the selected Cruiser and
+# anchors it for CAP_SIEGE_DURATION seconds; while active, _steer_toward
+# skips motion, _find_target_for_weapon scales every weapon's range by
+# CAP_SIEGE_RANGE_MUL, _roll_damage scales damage by CAP_SIEGE_DAMAGE_MUL,
+# and _fire_weapon scales fresh cooldowns by CAP_SIEGE_CD_MUL. Capitals
+# don't RTB so charges only refresh on mission spawn.
+func _try_fire_siege_mode() -> void:
+	if not (_selected_id in _units):
+		return
+	var u: TUnit = _units[_selected_id]
+	if not u.is_wing or u.unit_type != "CRUISER" or u.hull <= 0.0:
+		return
+	if u.siege_charges <= 0 or u.siege_until > _mission_time:
+		return
+	u.siege_charges -= 1
+	u.siege_until   = _mission_time + CAP_SIEGE_DURATION
+	# Bleed velocity to zero so the anchor is instantaneous.
+	u.velocity = Vector2.ZERO
+	if SoundManager:
+		SoundManager.wave_alarm()
+	queue_redraw()
 
 
 func _try_delete_waypoint(screen_pos: Vector2) -> bool:
@@ -1586,6 +1982,14 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 	# Resupply button
 	if _btn_resupply.has_point(screen_pos) and _can_call_resupply():
 		_call_resupply()
+		queue_redraw()
+		return
+
+	# Retreat button — only fires when carrier is on the friendly exit JP
+	if _btn_retreat.has_point(screen_pos) and _carrier_in_retreat_zone() \
+		and _mission_state == "active":
+		_retreated = true
+		_end_mission("TACTICAL WITHDRAWAL", false)
 		queue_redraw()
 		return
 
@@ -1663,6 +2067,8 @@ func _spawn_all() -> void:
 			_spawn_escort(true)
 		MissionData.MissionType.BATTLE:
 			_spawn_battle()
+		MissionData.MissionType.RELIEVE:
+			_spawn_relieve()
 		_:
 			_spawn_enemy_fleet(fleet)
 
@@ -1687,6 +2093,8 @@ func _spawn_carrier() -> void:
 	_populate_weapons(u)
 	_units[u.id] = u
 	_carrier_id = u.id
+	# Friendly retreat jump point — placed ~280 px behind carrier spawn.
+	_retreat_jp = Vector2(220.0, WORLD_H * 0.5)
 
 
 func _spawn_wings() -> void:
@@ -1734,19 +2142,48 @@ func _spawn_wings() -> void:
 		u.attack_range = stats[3]
 		u.accel = stats[4]
 		u.turn_rate = stats[5]
-		u.detect_range = 680.0 if type_key == "RECON" else 500.0
-		var ord: Array = WING_ORDNANCE.get(type_key, [0, 0, 0])
+		u.detect_range = stats[6]
+		if type_key == "SCOUT":
+			u.ping_charges = 1
+		elif type_key == "HEAVY_FIGHTER":
+			u.dive_charges = 1
+		elif type_key == "BOMBER":
+			u.salvo_charges = 1
+		elif type_key == "GUNSHIP":
+			u.flak_charges = 1
+		elif type_key == "RECON":
+			u.cloak_charges = 1
+			u.cloak_until   = -1.0
+		elif type_key == "FRIGATE":
+			# Capital ability charges — capitals don't RTB so this is the only
+			# refresh; CRASH_RELOAD captain perk grants +1 charge below.
+			u.surge_charges = 1
+			u.surge_until   = -1.0
+		elif type_key == "DESTROYER":
+			# Long Lance Salvo — one charge per mission (capitals don't RTB).
+			u.salvo_charges = 1
+		elif type_key == "CRUISER":
+			# Siege Mode — one charge per mission (capitals don't RTB).
+			u.siege_charges = 1
+			u.siege_until   = -1.0
+		var ord: Array = Weapons.WING_ORDNANCE.get(type_key, [0, 0, 0])
 		u.missiles   = ord[0]; u.max_missiles   = ord[0]
 		u.ammo       = ord[1]; u.max_ammo       = ord[1]
 		u.torpedoes  = ord[2]; u.max_torpedoes  = ord[2]
 		_populate_weapons(u)
+		_apply_wing_mods(u)
+		if wdata.is_capital():
+			_apply_capital_perks(u, wdata)
+		else:
+			_apply_wing_perks(u)
 		_units[u.id] = u
 
 
 func _scramble_ready_wings() -> void:
 	var launched := 0
 	for unit: TUnit in _units.values():
-		if unit.is_wing and unit.docked and unit.hull > 0.0 and unit.dock_timer <= 0.0:
+		if unit.is_wing and unit.team == 0 \
+				and unit.docked and unit.hull > 0.0 and unit.dock_timer <= 0.0:
 			_launch_wing(unit)
 			launched += 1
 	if launched > 0 and _scramble_cooldown <= 0.0:
@@ -1777,6 +2214,12 @@ func _launch_wing(wing: TUnit) -> void:
 
 
 func _spawn_enemy_fleet(fleet: Dictionary) -> void:
+	# STRIKE / CARRIER_STRIKE: enemy formation actively closes on the player
+	# instead of orbiting its spawn point. Carriers (speed 0) stay anchored
+	# because the speed-zero early-return in _move_enemy short-circuits the
+	# ai_state machine — only their escort screen advances. Sets the same
+	# is_aggressive flag BATTLE / RELIEVE use, so units re-engage after each
+	# kill instead of falling back to patrol.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 42))
 	var cx := WORLD_W - 600.0
@@ -1784,10 +2227,11 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 	var primary_set := false
 
 	for entry in [
-		["carriers",   cx + 150.0, cy,          120.0],
-		["cruisers",   cx,         cy,           180.0],
-		["destroyers", cx - 300.0, cy,           280.0],
-		["frigates",   cx - 550.0, cy,           400.0],
+		["carriers",         cx + 150.0, cy,          120.0],
+		["support_carriers", cx +  75.0, cy,          150.0],
+		["cruisers",         cx,         cy,           180.0],
+		["destroyers",       cx - 300.0, cy,           280.0],
+		["frigates",         cx - 550.0, cy,           400.0],
 	]:
 		var count: int = fleet.get(entry[0], 0)
 		for i in count:
@@ -1797,7 +2241,14 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
 			)
 			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-			var u := _new_enemy(entry[0].rstrip("s"), pos, rng)
+			var key: String = entry[0]
+			var type: String
+			if key == "support_carriers":
+				type = "support_carrier"
+			else:
+				type = key.rstrip("s")
+			var u := _new_enemy(type, pos, rng)
+			_make_aggressive(u)
 			if not primary_set:
 				u.is_primary_target = true
 				_primary_id = u.id
@@ -1806,8 +2257,18 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 	# Guaranteed primary target fallback
 	if not primary_set:
 		var u := _new_enemy("cruiser", Vector2(cx, cy), rng)
+		_make_aggressive(u)
 		u.is_primary_target = true
 		_primary_id = u.id
+
+
+func _make_aggressive(u: TUnit) -> void:
+	# Flip a freshly-spawned enemy into close-the-distance mode. Units in
+	# "advance" steer toward the nearest team-0 unit (no range cap) and
+	# re-enter "advance" after losing a target instead of falling back to
+	# patrol — keeps the enemy formation pressing across the whole mission.
+	u.ai_state = "advance"
+	u.is_aggressive = true
 
 
 func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
@@ -1832,6 +2293,77 @@ func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit
 	u.ai_state = "patrol"
 	_populate_weapons(u)
 	_units[u.id] = u
+	# Carrier-class enemies populate their hangar with docked small-craft wings.
+	if ENEMY_HANGAR_COMPOSITION.has(type):
+		_spawn_enemy_hangar(u, rng)
+	return u
+
+
+# Populate the parent's hangar with docked wings, mirroring the player loadout
+# spawn shape: TUnit per wing, team=1, is_wing=true, parent_id=parent.id.
+# Stats / weapons / ordnance pull from the same WING_STATS / Weapons.WEAPONS_TABLE /
+# Weapons.WING_ORDNANCE used by player wings — enemies just fly the same airframes
+# in danger-red.
+func _spawn_enemy_hangar(parent: TUnit, rng: RandomNumberGenerator) -> void:
+	var roster: Array = ENEMY_HANGAR_COMPOSITION.get(parent.unit_type, [])
+	var slot := 0
+	for entry in roster:
+		var type_key: String = entry[0]
+		var count: int       = int(entry[1])
+		for _i in count:
+			var w := _new_enemy_wing(type_key, parent, slot, rng)
+			# Stagger initial cooldowns so launches drip out instead of all at once.
+			w.dock_timer = float(slot) * 0.5
+			slot += 1
+
+
+func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
+		rng: RandomNumberGenerator) -> TUnit:
+	var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
+	var u := TUnit.new()
+	u.id = _next_id; _next_id += 1
+	u.team = 1
+	u.unit_type = type_key
+	u.is_wing = true
+	u.wing_idx = -1                 # not tied to GameManager.wings
+	u.parent_id = parent.id
+	u.docked = true
+	u.position = parent.position + Vector2(
+		rng.randf_range(-30.0, 30.0),
+		(float(slot) - 2.5) * 18.0
+	)
+	u.facing = parent.facing
+	u.hull = 1.0
+	u.initial_hull = 1.0
+	u.speed = stats[0]
+	# Enemy carrier-launched small craft are slightly weaker than player wings
+	# of the same airframe — see ENEMY_WING_ATK_MUL / ENEMY_WING_DEF_MUL.
+	u.attack_power = stats[1] * ENEMY_WING_ATK_MUL
+	u.defense = stats[2] * ENEMY_WING_DEF_MUL
+	u.attack_range = stats[3]
+	u.accel = stats[4]
+	u.turn_rate = stats[5]
+	u.detect_range = stats[6]
+	if type_key == "SCOUT":
+		u.ping_charges = 1
+	elif type_key == "HEAVY_FIGHTER":
+		u.dive_charges = 1
+		u.speed_mul = 1.0
+		u.dive_until = -1.0
+	elif type_key == "BOMBER":
+		u.salvo_charges = 1
+	elif type_key == "GUNSHIP":
+		u.flak_charges = 1
+	elif type_key == "RECON":
+		u.cloak_charges = 1
+		u.cloak_until   = -1.0
+	var ord: Array = Weapons.WING_ORDNANCE.get(type_key, [0, 0, 0])
+	u.missiles  = ord[0]; u.max_missiles  = ord[0]
+	u.ammo      = ord[1]; u.max_ammo      = ord[1]
+	u.torpedoes = ord[2]; u.max_torpedoes = ord[2]
+	u.ai_state = "dock"
+	_populate_weapons(u)
+	_units[u.id] = u
 	return u
 
 
@@ -1852,14 +2384,16 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 		_steer_toward(unit, unit.destination, delta)
 
 
-# Mirror of _move_enemy for team-0 NPC capital ships in BATTLE missions.
-# Uses the same patrol → pursue → attack state machine, but searches enemy
-# units (team 1) for targets via _nearest_enemy_to_pos.
-func _move_npc_capital(unit: TUnit, delta: float) -> void:
+# Unified capital-ship state machine. `enemy_team` selects which team to
+# target — team 0 for enemy capitals (RECON hunters, BATTLE attackers,
+# routine patrols) and team 1 for friendly NPC capitals (BATTLE
+# defenders). Handles patrol / hunt / advance / pursue / attack with
+# graceful target re-acquisition when the current target dies or docks.
+func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 	if unit.speed < 1.0:
-		var tgt := _nearest_enemy_to_pos(unit.position, unit.attack_range * 2.0)
-		if tgt:
-			var desired := (tgt.position - unit.position).angle()
+		var idle_tgt := _nearest_in_range(unit.position, enemy_team, unit.attack_range * 2.0)
+		if idle_tgt:
+			var desired := (idle_tgt.position - unit.position).angle()
 			unit.facing = _rotate_toward(unit.facing, desired, unit.turn_rate * delta)
 		return
 
@@ -1870,18 +2404,44 @@ func _move_npc_capital(unit: TUnit, delta: float) -> void:
 				cos(unit.patrol_angle), sin(unit.patrol_angle)
 			) * unit.patrol_radius
 			_steer_toward(unit, dest, delta)
-			var tgt := _nearest_enemy_to_pos(unit.position, unit.detect_range)
+			var tgt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
 			if tgt:
 				unit.ai_state = "pursue"
 				unit.target_id = tgt.id
 
+		"hunt":
+			# Repath every SEARCH_REPATH_INTERVAL toward the nearest opposing
+			# unit. Waypoint is committed between repaths so a fast wing can't
+			# outrun a constantly-recomputed search vector.
+			if unit.search_repath_timer <= 0.0:
+				var closest := _nearest_team_unit(unit.position, enemy_team)
+				unit.search_waypoint = closest.position if closest else _scan_nodes_centroid()
+				unit.search_repath_timer = SEARCH_REPATH_INTERVAL
+			unit.search_repath_timer -= delta
+			_steer_toward(unit, unit.search_waypoint, delta)
+			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			if seen:
+				unit.ai_state = "pursue"
+				unit.target_id = seen.id
+
+		"advance":
+			# Close the distance toward the nearest opposing unit, no range
+			# cap. Flips to pursue once a target enters detect range.
+			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			if seen:
+				unit.ai_state = "pursue"
+				unit.target_id = seen.id
+			else:
+				var tgt := _nearest_team_unit(unit.position, enemy_team)
+				if tgt:
+					_steer_toward(unit, tgt.position, delta)
+
 		"pursue":
 			var tgt: TUnit = _units.get(unit.target_id) as TUnit
-			if tgt == null or tgt.hull <= 0.0:
-				# Re-acquire — there may be other targets in range (BATTLE mode).
-				var nxt := _nearest_enemy_to_pos(unit.position, unit.detect_range)
+			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
+				var nxt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
 				if nxt == null:
-					unit.ai_state = "patrol"
+					unit.ai_state = "advance" if unit.is_aggressive else "patrol"
 					unit.target_id = -1
 				else:
 					unit.target_id = nxt.id
@@ -1890,17 +2450,17 @@ func _move_npc_capital(unit: TUnit, delta: float) -> void:
 			if dist <= unit.attack_range * 0.85:
 				unit.ai_state = "attack"
 			elif dist > unit.detect_range * 1.6:
-				unit.ai_state = "patrol"
+				unit.ai_state = "advance" if unit.is_aggressive else "patrol"
 				unit.target_id = -1
 			else:
 				_steer_toward(unit, tgt.position, delta)
 
 		"attack":
 			var tgt: TUnit = _units.get(unit.target_id) as TUnit
-			if tgt == null or tgt.hull <= 0.0:
-				var nxt := _nearest_enemy_to_pos(unit.position, unit.detect_range)
+			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
+				var nxt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
 				if nxt == null:
-					unit.ai_state = "patrol"
+					unit.ai_state = "advance" if unit.is_aggressive else "patrol"
 					unit.target_id = -1
 				else:
 					unit.target_id = nxt.id
@@ -1912,6 +2472,16 @@ func _move_npc_capital(unit: TUnit, delta: float) -> void:
 			else:
 				var side := 1.0 if (unit.id % 2 == 0) else -1.0
 				_steer_toward(unit, _pursuit_aim_point(unit, tgt, side), delta)
+
+
+func _nearest_in_range(from: Vector2, team: int, max_dist: float) -> TUnit:
+	return _nearest_friendly_in_range(from, max_dist) if team == 0 \
+			else _nearest_enemy_to_pos(from, max_dist)
+
+
+# Friendly NPC capitals (BATTLE) — target team 1.
+func _move_npc_capital(unit: TUnit, delta: float) -> void:
+	_capital_ai_step(unit, delta, 1)
 
 
 func _move_carrier(carrier: TUnit, delta: float) -> void:
@@ -2059,61 +2629,182 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 
 
 func _move_enemy(unit: TUnit, delta: float) -> void:
-	if unit.speed < 1.0:
-		# Stationary (carrier) — slowly track nearest threat with hull rotation.
-		var tgt := _nearest_friendly_in_range(unit.position, unit.attack_range * 2.0)
-		if tgt:
-			var desired := (tgt.position - unit.position).angle()
-			unit.facing = _rotate_toward(unit.facing, desired, unit.turn_rate * delta)
+	# Carrier-class enemies tick their launch cadence regardless of speed.
+	if ENEMY_HANGAR_COMPOSITION.has(unit.unit_type):
+		_tick_enemy_hangar(unit, delta)
+
+	# Enemy small-craft branch off to a separate AI — they're launched from a
+	# parent carrier, target friendlies, and RTB to refit when low.
+	if unit.is_wing:
+		_move_enemy_wing(unit, delta)
 		return
 
-	match unit.ai_state:
-		"patrol":
-			unit.patrol_angle = fmod(unit.patrol_angle + delta * (unit.speed / 3000.0), TAU)
-			var dest := unit.patrol_center + Vector2(
-				cos(unit.patrol_angle), sin(unit.patrol_angle)
-			) * unit.patrol_radius
-			_steer_toward(unit, dest, delta)
-			var tgt := _nearest_friendly_in_range(unit.position, unit.detect_range)
-			if tgt:
-				unit.ai_state = "pursue"
-				unit.target_id = tgt.id
+	_capital_ai_step(unit, delta, 0)
 
-		"pursue":
-			var tgt: TUnit = _units.get(unit.target_id) as TUnit
-			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
-				unit.ai_state = "patrol"
-				unit.target_id = -1
-				return
-			var dist := unit.position.distance_to(tgt.position)
-			if dist <= unit.attack_range * 0.85:
-				unit.ai_state = "attack"
-			elif dist > unit.detect_range * 1.6:
-				unit.ai_state = "patrol"
-				unit.target_id = -1
-			else:
-				_steer_toward(unit, tgt.position, delta)
 
-		"attack":
-			var tgt: TUnit = _units.get(unit.target_id) as TUnit
-			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
-				unit.ai_state = "patrol"
-				unit.target_id = -1
-				return
-			var dist := unit.position.distance_to(tgt.position)
-			if dist > unit.attack_range * 1.15:
-				unit.ai_state = "pursue"
-			else:
-				# Lead-pursuit pass — aim through the target with a small
-				# perpendicular offset. Side alternates by id parity so a
-				# squad doesn't stack on the same approach line.
-				var side := 1.0 if (unit.id % 2 == 0) else -1.0
-				_steer_toward(unit, _pursuit_aim_point(unit, tgt, side), delta)
+# ---------------------------------------------------------------------------
+# Enemy hangar (Phase 2 — carrier-launched wings)
+# ---------------------------------------------------------------------------
+
+# Friendly trigger range — once any team-0 unit gets this close, the parent
+# starts launching wings from its hangar at ENEMY_LAUNCH_INTERVAL.
+const ENEMY_LAUNCH_TRIGGER_RANGE := 1500.0
+
+
+func _tick_enemy_hangar(parent: TUnit, delta: float) -> void:
+	if parent.hull <= 0.0:
+		return
+	parent.launch_cooldown = maxf(0.0, parent.launch_cooldown - delta)
+	if parent.launch_cooldown > 0.0:
+		return
+	# Trigger: any live, undocked friendly within range.
+	var trigger_r2 := ENEMY_LAUNCH_TRIGGER_RANGE * ENEMY_LAUNCH_TRIGGER_RANGE
+	var any_close := false
+	for u: TUnit in _units.values():
+		if u.team != 0 or u.hull <= 0.0 or u.docked:
+			continue
+		if u.position.distance_squared_to(parent.position) <= trigger_r2:
+			any_close = true
+			break
+	if not any_close:
+		return
+	# Launch one ready child.
+	for u: TUnit in _units.values():
+		if u.team == 1 and u.is_wing and u.parent_id == parent.id \
+				and u.docked and u.hull > 0.0 and u.dock_timer <= 0.0:
+			_launch_enemy_wing(u)
+			parent.launch_cooldown = ENEMY_LAUNCH_INTERVAL
+			return
+
+
+func _launch_enemy_wing(wing: TUnit) -> void:
+	if not (wing.parent_id in _units):
+		return
+	var parent: TUnit = _units[wing.parent_id]
+	if parent.hull <= 0.0:
+		return
+	wing.docked = false
+	# Spawn just forward of the parent (toward its facing) with light spread.
+	var fwd := Vector2(cos(parent.facing), sin(parent.facing))
+	var perp := Vector2(-fwd.y, fwd.x)
+	wing.position = parent.position + fwd * randf_range(40.0, 90.0) \
+			+ perp * randf_range(-50.0, 50.0)
+	wing.facing   = parent.facing
+	wing.velocity = Vector2.ZERO
+	wing.target_id = -1
+	wing.ai_state = "patrol"
+	wing.missiles  = wing.max_missiles
+	wing.ammo      = wing.max_ammo
+	wing.torpedoes = wing.max_torpedoes
+	_reset_weapon_cooldowns(wing)
+
+
+func _move_enemy_wing(wing: TUnit, delta: float) -> void:
+	if wing.docked:
+		return
+
+	# RTB trigger: low hull or out of ordnance, parent still alive.
+	var dry := _wing_is_dry(wing)
+	var hurt := wing.hull <= ENEMY_WING_RTB_HULL
+	var parent_alive := wing.parent_id != -1 and wing.parent_id in _units \
+			and (_units[wing.parent_id] as TUnit).hull > 0.0
+	if (dry or hurt) and parent_alive:
+		wing.ai_state = "rtb"
+
+	# Drop any dead / docked target reference.
+	if wing.target_id in _units:
+		var t: TUnit = _units[wing.target_id]
+		if t.hull <= 0.0 or t.docked or t.team != 0:
+			wing.target_id = -1
+
+	# Refresh / acquire target while not RTBing.
+	if wing.ai_state != "rtb" and wing.target_id == -1:
+		var picked := _pick_enemy_wing_target(wing)
+		if picked:
+			wing.target_id = picked.id
+
+	if wing.ai_state == "rtb":
+		_enemy_wing_rtb(wing, delta)
+		return
+
+	if wing.target_id in _units:
+		_engage_target(wing, _units[wing.target_id], delta)
+		return
+
+	# No target — loiter near parent (or current position if feral).
+	_enemy_wing_loiter(wing, delta)
+
+
+func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
+	# Bombers prefer capital-class friendlies (carrier, NPC capitals); fighters
+	# prefer player wings, falling through to capitals.
+	var prefer_capital := wing.unit_type == "BOMBER"
+	var best: TUnit = null
+	var dr2 := wing.detect_range * wing.detect_range
+	var best_score := dr2 + 1.0
+	for u: TUnit in _units.values():
+		if u.team != 0 or u.hull <= 0.0 or u.docked:
+			continue
+		if not (u.is_wing or u.is_carrier or u.is_npc_capital or u.is_station):
+			continue
+		if u.cloak_until > _mission_time:
+			continue
+		var d2 := wing.position.distance_squared_to(u.position)
+		if d2 > dr2:
+			continue
+		var score := d2
+		var capital := u.is_carrier or u.is_npc_capital or u.is_station
+		if prefer_capital and capital:
+			score *= 0.4
+		elif (not prefer_capital) and u.is_wing:
+			score *= 0.5
+		if score < best_score:
+			best_score = score
+			best = u
+	return best
+
+
+func _enemy_wing_rtb(wing: TUnit, delta: float) -> void:
+	if wing.parent_id == -1 or not (wing.parent_id in _units):
+		# Parent gone — go feral, fight on with whatever ordnance remains.
+		wing.parent_id = -1
+		wing.ai_state = "patrol"
+		return
+	var parent: TUnit = _units[wing.parent_id]
+	if parent.hull <= 0.0:
+		wing.parent_id = -1
+		wing.ai_state = "patrol"
+		return
+	if wing.position.distance_to(parent.position) < 40.0:
+		var damage := 1.0 - wing.hull
+		wing.docked      = true
+		wing.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+		wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
+		wing.ai_state = "dock"
+	else:
+		_steer_toward(wing, parent.position, delta)
+
+
+func _enemy_wing_loiter(wing: TUnit, delta: float) -> void:
+	var center: Vector2 = wing.position
+	if wing.parent_id != -1 and wing.parent_id in _units:
+		center = (_units[wing.parent_id] as TUnit).position
+	wing.patrol_angle = fmod(wing.patrol_angle + delta * 0.6, TAU)
+	var dest := center + Vector2(
+		cos(wing.patrol_angle), sin(wing.patrol_angle)
+	) * 280.0
+	_steer_toward(wing, dest, delta)
 
 
 func _steer_toward(unit: TUnit, dest: Vector2, delta: float) -> void:
 	# Stationary units (stations, idle escort targets) never move.
 	if unit.speed <= 0.0 and unit.accel <= 0.0:
+		return
+	# Cruiser Siege Mode anchors the unit in place — bleed velocity but skip
+	# both rotation and translation.
+	if unit.siege_until > _mission_time:
+		unit.velocity = unit.velocity.move_toward(Vector2.ZERO, unit.accel * delta)
+		unit.position += unit.velocity * delta
 		return
 	var diff := dest - unit.position
 	var dist := diff.length()
@@ -2127,7 +2818,7 @@ func _steer_toward(unit: TUnit, dest: Vector2, delta: float) -> void:
 	# Thrust along current facing — momentum lags the heading so the unit banks
 	# through the turn instead of snapping.
 	var thrust_dir := Vector2.RIGHT.rotated(unit.facing)
-	var desired_vel := thrust_dir * unit.speed
+	var desired_vel := thrust_dir * unit.speed * unit.speed_mul
 	unit.velocity = unit.velocity.move_toward(desired_vel, unit.accel * delta)
 	unit.position += unit.velocity * delta
 
@@ -2184,58 +2875,27 @@ func _best_cannon_range(unit: TUnit) -> float:
 	return r
 
 
-func _separation_radius(u: TUnit) -> float:
-	if u.is_carrier:
-		return 60.0
-	if u.team == 1 and u.unit_type == "carrier":
-		return 60.0
-	if u.is_npc_capital and u.unit_type == "carrier":
-		return 60.0
-	if u.is_station:
-		return 28.0
-	if u.is_escort_target or u.unit_type == "transport":
-		return 28.0
-	if u.is_wing:
-		match u.unit_type:
-			"FRIGATE", "DESTROYER", "CRUISER":
-				return 32.0
-			_:
-				return 18.0
-	# Enemy non-carrier capitals
-	return 32.0
-
-
-func _apply_separation(delta: float) -> void:
-	# O(N²) soft repulsion. N is small (live unit count rarely exceeds ~40).
-	var movers: Array = []
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0 or u.docked:
+func _apply_hazard_pushback(delta: float) -> void:
+	# Asteroid fields repel capitals only; small craft fly through freely.
+	for a: TUnit in _units.values():
+		if a.hull <= 0.0 or a.docked:
 			continue
-		movers.append(u)
-	for a: TUnit in movers:
 		if a.speed <= 0.0:
 			continue
-		var ra := _separation_radius(a)
+		if a.is_carrier:
+			continue
+		if not _is_capital(a):
+			continue
 		var nudge := Vector2.ZERO
-		for b: TUnit in movers:
-			if b == a:
+		for h in _hazards:
+			if String(h["kind"]) != "asteroid":
 				continue
-			var off := a.position - b.position
+			var hc: Vector2 = h["center"]
+			var hr: float   = float(h["radius"]) + ASTEROID_PUSH_MARGIN
+			var off := a.position - hc
 			var d := off.length()
-			var min_d := ra + _separation_radius(b)
-			if d > 0.01 and d < min_d:
-				nudge += off.normalized() * (min_d - d)
-		# Asteroid fields repel capitals only; small craft fly through freely.
-		if _is_capital(a):
-			for h in _hazards:
-				if String(h["kind"]) != "asteroid":
-					continue
-				var hc: Vector2 = h["center"]
-				var hr: float   = float(h["radius"]) + ASTEROID_PUSH_MARGIN
-				var off2 := a.position - hc
-				var d2 := off2.length()
-				if d2 > 0.01 and d2 < hr:
-					nudge += off2.normalized() * (hr - d2) * 1.6
+			if d > 0.01 and d < hr:
+				nudge += off.normalized() * (hr - d) * 1.6
 		if nudge != Vector2.ZERO:
 			var max_push := a.speed * 0.6
 			a.velocity += nudge.limit_length(max_push * delta * 4.0)
@@ -2253,10 +2913,12 @@ func _update_weapons(delta: float) -> void:
 		if attacker.weapons.is_empty():
 			continue
 		for w: Dictionary in attacker.weapons:
-			if w["cd"] > 0.0:
-				w["cd"] = maxf(0.0, w["cd"] - delta)
-			if w["cd"] > 0.0:
-				continue
+			var cd: float = float(w["cd"])
+			if cd > 0.0:
+				cd = maxf(0.0, cd - delta)
+				w["cd"] = cd
+				if cd > 0.0:
+					continue
 			if not _weapon_can_fire(attacker, w):
 				continue
 			var tgt := _find_target_for_weapon(attacker, w)
@@ -2288,40 +2950,71 @@ func _weapon_can_fire(unit: TUnit, w: Dictionary) -> bool:
 
 
 func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
-	var range: float = float(w["range"])
+	var rng: float   = float(w["range"])
+	# Cruiser Siege Mode extends every weapon's effective reach.
+	if attacker.siege_until > _mission_time:
+		rng *= CAP_SIEGE_RANGE_MUL
+	var rng2: float  = rng * rng
 	var arc_c: float = float(w["arc_center"])
 	var arc_h: float = float(w["arc_half"])
+	var ap := attacker.position
+	var af := attacker.facing
+	var att_team := attacker.team
+	var att_npc  := attacker.is_npc_capital
+	var fog_filter := att_team == 0 and not att_npc
+	# Torpedoes are anti-capital ordnance — never spend one on a small-craft
+	# target (frigate or larger only).
+	var capital_only: bool = String(w.get("kind", "")) == "torpedo"
 	var best: TUnit = null
-	var best_d: float = range + 1.0
+	var best_d2: float = rng2
 	for cand: TUnit in _units.values():
-		if cand.team == attacker.team or cand.hull <= 0.0 or cand.docked:
+		if cand.team == att_team or cand.hull <= 0.0 or cand.docked:
 			continue
 		# Friendly attackers (carrier + wings) are restricted to fog-visible
 		# enemies; NPC capitals and enemies always "see" all opponents.
-		if attacker.team == 0 and not attacker.is_npc_capital \
-				and cand.team == 1 \
-				and not _visible_enemy_ids.has(cand.id):
+		if fog_filter and cand.team == 1 and not _visible_enemy_ids.has(cand.id):
 			continue
-		var d: float = attacker.position.distance_to(cand.position)
-		if d > range:
+		# Cloaked Stealth Fighters drop off enemy target acquisition entirely.
+		if att_team == 1 and cand.team == 0 and cand.cloak_until > _mission_time:
 			continue
-		if not _in_arc(attacker.facing, attacker.position, cand.position, arc_c, arc_h):
+		if capital_only and not _is_capital_target(cand):
 			continue
-		if d < best_d:
-			best_d = d
-			best = cand
+		var d2: float = ap.distance_squared_to(cand.position)
+		if d2 > rng2:
+			continue
+		if d2 >= best_d2:
+			continue
+		if not _in_arc(af, ap, cand.position, arc_c, arc_h):
+			continue
+		best_d2 = d2
+		best = cand
 	return best
 
 
 func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
-	w["cd"] = float(w["cd_max"])
-	# Drain ordnance counter
-	match String(w.get("ordnance", "none")):
-		"ammo":    attacker.ammo = maxi(0, attacker.ammo - 1)
-		"missile": attacker.missiles = maxi(0, attacker.missiles - 1)
-		"torpedo": attacker.torpedoes = maxi(0, attacker.torpedoes - 1)
-	# WINCHESTER trigger (wings only, after the drain)
-	if attacker.is_wing and _wing_is_dry(attacker):
+	# Frigate Point-Defense Surge: shorter cooldown for the duration of the
+	# active window — applied at fire time so subsequent shots cycle faster.
+	var cd_next: float = float(w["cd_max"])
+	if attacker.surge_until > _mission_time:
+		cd_next *= CAP_SURGE_CD_MUL
+	if attacker.siege_until > _mission_time:
+		cd_next *= CAP_SIEGE_CD_MUL
+	w["cd"] = cd_next
+	# VETERAN perk — first ordnance-bearing shot of the mission is free.
+	var ord_kind: String = String(w.get("ordnance", "none"))
+	var veteran_freebie := attacker.perk_veteran and not attacker.perk_veteran_used \
+			and ord_kind != "none"
+	if veteran_freebie:
+		attacker.perk_veteran_used = true
+	else:
+		# Drain ordnance counter
+		match ord_kind:
+			"ammo":    attacker.ammo = maxi(0, attacker.ammo - 1)
+			"missile": attacker.missiles = maxi(0, attacker.missiles - 1)
+			"torpedo": attacker.torpedoes = maxi(0, attacker.torpedoes - 1)
+	# WINCHESTER trigger (player wings only — enemy wings handle dry/RTB in
+	# _move_enemy_wing using ai_state, not WingOrder).
+	if attacker.is_wing and attacker.team == 0 and _wing_is_dry(attacker):
 		_assign_order(attacker, WingOrder.RTB)
 		_notif("%s — WINCHESTER, RTB" % attacker.unit_type.to_upper(), 3.0)
 	# Branch on weapon kind
@@ -2329,22 +3022,26 @@ func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
 		"cannon":
 			_apply_cannon_damage(attacker, w, target)
 		"missile":
-			_spawn_projectile(attacker, w, target, "missile", MISSILE_SPEED, MISSILE_TTL)
+			_spawn_projectile(attacker, w, target, "missile", Weapons.MISSILE_SPEED, Weapons.MISSILE_TTL)
 		"torpedo":
-			_spawn_projectile(attacker, w, target, "torpedo", TORPEDO_SPEED, TORPEDO_TTL)
+			_spawn_projectile(attacker, w, target, "torpedo", Weapons.TORPEDO_SPEED, Weapons.TORPEDO_TTL)
 
 
-# Returns the damage-bias multiplier appropriate to the target's class.
-func _bias_for_target(w: Dictionary, target: TUnit) -> float:
-	var capital_target := target.is_carrier or target.is_station \
+func _is_capital_target(target: TUnit) -> bool:
+	return target.is_carrier or target.is_station or target.is_npc_capital \
 		or target.unit_type == "carrier" \
+		or target.unit_type == "support_carrier" \
 		or target.unit_type == "cruiser" \
 		or target.unit_type == "destroyer" \
 		or target.unit_type == "frigate" \
 		or target.unit_type == "CRUISER" \
 		or target.unit_type == "DESTROYER" \
 		or target.unit_type == "FRIGATE"
-	if capital_target:
+
+
+# Returns the damage-bias multiplier appropriate to the target's class.
+func _bias_for_target(w: Dictionary, target: TUnit) -> float:
+	if _is_capital_target(target):
 		return float(w.get("bias_capital", 1.0))
 	# Wing-class (small craft) target
 	if target.is_wing:
@@ -2365,6 +3062,9 @@ func _skill_mult(attacker: TUnit) -> float:
 # returns 0 if defense beats attack.
 func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
 	var dmul: float = float(w.get("damage_mul", 1.0))
+	# Cruiser Siege Mode boosts every damage roll while anchored.
+	if attacker.siege_until > _mission_time:
+		dmul *= CAP_SIEGE_DAMAGE_MUL
 	var bias: float = _bias_for_target(w, defender)
 	var att_roll: float = randf() * attacker.attack_power * _skill_mult(attacker) * dmul * bias
 	var def_roll: float = randf() * defender.defense
@@ -2373,18 +3073,28 @@ func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
 
 func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> void:
 	var dmg := _roll_damage(attacker, w, defender)
+	# ACE_PILOT perk — flat crit chance on cannon hits.
+	if attacker.perk_ace_pilot and dmg > 0.001 and randf() < Weapons.ACE_CRIT_CHANCE:
+		dmg *= Weapons.ACE_CRIT_BONUS
 	# Tracer always renders, even on a glancing miss
 	var muzzle := _hardpoint_world(attacker, w)
 	var col: Color = C_FRIENDLY if attacker.team == 0 else C_ENEMY
 	_tracers.append({
 		"from": muzzle, "to": defender.position,
-		"ttl": TRACER_LIFE, "life": TRACER_LIFE, "col": col,
+		"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE, "col": col,
 	})
 	if dmg > 0.001:
 		_apply_damage(attacker, defender, dmg)
 
 
 func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
+	# HUNTER perk — +30% damage when the target is a capital ship.
+	if attacker.perk_hunter and _is_capital_target(defender):
+		dmg *= 1.30
+	# VETERAN_CREW (capital captain perk) — first hit each mission deals 0.
+	if defender.perk_veteran_crew and not defender.perk_veteran_crew_used:
+		defender.perk_veteran_crew_used = true
+		dmg = 0.0
 	defender.hull -= dmg
 	_flashes.append({"pos": defender.position, "ttl": 0.28})
 	if defender.is_carrier and defender.team == 0:
@@ -2402,6 +3112,14 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 			# regardless of team — sector friendly_fleet uses the same schema.
 			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
 			_friendly_killed_by_class[k] = int(_friendly_killed_by_class[k]) + 1
+		# Carrier-class enemy down: any wings still in its hangar burn with it.
+		if defender.team == 1 and ENEMY_HANGAR_COMPOSITION.has(defender.unit_type):
+			for child: TUnit in _units.values():
+				if child.team == 1 and child.is_wing \
+						and child.parent_id == defender.id and child.docked \
+						and child.hull > 0.0:
+					child.hull = 0.0
+					_spawn_explosion(child)
 		print("[Tactical] %s destroyed (team %d, primary=%s)" % [
 			defender.unit_type, defender.team,
 			str(defender.is_primary_target)
@@ -2415,6 +3133,11 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 	if aim.length_squared() < 0.001:
 		aim = Vector2(cos(attacker.facing), sin(attacker.facing))
 	var vel: Vector2 = aim.normalized() * speed
+	# DEAD_EYE perk: +50% missile homing turn rate, baked into the projectile
+	# at spawn so the per-frame advance loop doesn't re-read attacker state.
+	var turn_rate: float = Weapons.MISSILE_TURN
+	if kind == "missile" and attacker.perk_dead_eye:
+		turn_rate *= 1.5
 	_projectiles.append({
 		"kind": kind,
 		"pos": muzzle,
@@ -2427,6 +3150,7 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		"damage_mul": float(w.get("damage_mul", 1.0)),
 		"bias_capital": float(w.get("bias_capital", 1.0)),
 		"bias_fighter": float(w.get("bias_fighter", 1.0)),
+		"missile_turn": turn_rate,
 	})
 
 
@@ -2441,17 +3165,19 @@ func _advance_projectiles(delta: float) -> void:
 		var pos: Vector2 = p["pos"]
 		var vel: Vector2 = p["vel"]
 		var speed: float = float(p["speed"])
-		# Missiles home weakly toward live target; torpedoes fly straight
+		# Missiles home weakly toward live target; torpedoes fly straight.
+		# Cloaked Stealth Fighters break the lock — missiles fly straight too.
 		if String(p["kind"]) == "missile":
 			var tid: int = int(p["target_id"])
 			if tid in _units:
 				var t: TUnit = _units[tid]
-				if t.hull > 0.0 and not t.docked:
+				var t_cloaked: bool = t.team == 0 and t.cloak_until > _mission_time
+				if t.hull > 0.0 and not t.docked and not t_cloaked:
 					var desired := (t.position - pos).normalized() * speed
 					var cur_a := vel.angle()
 					var des_a := desired.angle()
 					var d_a := wrapf(des_a - cur_a, -PI, PI)
-					var max_step: float = MISSILE_TURN * delta
+					var max_step: float = float(p.get("missile_turn", Weapons.MISSILE_TURN)) * delta
 					var step: float = clampf(d_a, -max_step, max_step)
 					vel = vel.rotated(step)
 		pos += vel * delta
@@ -2459,15 +3185,41 @@ func _advance_projectiles(delta: float) -> void:
 		p["vel"] = vel
 		# Impact check
 		var tid2: int = int(p["target_id"])
-		var hit_r: float = MISSILE_HIT_R if String(p["kind"]) == "missile" else TORPEDO_HIT_R
 		if tid2 in _units:
 			var tgt: TUnit = _units[tid2]
-			if tgt.hull > 0.0 and not tgt.docked \
+			var hit_r: float
+			if String(p["kind"]) == "missile":
+				hit_r = Weapons.MISSILE_HIT_R
+			else:
+				# Torpedoes' effective hit radius scales with the target's
+				# physical size — capitals are easy targets, small craft aren't.
+				hit_r = _torpedo_hit_radius(tgt)
+			var tgt_cloaked: bool = tgt.team == 0 and tgt.cloak_until > _mission_time
+			if tgt.hull > 0.0 and not tgt.docked and not tgt_cloaked \
 					and pos.distance_to(tgt.position) <= hit_r:
 				_apply_projectile_impact(p, tgt)
 				continue
 		alive.append(p)
 	_projectiles = alive
+
+
+func _torpedo_hit_radius(tgt: TUnit) -> float:
+	# Bigger ships → bigger effective hit area. Tuned so torpedoes feel
+	# reliable vs the capitals they're meant for, while small craft can
+	# still dodge them.
+	if tgt.is_carrier or tgt.unit_type == "carrier":
+		return 48.0
+	if tgt.is_station:
+		return 42.0
+	match tgt.unit_type:
+		"support_carrier":        return 38.0
+		"cruiser",   "CRUISER":   return 40.0
+		"destroyer", "DESTROYER": return 32.0
+		"frigate",   "FRIGATE":   return 26.0
+	if tgt.is_escort_target:
+		return 30.0
+	# Wings / small craft — torpedoes shouldn't reliably hit these.
+	return 14.0
 
 
 func _apply_projectile_impact(p: Dictionary, defender: TUnit) -> void:
@@ -2497,7 +3249,9 @@ func _roll_damage_synthetic(p: Dictionary, defender: TUnit) -> float:
 	var dmul: float = float(p["damage_mul"])
 	var bias: float = 1.0
 	var capital_target := defender.is_carrier or defender.is_station \
-		or defender.unit_type in ["carrier", "cruiser", "destroyer", "frigate"]
+		or defender.unit_type in [
+			"carrier", "support_carrier", "cruiser", "destroyer", "frigate"
+		]
 	if capital_target:
 		bias = float(p["bias_capital"])
 	elif defender.is_wing:
@@ -2520,6 +3274,7 @@ func _spawn_explosion(unit: TUnit) -> void:
 	# Geometry mirrors SVG §6 F4/F5 — radii are baked into _draw_world(); the
 	# `scale` factor converts SVG units → in-game pixels (≈2×, as elsewhere).
 	var capital := unit.is_carrier or unit.unit_type == "carrier" \
+		or unit.unit_type == "support_carrier" \
 		or unit.unit_type == "cruiser" or unit.unit_type == "destroyer"
 	var life: float = 0.85 if capital else 0.55
 	var scale: float = 1.7 if capital else 1.5
@@ -2548,10 +3303,10 @@ func _jump_in(pos: Vector2) -> void:
 	_jump_flashes.append({"pos": pos, "ttl": 0.10, "life": 0.10})
 
 
-# Build a fresh weapons array from WEAPONS_TABLE — duplicates the templates
+# Build a fresh weapons array from Weapons.WEAPONS_TABLE — duplicates the templates
 # so each unit gets its own cooldown state.
 func _make_weapons_for(table_key: String) -> Array:
-	var entries: Array = WEAPONS_TABLE.get(table_key, [])
+	var entries: Array = Weapons.WEAPONS_TABLE.get(table_key, [])
 	var result: Array = []
 	for e: Dictionary in entries:
 		var w := e.duplicate()
@@ -2568,6 +3323,130 @@ func _make_weapons_for(table_key: String) -> Array:
 func _populate_weapons(u: TUnit) -> void:
 	var key: String = "PLAYER_CARRIER" if (u.is_carrier and u.team == 0) else u.unit_type
 	u.weapons = _make_weapons_for(key)
+	# Apply armory variant overrides for player wings only. Enemy wings use
+	# the same airframes but always fly the stock loadout.
+	if u.is_wing and u.team == 0 and u.wing_idx >= 0 \
+			and u.wing_idx < GameManager.wings.size():
+		_apply_weapon_variants(u, GameManager.wings[u.wing_idx])
+
+
+# Overlay variant multipliers on each hardpoint. weapon_choices[i] is the
+# variant id chosen for hardpoint i; falls back to the stock variant when
+# the slot is empty / the id no longer exists.
+func _apply_weapon_variants(u: TUnit, wd: WingData) -> void:
+	var slot_classes: Array = Weapons.WING_SLOT_CLASS.get(u.unit_type, [])
+	if slot_classes.is_empty():
+		return
+	var choices: Array = wd.weapon_choices
+	for i in u.weapons.size():
+		if i >= slot_classes.size():
+			break
+		var slot_class: String = slot_classes[i]
+		var variants: Array = Weapons.WEAPON_VARIANTS.get(slot_class, [])
+		if variants.is_empty():
+			continue
+		var chosen_id: String = ""
+		if i < choices.size():
+			chosen_id = String(choices[i])
+		var v: Dictionary = _find_variant(variants, chosen_id)
+		if v.is_empty():
+			continue
+		var w: Dictionary = u.weapons[i]
+		w["range"]      = float(w["range"])      * float(v.get("range_mul",  1.0))
+		w["cd_max"]     = float(w["cd_max"])     * float(v.get("cd_mul",     1.0))
+		w["damage_mul"] = float(w["damage_mul"]) * float(v.get("damage_mul", 1.0))
+		w["bias_capital"] = float(w["bias_capital"]) * float(v.get("bias_capital_mul", 1.0))
+		w["bias_fighter"] = float(w["bias_fighter"]) * float(v.get("bias_fighter_mul", 1.0))
+		w["variant_id"] = String(v["id"])
+
+
+func _find_variant(variants: Array, vid: String) -> Dictionary:
+	if vid == "":
+		return variants[0]   # stock
+	for v: Dictionary in variants:
+		if String(v["id"]) == vid:
+			return v
+	return variants[0]
+
+
+# Apply frame mods (defense/speed/turn_rate/sensor/ammo/cooldowns). Called
+# right after _populate_weapons in _spawn_wings so weapon cd_mul and ammo
+# maxes layer cleanly on top of variant + base values.
+func _apply_wing_mods(u: TUnit) -> void:
+	if not u.is_wing or u.team != 0 or u.wing_idx < 0:
+		return
+	if u.wing_idx >= GameManager.wings.size():
+		return
+	var wd: WingData = GameManager.wings[u.wing_idx]
+	for mod_id in wd.mods:
+		match String(mod_id):
+			"ARMOR_PLATING":
+				u.defense *= 1.25
+				u.speed   *= 0.90
+			"AVIONICS":
+				u.turn_rate    *= 1.20
+				u.detect_range *= 1.15
+			"AMMO_STORE":
+				u.max_missiles  = int(round(u.max_missiles  * 1.30))
+				u.max_ammo      = int(round(u.max_ammo      * 1.30))
+				u.max_torpedoes = int(round(u.max_torpedoes * 1.30))
+				u.missiles  = u.max_missiles
+				u.ammo      = u.max_ammo
+				u.torpedoes = u.max_torpedoes
+			"AUTOLOADER":
+				for w: Dictionary in u.weapons:
+					w["cd_max"] = float(w["cd_max"]) * 0.75
+			"TARGETING_AI":
+				for w: Dictionary in u.weapons:
+					w["bias_fighter"] = float(w["bias_fighter"]) * 1.20
+			"ECM_SUITE":
+				u.defense *= 1.15
+			"THRUSTERS":
+				u.speed   *= 1.20
+				u.defense *= 0.90
+
+
+# Bake pilot perks onto the TUnit so combat resolves can branch without
+# touching GameManager every frame. Called after _apply_wing_mods.
+func _apply_wing_perks(u: TUnit) -> void:
+	if not u.is_wing or u.team != 0 or u.wing_idx < 0:
+		return
+	if u.wing_idx >= GameManager.wings.size():
+		return
+	var wd: WingData = GameManager.wings[u.wing_idx]
+	if wd.pilot == null:
+		return
+	for perk_id in wd.pilot.perks:
+		match String(perk_id):
+			"ACE_PILOT":    u.perk_ace_pilot    = true
+			"DEAD_EYE":     u.perk_dead_eye     = true
+			"TURN_FIGHTER":
+				u.perk_turn_fighter = true
+				u.turn_rate *= 1.25
+			"HUNTER":       u.perk_hunter       = true
+			"IRON_GUT":     u.perk_iron_gut     = true
+			"VETERAN":      u.perk_veteran      = true
+
+
+# Capital captain perks. Applied at spawn for capital wings (FRIGATE/DESTROYER/
+# CRUISER) when the wing's pilot has is_captain=true. Routes through
+# Weapons.CAPITAL_PERK_DEFS instead of PERK_DEFS.
+func _apply_capital_perks(u: TUnit, wd: WingData) -> void:
+	if wd.pilot == null:
+		return
+	for perk_id in wd.pilot.perks:
+		match String(perk_id):
+			"DAMAGE_CONTROL":  u.perk_damage_control = true
+			"GUNNERY_OFFICER":
+				for w: Dictionary in u.weapons:
+					if String(w.get("kind", "")) == "cannon":
+						w["damage_mul"] = float(w["damage_mul"]) * 1.10
+			"SENSOR_OFFICER":  u.detect_range *= 1.25
+			"CRASH_RELOAD":    u.surge_charges += 1
+			"VETERAN_CREW":    u.perk_veteran_crew = true
+			"STEADY_HAND":
+				for w: Dictionary in u.weapons:
+					w["range"] = float(w["range"]) * 1.20
 
 
 # Reset every weapon's cooldown to 0 (called on wing relaunch).
@@ -2627,6 +3506,11 @@ func _check_mission() -> void:
 		MissionData.MissionType.DEFEND:
 			if _station_id in _units and _units[_station_id].hull <= 0.0:
 				_end_mission("STATION DESTROYED", false)
+			elif _depot_initial_count > 0 and _depots_lost() > _depot_initial_count / 2:
+				_end_mission("SUPPLY DEPOTS OVERRUN", false)
+			elif _command_target_id != -1 and _command_target_id in _units \
+				and _units[_command_target_id].hull <= 0.0:
+				_end_mission("COMMAND CRUISER DESTROYED", true)
 			elif _all_waves_spawned and _all_enemies_dead():
 				_end_mission("STATION DEFENDED", true)
 
@@ -2637,6 +3521,12 @@ func _check_mission() -> void:
 		MissionData.MissionType.BATTLE:
 			if _all_enemies_dead():
 				_end_mission("ENEMY FLEET DESTROYED", true)
+
+		MissionData.MissionType.RELIEVE:
+			if _all_enemies_dead():
+				_end_mission("ALLIED FLEET RELIEVED", true)
+			elif _all_npc_friendlies_dead():
+				_end_mission("ALLIED FLEET DESTROYED", false)
 
 		MissionData.MissionType.ESCORT, MissionData.MissionType.ESCORT_RESUPPLY:
 			if _escort_id in _units:
@@ -2667,6 +3557,13 @@ func _finish() -> void:
 			else int(hull_lost * float(wd.max_craft))
 		var pilot_kia     := unit.hull <= 0.0
 		var pilot_wounded := (not pilot_kia) and hull_lost > 0.45
+		# IRON_GUT perk — first wing loss this mission downgrades to wounded.
+		# perk_iron_gut_used flips when survival is granted; further losses
+		# (impossible in current code, but future-proof) revert to KIA.
+		if pilot_kia and unit.perk_iron_gut and not unit.perk_iron_gut_used:
+			pilot_kia = false
+			pilot_wounded = true
+			unit.perk_iron_gut_used = true
 		var xp := unit.kills * 12 + (20 if _mission_state == "success" else 5)
 
 		pilot_reports.append({
@@ -2692,6 +3589,14 @@ func _finish() -> void:
 		score_gained = 100 * (_mission.difficulty if _mission else 1)
 		GameManager.add_score(score_gained)
 		GameManager.missions_succeeded += 1
+	elif _retreated:
+		# Tactical withdrawal: 50% of per-kill score, no mission completion.
+		var kill_total := 0
+		for k in _enemy_killed_by_class:
+			kill_total += int(_enemy_killed_by_class[k]) * int(KILL_SCORE.get(k, 0))
+		score_gained = int(float(kill_total) * RETREAT_SCORE_MULT)
+		if score_gained > 0:
+			GameManager.add_score(score_gained)
 
 	# ── 4. War ticks + full repair ────────────────────────────────────────
 	var final_hull := clampf(
@@ -2699,6 +3604,10 @@ func _finish() -> void:
 		0.05, 1.0
 	)
 	var sector_idx: int = _mission.target_sector_idx if _mission else -1
+	# RECON success unlocks the sector's enemy roster on the strategic overview.
+	if sector_idx >= 0 and _mission_state == "success" \
+			and _mission and _mission.mission_type == MissionData.MissionType.RECON:
+		WarStateManager.mark_scanned(sector_idx)
 	GameManager.return_to_base(final_hull, sector_idx,
 		_enemy_killed_by_class.duplicate(),
 		_friendly_killed_by_class.duplicate())   # also sets hull → 1.0
@@ -2863,6 +3772,15 @@ func _draw_unit(unit: TUnit) -> void:
 	if unit.is_primary_target:
 		col = C_PRIMARY
 
+	# Cloaked Stealth Fighters render at low alpha with a soft pulse — readable
+	# to the player but visually marked as out-of-targeting.
+	var cloaked: bool = unit.team == 0 and unit.cloak_until > _mission_time
+	if cloaked:
+		var pulse_a: float = 0.30 + 0.15 * abs(sin(_pulse * 2.4))
+		col = Color(col.r, col.g, col.b, pulse_a)
+		var ring_a: float = 0.35 + 0.20 * abs(sin(_pulse * 2.4))
+		draw_arc(sp, 14.0, 0.0, TAU, 32, Color(col.r, col.g, col.b, ring_a), 0.8)
+
 	# Hull bar above unit
 	_draw_hull_bar(sp.x - 14, sp.y - 20, 28, 4, unit.hull,
 		_pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
@@ -2887,7 +3805,7 @@ func _draw_unit(unit: TUnit) -> void:
 		_blip_transport(sp)   # same visual, friendly colour already correct
 		return
 	if unit.is_carrier:
-		_blip_player_carrier(sp, col, unit.hull, GameManager.carrier_class)
+		_blip_player_carrier(sp, col, unit.hull, GameManager.carrier_class, unit.facing)
 		# §11 floating callsign + hull readout above the carrier blip
 		var cls_lbl: String = ["ESCORT", "FLEET", "SUPER"][int(GameManager.carrier_class)]
 		var lbl := "CV · %s · HULL %d%%" % [cls_lbl, int(round(unit.hull * 100.0))]
@@ -2895,12 +3813,18 @@ func _draw_unit(unit: TUnit) -> void:
 			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.85))
 	elif unit.team == 1 or unit.is_npc_capital:
-		match unit.unit_type:
-			"carrier":   _blip_enemy_carrier(sp, col)
-			"cruiser":   _blip_cruiser(sp, col)
-			"destroyer": _blip_destroyer(sp, col)
-			"frigate":   _blip_frigate(sp, col, unit.is_stealth)
-			_:           _blip_cruiser(sp, col)
+		if unit.is_wing:
+			# Enemy small craft fly the same airframes as player wings — render
+			# with C_ENEMY palette via the existing _blip_wing dispatch.
+			_blip_wing(sp, unit.facing, unit.unit_type, col)
+		else:
+			match unit.unit_type:
+				"carrier":         _blip_enemy_carrier(sp, col, unit.facing)
+				"support_carrier": _blip_support_carrier(sp, col, unit.facing)
+				"cruiser":         _blip_cruiser(sp, col, unit.facing)
+				"destroyer":       _blip_destroyer(sp, col, unit.facing)
+				"frigate":         _blip_frigate(sp, col, unit.facing, unit.is_stealth)
+				_:                 _blip_cruiser(sp, col, unit.facing)
 	else:
 		_blip_wing(sp, unit.facing, unit.unit_type, col)
 
@@ -3118,9 +4042,13 @@ func _svg_dashed_poly(sp: Vector2, fwd: Vector2, perp: Vector2,
 # Player carrier — sized by class (Escort / Fleet / Super), with deck lines,
 # dock notches, optional superstructure / antenna, hull-damage cracks, and
 # venting flicker dots.
-func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int) -> void:
-	var fwd  := _CAP_FWD
-	var perp := _CAP_PERP
+func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, facing: float) -> void:
+	# Player-carrier sprite has SVG +x as the long axis (forward); rotate the
+	# basis so SVG +x aligns with `facing` and SVG -y is 90° left of nose.
+	var c := cos(facing)
+	var s := sin(facing)
+	var perp := Vector2(c, s)
+	var fwd  := Vector2(s, -c)
 
 	# Class config: width × height in SVG units, deck line count, notch count
 	var cfg: Array
@@ -3195,85 +4123,204 @@ func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int) 
 		draw_circle(_svg_pt(sp, fwd, perp,  0.0, h * 0.5 - 2.0),  1.0 * _SVG_S * 2.0, dot)
 
 
-# Enemy carrier — boss silhouette: 32-unit square + bold cross.
-func _blip_enemy_carrier(sp: Vector2, col: Color) -> void:
-	var fwd := _CAP_FWD
-	var perp := _CAP_PERP
+# Capital-ship facing → SVG basis: SVG -y is forward (nose), SVG +x is right of
+# nose. `facing` is the in-world heading angle (radians); 0 = +x.
+func _cap_basis(facing: float) -> Array:
+	var fwd  := Vector2(cos(facing),  sin(facing))    # SVG -y → world heading
+	var perp := Vector2(-sin(facing), cos(facing))    # SVG +x → 90° right of nose
+	return [fwd, perp]
+
+
+# Enemy carrier — boss silhouette with tapered prow and broad rear flight deck.
+# 80 SVG long × 56 SVG wide → 40×28 px in-game. Heavily asymmetric so the
+# heading reads instantly: pointed nose, four corner gun pips, stern hangar
+# slit, central spine and cross-bar.
+func _blip_enemy_carrier(sp: Vector2, col: Color, facing: float) -> void:
+	var basis := _cap_basis(facing)
+	var fwd: Vector2 = basis[0]
+	var perp: Vector2 = basis[1]
 	var fill_20 := Color(col.r, col.g, col.b, 0.20 * col.a)
 	_svg_poly(sp, fwd, perp, [
-		Vector2(-16, -16), Vector2(16, -16),
-		Vector2(16,  16),  Vector2(-16, 16),
+		Vector2(0, -40), Vector2(16, -28), Vector2(28, -10),
+		Vector2(28,  24), Vector2(20,  34),
+		Vector2(-20, 34), Vector2(-28, 24),
+		Vector2(-28, -10), Vector2(-16, -28),
 	], col, 1.6, fill_20)
-	_svg_line(sp, fwd, perp, -16, 0, 16, 0, col, 1.4)
-	_svg_line(sp, fwd, perp, 0, -16, 0, 16, col, 1.4)
+	# Central spine (forward to mid-stern)
+	_svg_line(sp, fwd, perp, 0, -36, 0, 30, col, 1.4)
+	# Bulkhead crossbars
+	_svg_line(sp, fwd, perp, -28,  -12, 28,  -12, col, 1.0)
+	_svg_line(sp, fwd, perp, -28,    8, 28,    8, col, 1.2)
+	_svg_line(sp, fwd, perp, -24,   22, 24,   22, col, 1.0)
+	# 4 corner turret squares
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-22, -22), Vector2(-18, -22),
+		Vector2(-18, -18), Vector2(-22, -18),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2( 18, -22), Vector2( 22, -22),
+		Vector2( 22, -18), Vector2( 18, -18),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-22,  18), Vector2(-18,  18),
+		Vector2(-18,  22), Vector2(-22,  22),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2( 18,  18), Vector2( 22,  18),
+		Vector2( 22,  22), Vector2( 18,  22),
+	], col, 0.8, col)
+	# Stern hangar slit
+	_svg_line(sp, fwd, perp, -12, 30, 12, 30, col, 1.2)
+	# Forward sensor tick beyond the prow
+	_svg_line(sp, fwd, perp, 0, -40, 0, -48, col, 1.2)
 
 
-# Enemy cruiser — boxy fortress rectangle 44×64 SVG with bulkhead lines,
-# central crosshair, and 4 corner pips suggesting heavy turret mounts.
-func _blip_cruiser(sp: Vector2, col: Color) -> void:
-	var fwd := _CAP_FWD
-	var perp := _CAP_PERP
+# Support carrier — compact mini-carrier (~70 % of the fleet carrier).
+# 56 SVG long × 36 wide → 28×18 px in-game. Tapered prow, two stern-corner
+# turret pips, smaller hangar slit, central spine. Reads as "hangar boss
+# escorting the line", not a fleet flagship.
+func _blip_support_carrier(sp: Vector2, col: Color, facing: float) -> void:
+	var basis := _cap_basis(facing)
+	var fwd: Vector2 = basis[0]
+	var perp: Vector2 = basis[1]
 	var fill_20 := Color(col.r, col.g, col.b, 0.20 * col.a)
 	_svg_poly(sp, fwd, perp, [
-		Vector2(-22, -32), Vector2(22, -32),
-		Vector2( 22,  32), Vector2(-22, 32),
+		Vector2(0, -28), Vector2(12, -20), Vector2(18, -8),
+		Vector2(18,  16), Vector2(14,  24),
+		Vector2(-14, 24), Vector2(-18, 16),
+		Vector2(-18, -8), Vector2(-12, -20),
+	], col, 1.4, fill_20)
+	# Central spine
+	_svg_line(sp, fwd, perp, 0, -24, 0, 20, col, 1.2)
+	# Single bulkhead crossbar
+	_svg_line(sp, fwd, perp, -18, 4, 18, 4, col, 1.0)
+	# Two stern-corner turret pips
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-16, 12), Vector2(-12, 12),
+		Vector2(-12, 16), Vector2(-16, 16),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2( 12, 12), Vector2( 16, 12),
+		Vector2( 16, 16), Vector2( 12, 16),
+	], col, 0.8, col)
+	# Stern hangar slit (narrower than fleet carrier)
+	_svg_line(sp, fwd, perp, -8, 22, 8, 22, col, 1.1)
+	# Forward sensor tick
+	_svg_line(sp, fwd, perp, 0, -28, 0, -34, col, 1.0)
+
+
+# Enemy cruiser — long predatory hull with pointed prow, splayed sponsons,
+# and bulkhead-divided compartments. 88 SVG long × 52 wide → 44×26 px in-game
+# (was 22×32 vertical fortress; reoriented so the long axis aligns with motion).
+func _blip_cruiser(sp: Vector2, col: Color, facing: float) -> void:
+	var basis := _cap_basis(facing)
+	var fwd: Vector2 = basis[0]
+	var perp: Vector2 = basis[1]
+	var fill_20 := Color(col.r, col.g, col.b, 0.20 * col.a)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(0, -44), Vector2(12, -32), Vector2(22, -12),
+		Vector2(26,   6), Vector2(24,  22), Vector2(16,  32),
+		Vector2(-16, 32), Vector2(-24, 22), Vector2(-26, 6),
+		Vector2(-22, -12), Vector2(-12, -32),
 	], col, 1.6, fill_20)
 	# Bulkhead dividers — fore / mid / aft compartments
-	_svg_line(sp, fwd, perp, -22, -12, 22, -12, col, 1.0)
-	_svg_line(sp, fwd, perp, -22,  12, 22,  12, col, 1.0)
-	# Central crosshair
-	_svg_line(sp, fwd, perp, -5, 0, 5, 0, col, 1.0)
-	_svg_line(sp, fwd, perp, 0, -5, 0, 5, col, 1.0)
-	# 4 corner turret pips
+	_svg_line(sp, fwd, perp, -22, -16, 22, -16, col, 1.0)
+	_svg_line(sp, fwd, perp, -26,   4, 26,   4, col, 1.2)
+	_svg_line(sp, fwd, perp, -22,  24, 22,  24, col, 1.0)
+	# Central spine (prow → stern)
+	_svg_line(sp, fwd, perp, 0, -40, 0, 30, col, 1.4)
+	# Bridge fill (forward, just behind prow)
 	_svg_poly(sp, fwd, perp, [
-		Vector2(-17, -27), Vector2(-13, -27),
-		Vector2(-13, -23), Vector2(-17, -23),
+		Vector2(-4, -20), Vector2(4, -20),
+		Vector2(4,  -12), Vector2(-4, -12),
+	], col, 0.8, col)
+	# 6 turret pips — fore-corner, mid-sponson, aft-corner per side
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-22, -24), Vector2(-18, -24),
+		Vector2(-18, -20), Vector2(-22, -20),
 	], col, 0.8, col)
 	_svg_poly(sp, fwd, perp, [
-		Vector2( 13, -27), Vector2( 17, -27),
-		Vector2( 17, -23), Vector2( 13, -23),
+		Vector2( 18, -24), Vector2( 22, -24),
+		Vector2( 22, -20), Vector2( 18, -20),
 	], col, 0.8, col)
 	_svg_poly(sp, fwd, perp, [
-		Vector2(-17,  23), Vector2(-13,  23),
-		Vector2(-13,  27), Vector2(-17,  27),
+		Vector2(-26,  10), Vector2(-22,  10),
+		Vector2(-22,  14), Vector2(-26,  14),
 	], col, 0.8, col)
 	_svg_poly(sp, fwd, perp, [
-		Vector2( 13,  23), Vector2( 17,  23),
-		Vector2( 17,  27), Vector2( 13,  27),
+		Vector2( 22,  10), Vector2( 26,  10),
+		Vector2( 26,  14), Vector2( 22,  14),
 	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-18,  26), Vector2(-14,  26),
+		Vector2(-14,  30), Vector2(-18,  30),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2( 14,  26), Vector2( 18,  26),
+		Vector2( 18,  30), Vector2( 14,  30),
+	], col, 0.8, col)
+	# Forward sensor tick
+	_svg_line(sp, fwd, perp, 0, -44, 0, -52, col, 1.2)
 
 
-# Enemy destroyer — elongated 56×26 SVG diamond with central crosshair and
-# two amidships turret pips.
-func _blip_destroyer(sp: Vector2, col: Color) -> void:
-	var fwd := _CAP_FWD
-	var perp := _CAP_PERP
+# Enemy destroyer — pointed gunship hull: sharp prow, broad shoulders, tapered
+# stern with twin engine pips. 72 SVG long × 32 wide → 36×16 px in-game
+# (was 56×26 SVG → 28×13).
+func _blip_destroyer(sp: Vector2, col: Color, facing: float) -> void:
+	var basis := _cap_basis(facing)
+	var fwd: Vector2 = basis[0]
+	var perp: Vector2 = basis[1]
 	var fill_18 := Color(col.r, col.g, col.b, 0.18 * col.a)
 	_svg_poly(sp, fwd, perp, [
-		Vector2(0, -28), Vector2(13, 0),
-		Vector2(0,  28), Vector2(-13, 0),
+		Vector2(0, -36), Vector2(10, -22), Vector2(16,  -4),
+		Vector2(14,  18), Vector2(8,  28),
+		Vector2(-8, 28), Vector2(-14, 18),
+		Vector2(-16, -4), Vector2(-10, -22),
 	], col, 1.5, fill_18)
-	_svg_line(sp, fwd, perp, -7, 0, 7, 0, col, 1.0)
-	_svg_line(sp, fwd, perp, 0, -7, 0, 7, col, 1.0)
+	# Spine
+	_svg_line(sp, fwd, perp, 0, -30, 0, 24, col, 1.0)
+	# Forward bridge fill
 	_svg_poly(sp, fwd, perp, [
-		Vector2( 5, -1.5), Vector2( 8, -1.5),
-		Vector2( 8,  1.5), Vector2( 5,  1.5),
-	], col, 0.6, col)
+		Vector2(-3, -14), Vector2(3, -14),
+		Vector2(3,   -8), Vector2(-3, -8),
+	], col, 0.8, col)
+	# 2 turret pips per side, fore + aft of the bridge
 	_svg_poly(sp, fwd, perp, [
-		Vector2(-8, -1.5), Vector2(-5, -1.5),
-		Vector2(-5,  1.5), Vector2(-8,  1.5),
-	], col, 0.6, col)
+		Vector2(-12, 2), Vector2(-8, 2),
+		Vector2(-8,  6), Vector2(-12, 6),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(  8, 2), Vector2( 12, 2),
+		Vector2( 12, 6), Vector2(  8, 6),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(-10, 16), Vector2(-6, 16),
+		Vector2(-6,  20), Vector2(-10, 20),
+	], col, 0.8, col)
+	_svg_poly(sp, fwd, perp, [
+		Vector2(  6, 16), Vector2( 10, 16),
+		Vector2( 10, 20), Vector2(  6, 20),
+	], col, 0.8, col)
+	# Twin stern engine pips
+	draw_circle(_svg_pt(sp, fwd, perp, -4, 26), 1.2 * _SVG_S * 2.0, col)
+	draw_circle(_svg_pt(sp, fwd, perp,  4, 26), 1.2 * _SVG_S * 2.0, col)
+	# Forward sensor tick
+	_svg_line(sp, fwd, perp, 0, -36, 0, -42, col, 1.0)
 
 
-# Enemy frigate — elongated 40×18 SVG dashed diamond with inner crosshair.
+# Enemy frigate — sleek dart silhouette, dashed (stealth-capable). Asymmetric
+# arrowhead with flared aft wings, twin stern engine pips, central crosshair.
+# 50 SVG long × 22 wide → 25×11 px in-game (was 40×18 → 20×9).
 # Stealth mode: visibility cycles in and out of phase, so the silhouette
 # flickers between fully visible and gone.
-func _blip_frigate(sp: Vector2, col: Color, stealth: bool = false) -> void:
-	var fwd := _CAP_FWD
-	var perp := _CAP_PERP
-	var diamond := [
-		Vector2(0, -20), Vector2(9, 0),
-		Vector2(0,  20), Vector2(-9, 0),
+func _blip_frigate(sp: Vector2, col: Color, facing: float, stealth: bool = false) -> void:
+	var basis := _cap_basis(facing)
+	var fwd: Vector2 = basis[0]
+	var perp: Vector2 = basis[1]
+	var dart := [
+		Vector2(0, -25), Vector2(8, -8), Vector2(11,  10),
+		Vector2(5,  22), Vector2(-5, 22), Vector2(-11, 10),
+		Vector2(-8, -8),
 	]
 	if stealth:
 		var stealth_phase: float = float(sin(_pulse * 0.65 + sp.y * 0.004))
@@ -3282,13 +4329,19 @@ func _blip_frigate(sp: Vector2, col: Color, stealth: bool = false) -> void:
 		var flicker: float = float(abs(sin(_pulse * 2.4 + sp.x * 0.007))) \
 			* (0.5 + stealth_phase * 0.5)
 		var fc := Color(col.r, col.g, col.b, 0.20 + flicker * 0.55)
-		_svg_dashed_poly(sp, fwd, perp, diamond, fc, 1.2, 3.0, 3.0)
-		_svg_line(sp, fwd, perp, -3, 0, 3, 0, fc, 0.9)
-		_svg_line(sp, fwd, perp, 0, -3, 0, 3, fc, 0.9)
+		_svg_dashed_poly(sp, fwd, perp, dart, fc, 1.2, 3.0, 3.0)
+		_svg_line(sp, fwd, perp, 0, -22, 0, 20, fc, 0.9)
+		_svg_line(sp, fwd, perp, -3, -2, 3, -2, fc, 0.9)
+		_svg_line(sp, fwd, perp, 0, -25, 0, -30, fc, 0.9)
 		return
-	_svg_dashed_poly(sp, fwd, perp, diamond, col, 1.4, 3.0, 3.0)
-	_svg_line(sp, fwd, perp, -3, 0, 3, 0, col, 0.9)
-	_svg_line(sp, fwd, perp, 0, -3, 0, 3, col, 0.9)
+	_svg_dashed_poly(sp, fwd, perp, dart, col, 1.4, 3.0, 3.0)
+	_svg_line(sp, fwd, perp, 0, -22, 0, 20, col, 1.0)
+	_svg_line(sp, fwd, perp, -3, -2, 3, -2, col, 0.9)
+	# Twin stern engine pips
+	draw_circle(_svg_pt(sp, fwd, perp, -3, 19), 1.0 * _SVG_S * 2.0, col)
+	draw_circle(_svg_pt(sp, fwd, perp,  3, 19), 1.0 * _SVG_S * 2.0, col)
+	# Forward sensor tick
+	_svg_line(sp, fwd, perp, 0, -25, 0, -30, col, 1.0)
 
 
 func _blip_transport(sp: Vector2) -> void:
@@ -3320,11 +4373,12 @@ func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
 	var hull_pct := int(unit.hull * 100.0)
 	var role_lbl: String
 	match unit.unit_type:
-		"carrier":   role_lbl = "CARRIER  — heavy, slow, high hull"
-		"cruiser":   role_lbl = "CRUISER  — long range, heavy guns"
-		"destroyer": role_lbl = "DESTROYER — anti-fighter, flak"
-		"frigate":   role_lbl = "FRIGATE  — fast, stealth capable"
-		_:           role_lbl = type_lbl
+		"carrier":         role_lbl = "CARRIER  — heavy, slow, high hull"
+		"support_carrier": role_lbl = "SUPPORT CARRIER — mid-tier hangar boss"
+		"cruiser":         role_lbl = "CRUISER  — long range, heavy guns"
+		"destroyer":       role_lbl = "DESTROYER — anti-fighter, flak"
+		"frigate":         role_lbl = "FRIGATE  — fast, stealth capable"
+		_:                 role_lbl = type_lbl
 
 	var lines: Array = [
 		"[ %s ]" % type_lbl,
@@ -3353,6 +4407,34 @@ func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
 			lines.append("AMMO   %d/%d" % [unit.ammo, unit.max_ammo])
 		if _wing_is_dry(unit):
 			lines.append("WINCHESTER — RTB")
+		if unit.unit_type == "SCOUT":
+			lines.append("PING   %d  [P]" % unit.ping_charges)
+		if unit.unit_type == "HEAVY_FIGHTER":
+			if unit.speed_mul > 1.0:
+				lines.append("DIVE   ACTIVE  [B]")
+			else:
+				lines.append("DIVE   %d  [B]" % unit.dive_charges)
+		if unit.unit_type == "BOMBER":
+			lines.append("SALVO  %d  [T]" % unit.salvo_charges)
+		if unit.unit_type == "GUNSHIP":
+			lines.append("FLAK   %d  [F]" % unit.flak_charges)
+		if unit.unit_type == "RECON":
+			if unit.cloak_until > _mission_time:
+				lines.append("CLOAK  ACTIVE  [C]")
+			else:
+				lines.append("CLOAK  %d  [C]" % unit.cloak_charges)
+		if unit.unit_type == "FRIGATE":
+			if unit.surge_until > _mission_time:
+				lines.append("SURGE  ACTIVE  [G]")
+			else:
+				lines.append("SURGE  %d  [G]" % unit.surge_charges)
+		if unit.unit_type == "DESTROYER":
+			lines.append("SALVO  %d  [T]" % unit.salvo_charges)
+		if unit.unit_type == "CRUISER":
+			if unit.siege_until > _mission_time:
+				lines.append("SIEGE  ACTIVE  [Y]")
+			else:
+				lines.append("SIEGE  %d  [Y]" % unit.siege_charges)
 
 	# Enemy-specific flags
 	if unit.is_stealth:
@@ -3723,80 +4805,84 @@ func _consume_carrier_ammo_on_dock(wing: TUnit) -> void:
 	var a_frac := float(wing.max_ammo      - wing.ammo)      / float(maxi(wing.max_ammo,      1))
 	var t_frac := float(wing.max_torpedoes - wing.torpedoes) / float(maxi(wing.max_torpedoes, 1))
 	GameManager.consume_resources(
-		FUEL_COST_RTB,
-		m_frac * RELOAD_ROCKETS,
-		t_frac * RELOAD_TORPS,
-		a_frac * RELOAD_MUNITIONS
+		Weapons.FUEL_COST_RTB,
+		m_frac * Weapons.RELOAD_ROCKETS,
+		t_frac * Weapons.RELOAD_TORPS,
+		a_frac * Weapons.RELOAD_MUNITIONS
 	)
 
 
 func _nearest_enemy_to_carrier(carrier: TUnit, max_range: float) -> TUnit:
 	var best: TUnit = null
-	var best_d := max_range
-	for u in _units.values():
+	var best_d2 := max_range * max_range
+	for u: TUnit in _units.values():
 		if u.team != 1 or u.hull <= 0.0 or not _visible_enemy_ids.has(u.id):
 			continue
-		var d := carrier.position.distance_to(u.position)
-		if d < best_d:
-			best_d = d
+		var d2 := carrier.position.distance_squared_to(u.position)
+		if d2 < best_d2:
+			best_d2 = d2
 			best = u
 	return best
 
 
 func _nearest_visible_enemy(from: Vector2, prefer_types: Array) -> TUnit:
 	var best: TUnit = null
-	var best_d := INF
-	for u in _units.values():
+	var best_d2 := INF
+	for u: TUnit in _units.values():
 		if u.team != 1 or u.hull <= 0.0 or not _visible_enemy_ids.has(u.id):
 			continue
 		if prefer_types.size() > 0 and not prefer_types.has(u.unit_type):
 			continue
-		var d := from.distance_to(u.position)
-		if d < best_d:
-			best_d = d
+		var d2 := from.distance_squared_to(u.position)
+		if d2 < best_d2:
+			best_d2 = d2
 			best = u
 	return best
 
 
 func _nearest_last_known_pos(from: Vector2, prefer_types: Array) -> Vector2:
 	var best_pos := Vector2.ZERO
-	var best_d   := INF
+	var best_d2  := INF
 	for id: int in _last_known:
-		if id in _units and (_units[id] as TUnit).hull <= 0.0:
+		var u: TUnit = _units.get(id) as TUnit
+		if u != null and u.hull <= 0.0:
 			continue
 		var lk: Dictionary = _last_known[id]
 		if prefer_types.size() > 0 and not prefer_types.has(lk["type"] as String):
 			continue
-		var d := from.distance_to(lk["pos"] as Vector2)
-		if d < best_d:
-			best_d = d
-			best_pos = lk["pos"] as Vector2
+		var lp: Vector2 = lk["pos"] as Vector2
+		var d2 := from.distance_squared_to(lp)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_pos = lp
 	return best_pos
 
 
 func _find_targets_in_range(attacker: TUnit) -> Array:
 	var result: Array = []
-	for u in _units.values():
+	var r2 := attacker.attack_range * attacker.attack_range
+	for u: TUnit in _units.values():
 		if u.team == attacker.team or u.hull <= 0.0 or u.docked:
 			continue
-		if attacker.position.distance_to(u.position) <= attacker.attack_range:
+		if attacker.position.distance_squared_to(u.position) <= r2:
 			result.append(u)
 	return result
 
 
 func _nearest_enemy_in_range(from: Vector2, max_dist: float, prefer_types: Array) -> TUnit:
 	var best: TUnit = null
-	var best_d := max_dist + 1.0
-	for u in _units.values():
+	var max_d2 := max_dist * max_dist
+	var best_d2 := max_d2
+	for u: TUnit in _units.values():
 		if u.team != 1 or u.hull <= 0.0:
-			continue
-		var d := from.distance_to(u.position)
-		if d > max_dist:
 			continue
 		if prefer_types.size() > 0 and not prefer_types.has(u.unit_type):
 			continue
-		if d < best_d:
-			best_d = d
+		var d2 := from.distance_squared_to(u.position)
+		if d2 > max_d2:
+			continue
+		if d2 < best_d2:
+			best_d2 = d2
 			best = u
 	return best
 
@@ -3806,36 +4892,69 @@ func _nearest_enemy_to_pos(from: Vector2, max_dist: float) -> TUnit:
 	# closest live team-1 unit within range. Ignores fog (NPC capitals don't
 	# share the player's sensor restrictions).
 	var best: TUnit = null
-	var best_d := max_dist + 1.0
+	var best_d2 := max_dist * max_dist
 	for u: TUnit in _units.values():
 		if u.team != 1 or u.hull <= 0.0 or u.docked:
 			continue
-		var d := from.distance_to(u.position)
-		if d < best_d:
-			best_d = d
+		var d2 := from.distance_squared_to(u.position)
+		if d2 < best_d2:
+			best_d2 = d2
 			best = u
 	return best
 
 
+func _nearest_team_unit(from: Vector2, team: int) -> TUnit:
+	# Closest live undocked unit on the given team (no range cap) — used by
+	# the hunter ai_state to vector toward the player.
+	var best: TUnit = null
+	var best_d2 := INF
+	for u: TUnit in _units.values():
+		if u.team != team or u.hull <= 0.0 or u.docked:
+			continue
+		var d2 := from.distance_squared_to(u.position)
+		if d2 < best_d2:
+			best_d2 = d2
+			best = u
+	return best
+
+
+func _scan_nodes_centroid() -> Vector2:
+	if _scan_nodes.is_empty():
+		return Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	var sum := Vector2.ZERO
+	for node in _scan_nodes:
+		sum += node["center"] as Vector2
+	return sum / float(_scan_nodes.size())
+
+
+func _nodes_done() -> int:
+	var n := 0
+	for node in _scan_nodes:
+		if node["done"]:
+			n += 1
+	return n
+
+
 func _nearest_friendly_in_range(from: Vector2, max_dist: float) -> TUnit:
 	var best: TUnit = null
-	var best_d := max_dist + 1.0
-	for u in _units.values():
+	var best_d2 := max_dist * max_dist
+	for u: TUnit in _units.values():
 		if u.team != 0 or u.hull <= 0.0 or u.docked:
 			continue
-		var d := from.distance_to(u.position)
-		if d < best_d:
-			best_d = d
+		var d2 := from.distance_squared_to(u.position)
+		if d2 < best_d2:
+			best_d2 = d2
 			best = u
 	return best
 
 
 func _unit_at(world_pos: Vector2, team: int) -> TUnit:
 	var hit_r := 24.0 / cam_zoom
-	for u in _units.values():
+	var hit_r2 := hit_r * hit_r
+	for u: TUnit in _units.values():
 		if u.team != team or u.hull <= 0.0 or u.docked:
 			continue
-		if u.position.distance_to(world_pos) <= hit_r:
+		if u.position.distance_squared_to(world_pos) <= hit_r2:
 			return u
 	return null
 
@@ -3973,19 +5092,41 @@ func _in_nebula(pos: Vector2) -> bool:
 			continue
 		var c: Vector2 = h["center"]
 		# Outer sphere check first; then per-blob for the irregular silhouette.
-		if pos.distance_squared_to(c) > pow(float(h["radius"]) * 1.05, 2.0):
+		var rr := float(h["radius"]) * 1.05
+		if pos.distance_squared_to(c) > rr * rr:
 			continue
 		for b in h["blobs"]:
-			if pos.distance_squared_to(c + (b["off"] as Vector2)) < pow(float(b["r"]), 2.0):
+			var br := float(b["r"])
+			if pos.distance_squared_to(c + (b["off"] as Vector2)) < br * br:
 				return true
 	return false
 
 
+# Single-pass decay+prune for ttl-keyed dicts (tracers/flashes/explosions/jumps).
+# Walks the list backwards so remove_at doesn't disturb the surviving indices.
+func _decay_ttl_list(list: Array, delta: float) -> void:
+	for i in range(list.size() - 1, -1, -1):
+		var item: Dictionary = list[i]
+		var t := float(item["ttl"]) - delta
+		if t <= 0.0:
+			list.remove_at(i)
+		else:
+			item["ttl"] = t
+
+
 func _is_capital(u: TUnit) -> bool:
+	if u.capital_cached >= 0:
+		return u.capital_cached == 1
+	u.capital_cached = 1 if _compute_is_capital(u) else 0
+	return u.capital_cached == 1
+
+
+func _compute_is_capital(u: TUnit) -> bool:
 	if u.is_carrier:
 		return true
-	if u.team == 1 and (u.unit_type == "carrier" or u.unit_type == "cruiser"
-			or u.unit_type == "destroyer" or u.unit_type == "frigate"):
+	if u.team == 1 and (u.unit_type == "carrier" or u.unit_type == "support_carrier"
+			or u.unit_type == "cruiser" or u.unit_type == "destroyer"
+			or u.unit_type == "frigate"):
 		return true
 	if u.is_npc_capital:
 		return true
@@ -4007,6 +5148,7 @@ func _spawn_intercept(fleet: Dictionary) -> void:
 		var pos := Vector2(cx + rng.randf_range(-300, 300), cy + spread + rng.randf_range(-40, 40))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
 		var u := _new_enemy("frigate", pos, rng)
+		_make_aggressive(u)
 		if _primary_id == -1:
 			u.is_primary_target = true
 			_primary_id = u.id
@@ -4014,9 +5156,11 @@ func _spawn_intercept(fleet: Dictionary) -> void:
 		var spread := (float(i) - float(destroyers - 1) * 0.5) * 200.0
 		var pos := Vector2(cx + rng.randf_range(-200, 200), cy + spread + rng.randf_range(-40, 40))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		_new_enemy("destroyer", pos, rng)
+		var d := _new_enemy("destroyer", pos, rng)
+		_make_aggressive(d)
 	if _primary_id == -1:
 		var u := _new_enemy("frigate", Vector2(cx, cy), rng)
+		_make_aggressive(u)
 		u.is_primary_target = true
 		_primary_id = u.id
 
@@ -4033,6 +5177,7 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 		var pos := Vector2(cx + rng.randf_range(-250, 250), cy + spread + rng.randf_range(-30, 30))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
 		var u := _new_enemy("destroyer", pos, rng)
+		_make_aggressive(u)
 		if _primary_id == -1:
 			u.is_primary_target = true
 			_primary_id = u.id
@@ -4040,21 +5185,27 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 		var spread := (float(i) - float(frigates - 1) * 0.5) * 160.0
 		var pos := Vector2(cx + rng.randf_range(-200, 200), cy + spread + rng.randf_range(-30, 30))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		_new_enemy("frigate", pos, rng)
+		var f := _new_enemy("frigate", pos, rng)
+		_make_aggressive(f)
 	if _primary_id == -1:
 		var u := _new_enemy("destroyer", Vector2(cx, cy), rng)
+		_make_aggressive(u)
 		u.is_primary_target = true
 		_primary_id = u.id
 
 
 func _spawn_defend() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
+	var center := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+
 	# Stationary space station at sector centre
 	var st := TUnit.new()
 	st.id = _next_id; _next_id += 1
 	st.team = 0
 	st.unit_type = "station"
 	st.is_station = true
-	st.position = Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	st.position = center
 	st.hull = 1.0
 	st.initial_hull = 1.0
 	st.speed = 0.0
@@ -4067,35 +5218,127 @@ func _spawn_defend() -> void:
 	_populate_weapons(st)
 	_units[st.id] = st
 	_station_id = st.id
-	# Wave definitions — three escalating waves
-	_wave_data = [
-		{"frigates": 2, "destroyers": 1},
-		{"frigates": 3, "destroyers": 2},
-		{"frigates": 2, "destroyers": 2, "cruisers": 1},
-	]
+
+	# Supply depots — 2-3 transports scattered around the station. Worth
+	# defending: more than half lost = mission fail.
+	_depot_ids.clear()
+	var depot_count := rng.randi_range(2, 3)
+	_depot_initial_count = depot_count
+	for i in depot_count:
+		var theta: float = rng.randf_range(0.0, TAU) + float(i) * TAU / float(depot_count)
+		var dist: float = rng.randf_range(420.0, 560.0)
+		var dpos := center + Vector2(cos(theta), sin(theta)) * dist
+		var d := TUnit.new()
+		d.id = _next_id; _next_id += 1
+		d.team = 0
+		d.unit_type = "transport"
+		d.is_escort_target = true
+		d.position = dpos
+		d.destination = dpos
+		d.hull = 1.0
+		d.initial_hull = 1.0
+		d.speed = 0.0
+		d.accel = 0.0
+		d.turn_rate = 0.0
+		d.attack_power = 0.0
+		d.defense = 0.20
+		d.attack_range = 0.0
+		d.detect_range = 0.0
+		_units[d.id] = d
+		_depot_ids.append(d.id)
+
+	# NPC garrison — sector's friendly fleet stages around the station.
+	var ffleet := _mission.friendly_fleet_snapshot if _mission else {}
+	var garrison_idx := 0
+	for entry in [["cruisers", "cruiser"], ["destroyers", "destroyer"], ["frigates", "frigate"]]:
+		var key: String = entry[0]
+		var ftype: String = entry[1]
+		var count: int = int(ffleet.get(key, 0))
+		for i in count:
+			var theta: float = float(garrison_idx) * 0.9 + rng.randf_range(-0.2, 0.2)
+			var dist: float = rng.randf_range(220.0, 360.0)
+			var pos := center + Vector2(cos(theta), sin(theta)) * dist
+			pos = pos.clamp(Vector2(200, 200), Vector2(WORLD_W - 200, WORLD_H - 200))
+			_new_npc_friendly(ftype, pos, rng)
+			garrison_idx += 1
+
+	# Wave composition — derived from the sector's enemy fleet snapshot.
+	# Split the sector's capital count across 3 escalating waves; the third
+	# wave always carries a "command cruiser" boss-target.
+	_wave_data = _build_defend_waves(rng)
 	_wave_num = 0
 	_wave_timer = 6.0   # First wave after 6 s
+	_command_target_id = -1
+
+
+func _build_defend_waves(rng: RandomNumberGenerator) -> Array:
+	# Pulls totals from the mission's enemy_fleet_snapshot, then distributes
+	# them across three waves. Wave 3 inherits any remainder so the climax is
+	# always the heaviest. If the sector has no cruisers, a boss cruiser is
+	# still spawned in wave 3 as the command target (sector intel guesses
+	# wrong — the enemy concentrated capitals for this assault).
+	var efleet := _mission.enemy_fleet_snapshot if _mission else {}
+	var f_total: int = maxi(int(efleet.get("frigates", 0)), 4)
+	var d_total: int = maxi(int(efleet.get("destroyers", 0)), 2)
+	var c_total: int = int(efleet.get("cruisers", 0))
+
+	var waves: Array = [
+		{"frigates": 0, "destroyers": 0, "cruisers": 0},
+		{"frigates": 0, "destroyers": 0, "cruisers": 0},
+		{"frigates": 0, "destroyers": 0, "cruisers": 0, "command": true},
+	]
+	# Frigates: 30 / 30 / 40
+	waves[0]["frigates"] = maxi(f_total / 3, 1)
+	waves[1]["frigates"] = maxi(f_total / 3, 1)
+	waves[2]["frigates"] = f_total - int(waves[0]["frigates"]) - int(waves[1]["frigates"])
+	# Destroyers: 0 / 50 / 50
+	waves[1]["destroyers"] = maxi(d_total / 2, 1)
+	waves[2]["destroyers"] = maxi(d_total - int(waves[1]["destroyers"]), 1)
+	# Cruisers: all in wave 3, plus the guaranteed command cruiser
+	waves[2]["cruisers"] = maxi(c_total, 1)
+	return waves
 
 
 func _spawn_recon(fleet: Dictionary) -> void:
-	_scan_center = Vector2(WORLD_W * 0.60, WORLD_H * 0.5)
-	_scan_radius  = 200.0
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	var cx := _scan_center.x
-	var cy := _scan_center.y
-	# Stealth frigates patrolling the scan zone
+
+	# Three scan nodes arranged in an equilateral triangle around mid-sector.
+	# Random rotation so two missions in the same sector don't share geometry.
+	var center := Vector2(WORLD_W * 0.60, WORLD_H * 0.5)
+	var ring_r := 1500.0
+	var rotation := rng.randf_range(0.0, TAU)
+	for i in 3:
+		var theta: float = rotation + float(i) * TAU / 3.0
+		var pos := center + Vector2(cos(theta), sin(theta)) * ring_r
+		pos = pos.clamp(Vector2(600, 400), Vector2(WORLD_W - 600, WORLD_H - 400))
+		_scan_nodes.append({
+			"center": pos,
+			"radius": SCAN_NODE_RADIUS,
+			"progress": 0.0,
+			"done": false,
+		})
+
+	# Hunters: stealth frigates spread across the sector, ai_state = "hunt".
+	# They actively vector toward the player rather than orbiting a node.
 	var frigates: int = maxi(int(fleet.get("frigates", 0)), 1)
 	for i in frigates:
-		var spread := (float(i) - float(frigates - 1) * 0.5) * 200.0
-		var pos := Vector2(cx + rng.randf_range(-350, 350), cy + spread + rng.randf_range(-60, 60))
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+		var pos := Vector2(
+			rng.randf_range(WORLD_W * 0.4, WORLD_W * 0.9),
+			rng.randf_range(WORLD_H * 0.15, WORLD_H * 0.85),
+		)
 		var u := _new_enemy("frigate", pos, rng)
 		u.is_stealth = true
+		u.ai_state = "hunt"
+		u.search_repath_timer = rng.randf_range(0.0, 4.0)  # phase-stagger
 	for i in fleet.get("destroyers", 0):
-		var pos := Vector2(cx + rng.randf_range(-200, 200), cy + rng.randf_range(-200, 200))
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		_new_enemy("destroyer", pos, rng)
+		var pos := Vector2(
+			rng.randf_range(WORLD_W * 0.4, WORLD_W * 0.9),
+			rng.randf_range(WORLD_H * 0.15, WORLD_H * 0.85),
+		)
+		var u := _new_enemy("destroyer", pos, rng)
+		u.ai_state = "hunt"
+		u.search_repath_timer = rng.randf_range(0.0, 4.0)
 
 
 func _spawn_battle() -> void:
@@ -4113,10 +5356,11 @@ func _spawn_battle() -> void:
 	var ey := WORLD_H * 0.5
 	var primary_set := false
 	for entry in [
-		["carriers",   ex + 150.0, ey, 120.0],
-		["cruisers",   ex,         ey, 180.0],
-		["destroyers", ex - 300.0, ey, 280.0],
-		["frigates",   ex - 550.0, ey, 400.0],
+		["carriers",         ex + 150.0, ey, 120.0],
+		["support_carriers", ex +  75.0, ey, 150.0],
+		["cruisers",         ex,         ey, 180.0],
+		["destroyers",       ex - 300.0, ey, 280.0],
+		["frigates",         ex - 550.0, ey, 400.0],
 	]:
 		var count: int = efleet.get(entry[0], 0)
 		for i in count:
@@ -4126,14 +5370,23 @@ func _spawn_battle() -> void:
 				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
 			)
 			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-			var u := _new_enemy(entry[0].rstrip("s"), pos, rng)
-			u.ai_state = "pursue"   # already actively engaged
+			var ekey: String = entry[0]
+			var etype: String
+			if ekey == "support_carriers":
+				etype = "support_carrier"
+			else:
+				etype = ekey.rstrip("s")
+			var u := _new_enemy(etype, pos, rng)
+			u.ai_state = "advance"   # close the gap and engage the friendly line
+			u.is_aggressive = true
 			if not primary_set:
 				u.is_primary_target = true
 				_primary_id = u.id
 				primary_set = true
 	if not primary_set:
 		var u := _new_enemy("cruiser", Vector2(ex, ey), rng)
+		u.ai_state = "advance"
+		u.is_aggressive = true
 		u.is_primary_target = true
 		_primary_id = u.id
 
@@ -4142,10 +5395,11 @@ func _spawn_battle() -> void:
 	var fx := 1900.0
 	var fy := WORLD_H * 0.5
 	for entry in [
-		["carriers",   fx - 150.0, fy, 120.0],
-		["cruisers",   fx,         fy, 180.0],
-		["destroyers", fx + 250.0, fy, 240.0],
-		["frigates",   fx + 500.0, fy, 320.0],
+		["carriers",         fx - 150.0, fy, 120.0],
+		["support_carriers", fx -  75.0, fy, 150.0],
+		["cruisers",         fx,         fy, 180.0],
+		["destroyers",       fx + 250.0, fy, 240.0],
+		["frigates",         fx + 500.0, fy, 320.0],
 	]:
 		var count: int = ffleet.get(entry[0], 0)
 		for i in count:
@@ -4155,7 +5409,94 @@ func _spawn_battle() -> void:
 				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
 			)
 			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-			_new_npc_friendly(entry[0].rstrip("s"), pos, rng)
+			var fkey: String = entry[0]
+			var ftype: String
+			if fkey == "support_carriers":
+				ftype = "support_carrier"
+			else:
+				ftype = fkey.rstrip("s")
+			_new_npc_friendly(ftype, pos, rng)
+
+
+func _spawn_relieve() -> void:
+	# RELIEVE: an allied fleet is already engaged and outnumbered. Friendlies
+	# stage in mid-arena (closer to the player than BATTLE so the player can
+	# reach them quickly); enemies are pushed forward right on top of the
+	# friendly line, already inside detect range — combat is live the second
+	# the carrier jumps in. Win = all enemies dead. Fail = all NPC friendlies
+	# dead. Carrier-destroyed loss is universal (handled in _tick_mission).
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
+
+	# Friendly NPC line — mid-arena, formed up.
+	var ffleet: Dictionary = _mission.friendly_fleet_snapshot if _mission else {}
+	var fx := WORLD_W * 0.55
+	var fy := WORLD_H * 0.5
+	for entry in [
+		["carriers",         fx - 150.0, fy, 120.0],
+		["support_carriers", fx -  75.0, fy, 150.0],
+		["cruisers",         fx,         fy, 180.0],
+		["destroyers",       fx + 200.0, fy, 240.0],
+		["frigates",         fx + 400.0, fy, 320.0],
+	]:
+		var count: int = ffleet.get(entry[0], 0)
+		for i in count:
+			var spread := float(i) - float(count - 1) * 0.5
+			var pos := Vector2(
+				float(entry[1]) + rng.randf_range(-60, 60),
+				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
+			)
+			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			var fkey: String = entry[0]
+			var ftype: String
+			if fkey == "support_carriers":
+				ftype = "support_carrier"
+			else:
+				ftype = fkey.rstrip("s")
+			_new_npc_friendly(ftype, pos, rng)
+
+	# Enemy line — pushed forward into the friendly formation. Already in
+	# detect range, so they spawn straight into pursue/attack. Primary target
+	# = first enemy capital so the briefing arrow has something to point at.
+	var efleet := _mission.enemy_fleet_snapshot if _mission \
+		else {"cruisers": 2, "destroyers": 4, "frigates": 4}
+	var ex := fx + 700.0
+	var ey := fy
+	var primary_set := false
+	for entry in [
+		["carriers",         ex + 150.0, ey, 120.0],
+		["support_carriers", ex +  75.0, ey, 150.0],
+		["cruisers",         ex,         ey, 180.0],
+		["destroyers",       ex - 250.0, ey, 280.0],
+		["frigates",         ex - 450.0, ey, 400.0],
+	]:
+		var count: int = efleet.get(entry[0], 0)
+		for i in count:
+			var spread := float(i) - float(count - 1) * 0.5
+			var pos := Vector2(
+				float(entry[1]) + rng.randf_range(-60, 60),
+				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
+			)
+			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			var ekey: String = entry[0]
+			var etype: String
+			if ekey == "support_carriers":
+				etype = "support_carrier"
+			else:
+				etype = ekey.rstrip("s")
+			var u := _new_enemy(etype, pos, rng)
+			u.ai_state = "advance"
+			u.is_aggressive = true
+			if not primary_set:
+				u.is_primary_target = true
+				_primary_id = u.id
+				primary_set = true
+	if not primary_set:
+		var u := _new_enemy("cruiser", Vector2(ex, ey), rng)
+		u.ai_state = "advance"
+		u.is_aggressive = true
+		u.is_primary_target = true
+		_primary_id = u.id
 
 
 func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
@@ -4181,7 +5522,8 @@ func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -
 	u.accel = stats[6]
 	u.turn_rate = stats[7]
 	u.patrol_angle = rng.randf() * TAU
-	u.ai_state = "pursue"   # active battle — already looking for targets
+	u.ai_state = "advance"   # active battle — close on the enemy line
+	u.is_aggressive = true
 	_populate_weapons(u)
 	_units[u.id] = u
 	return u
@@ -4251,6 +5593,8 @@ func _spawn_next_wave() -> void:
 	else:
 		origin = Vector2(WORLD_W - 80.0, randf_range(WORLD_H * 0.2, WORLD_H * 0.8))
 
+	var is_boss_wave: bool = bool(wave.get("command", false))
+	var command_assigned := false
 	for entry in [["cruisers", "cruiser"], ["destroyers", "destroyer"], ["frigates", "frigate"]]:
 		var count: int = wave.get(entry[0], 0)
 		for i in count:
@@ -4262,6 +5606,15 @@ func _spawn_next_wave() -> void:
 			if _station_id in _units:
 				u.ai_state = "pursue"
 				u.target_id = _station_id
+				u.is_aggressive = true
+			# Boss wave: tag the first cruiser as the command target. Killing
+			# it ends the mission in victory immediately.
+			if is_boss_wave and not command_assigned and entry[1] == "cruiser":
+				u.is_primary_target = true
+				_command_target_id = u.id
+				_primary_id = u.id
+				command_assigned = true
+				_notif("COMMAND CRUISER DETECTED", 4.0)
 
 	if _wave_num >= _wave_data.size():
 		_all_waves_spawned = true
@@ -4299,6 +5652,45 @@ func _all_type_dead(type: String) -> bool:
 	return true
 
 
+func _carrier_in_retreat_zone() -> bool:
+	if _retreat_jp == Vector2.ZERO:
+		return false
+	if not (_carrier_id in _units):
+		return false
+	var c: TUnit = _units[_carrier_id]
+	if c.hull <= 0.0:
+		return false
+	return c.position.distance_to(_retreat_jp) <= RETREAT_RADIUS
+
+
+func _depots_lost() -> int:
+	# Count depots that have been destroyed (either erased from _units or
+	# hull <= 0). Used by DEFEND to fail when more than half are lost.
+	var lost := 0
+	for did in _depot_ids:
+		if did in _units:
+			var u: TUnit = _units[did]
+			if u.hull <= 0.0:
+				lost += 1
+		else:
+			lost += 1
+	return lost
+
+
+func _all_npc_friendlies_dead() -> bool:
+	# Returns true once every NPC capital from the friendly fleet snapshot is
+	# destroyed. Used by RELIEVE to fail the mission when there's nothing
+	# left to relieve. Returns false if no NPC friendlies were ever spawned
+	# (defensive — RELIEVE always spawns at least one).
+	var any_spawned := false
+	for u in _units.values():
+		if u.is_npc_capital:
+			any_spawned = true
+			if u.hull > 0.0:
+				return false
+	return any_spawned
+
+
 func _notif(msg: String, ttl: float) -> void:
 	_notif_msg = msg
 	_notif_ttl = ttl
@@ -4330,19 +5722,29 @@ func _blip_station(sp: Vector2, col: Color) -> void:
 # ---------------------------------------------------------------------------
 
 func _draw_scan_zone() -> void:
-	var ssp := w2s(_scan_center)
-	var sr  := _scan_radius * cam_zoom
-	# Ambient ring
-	draw_arc(ssp, sr, 0.0, TAU, 48,
-		Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.12), 1.0)
-	# Progress arc
-	if _scan_progress > 0.0:
-		var pct := _scan_progress / SCAN_DURATION
-		draw_arc(ssp, sr, -PI * 0.5, -PI * 0.5 + pct * TAU, 48,
-			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.55 + abs(sin(_pulse)) * 0.2), 2.0)
-	# Center dot
-	draw_arc(ssp, 5.0, 0.0, TAU, 12, C_ACCENT, 1.5)
-	# Label
-	if _on_screen(ssp, sr + 20.0):
-		draw_string(ThemeDB.fallback_font, ssp + Vector2(sr + 4, 4),
-			"SCAN ZONE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+	for i in _scan_nodes.size():
+		var node: Dictionary = _scan_nodes[i]
+		var ssp := w2s(node["center"] as Vector2)
+		var sr: float  = float(node["radius"]) * cam_zoom
+		var done: bool = node["done"]
+		var amb: float = 0.06 if done else 0.12
+		# Ambient ring
+		draw_arc(ssp, sr, 0.0, TAU, 48,
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, amb), 1.0)
+		# Progress arc — full ring when done
+		if done:
+			draw_arc(ssp, sr, 0.0, TAU, 48,
+				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.30), 1.5)
+		else:
+			var pct: float = float(node["progress"]) / SCAN_NODE_DURATION
+			if pct > 0.0:
+				draw_arc(ssp, sr, -PI * 0.5, -PI * 0.5 + pct * TAU, 48,
+					Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.55 + abs(sin(_pulse)) * 0.2), 2.0)
+		# Center dot
+		draw_arc(ssp, 5.0, 0.0, TAU, 12,
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.5 if done else 1.0), 1.5)
+		# Label
+		if _on_screen(ssp, sr + 20.0):
+			var label := "NODE %d  DONE" % (i + 1) if done else "NODE %d" % (i + 1)
+			draw_string(ThemeDB.fallback_font, ssp + Vector2(sr + 4, 4),
+				label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)

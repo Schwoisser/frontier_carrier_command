@@ -11,6 +11,8 @@ func run() -> void:
 	_test_recompute_supply_tier()
 	_test_apply_mission_kills()
 	_test_count_control()
+	_test_mark_scanned()
+	_test_flip_unlocks_intel()
 
 
 func _make_sectors(controls: Array) -> Array:
@@ -140,4 +142,37 @@ func _test_count_control() -> void:
 	eq("count FRIENDLY = 2", wsm._count_control(SectorData.SectorControl.FRIENDLY), 2)
 	eq("count CONTESTED = 1", wsm._count_control(SectorData.SectorControl.CONTESTED), 1)
 	eq("count ENEMY = 1",    wsm._count_control(SectorData.SectorControl.ENEMY), 1)
+	wsm.free()
+
+
+func _test_mark_scanned() -> void:
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	wsm.sectors = _make_sectors([
+		SectorData.SectorControl.ENEMY,
+		SectorData.SectorControl.ENEMY,
+	])
+	ok("scan starts false", not wsm.sectors[0].scanned)
+	wsm.mark_scanned(0)
+	ok("mark_scanned flips flag", wsm.sectors[0].scanned)
+	ok("mark_scanned leaves siblings", not wsm.sectors[1].scanned)
+	wsm.mark_scanned(99)  # OOB no-op
+	eq("OOB scan keeps size", wsm.sectors.size(), 2)
+	wsm.free()
+
+
+func _test_flip_unlocks_intel() -> void:
+	# When an enemy sector flips toward us, the scan flag should auto-set so
+	# the player inherits ground-truth intel from the recapture.
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	var s := SectorData.new()
+	s.control = SectorData.SectorControl.ENEMY
+	s.enemy_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0,
+		"support_carriers": 0, "carriers": 0}
+	s.friendly_fleet = {"frigates": 5, "destroyers": 0, "cruisers": 0,
+		"support_carriers": 0, "carriers": 0}
+	s.scanned = false
+	s.recompute_strength()
+	wsm.sectors = [s]
+	wsm._evaluate_flip(0)
+	ok("flip away from ENEMY scans the sector", s.scanned)
 	wsm.free()

@@ -186,6 +186,12 @@ func _draw_fleet_formation(center: Vector2, fleet: Dictionary,
 		var pos := _ring_pos(center, 50.0, i, carriers, base_angle - PI * 0.25)
 		_draw_carrier_blip(pos, col)
 
+	# Support carriers (ring 1.5, radius 65) — between fleet carrier and cruiser
+	var sk: int = fleet.get("support_carriers", 0)
+	for i in sk:
+		var pos := _ring_pos(center, 65.0, i, sk, base_angle - PI * 0.05)
+		_draw_carrier_blip(pos, col, 8.5)
+
 	# Cruisers (ring 2, radius 80)
 	var cruisers: int = fleet.get("cruisers", 0)
 	for i in cruisers:
@@ -299,10 +305,11 @@ func _draw_detail_panel(font: Font) -> void:
 	# ── ENEMY INTEL panel ────────────────────────────────────────────────
 	var fleet := m.enemy_fleet_snapshot
 	var intel_rows: Array = []
-	for ship_type: Array in [["carriers",   "CARRIER"],
-							 ["cruisers",   "CRUISER"],
-							 ["destroyers", "DESTROYER"],
-							 ["frigates",   "FRIGATE"]]:
+	for ship_type: Array in [["carriers",         "CARRIER"],
+							 ["support_carriers", "SUPPORT CARRIER"],
+							 ["cruisers",         "CRUISER"],
+							 ["destroyers",       "DESTROYER"],
+							 ["frigates",         "FRIGATE"]]:
 		var count: int = fleet.get(ship_type[0], 0)
 		if count > 0:
 			intel_rows.append([ship_type[1], count])

@@ -110,6 +110,11 @@ func _draw() -> void:
 		elif s.control == SectorData.SectorControl.ENEMY:
 			_draw_skull_glyph(sp + Vector2(4, -5), C_ENEMY)
 
+		# Scan marker — small dashed crescent above any enemy hex whose
+		# roster has been revealed by a successful RECON.
+		if s.control == SectorData.SectorControl.ENEMY and s.scanned:
+			_draw_scan_marker(sp)
+
 		# Selection ring (dashed, on top of everything else)
 		if i == selected_idx:
 			var pulse_alpha: float = 0.7 + 0.3 * float(abs(sin(_pulse)))
@@ -215,6 +220,20 @@ func _draw_dashed_ring(center: Vector2, r: float, col: Color, w: float,
 		var seg_end: float = minf(t + dash_a, TAU)
 		draw_arc(center, r, t, seg_end, 6, col, w)
 		t += step
+
+
+# Small dashed scan crescent — sits above the hex on scanned enemy sectors
+# and lightly pulses to read as "intel locked, fleet visible in the panel".
+func _draw_scan_marker(center: Vector2) -> void:
+	var pulse_a: float = 0.55 + abs(sin(_pulse * 1.3)) * 0.35
+	var col := Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, pulse_a)
+	var arc_center: Vector2 = center + Vector2(0, -BLIP_R - 4.0)
+	# Three short ticks forming a radar sweep arc above the hex.
+	for i in 3:
+		var ang: float = -PI * 0.5 + float(i - 1) * 0.55
+		var inner: Vector2 = arc_center + Vector2(cos(ang), sin(ang)) * 3.0
+		var outer: Vector2 = arc_center + Vector2(cos(ang), sin(ang)) * 6.0
+		draw_line(inner, outer, col, 0.9)
 
 
 # Tiny skull glyph: head + 2 eye sockets + mouth bar.

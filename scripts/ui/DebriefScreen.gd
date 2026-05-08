@@ -164,16 +164,18 @@ func _draw_left(font: Font, y: float) -> void:
 	var k_total: int = (int(killed.get("frigates", 0))
 		+ int(killed.get("destroyers", 0))
 		+ int(killed.get("cruisers", 0))
+		+ int(killed.get("support_carriers", 0))
 		+ int(killed.get("carriers", 0)))
 	var k_str: String
 	if k_total == 0:
 		k_str = "NONE"
 	else:
 		var parts: Array = []
-		if int(killed.get("frigates", 0))   > 0: parts.append("%dF" % int(killed["frigates"]))
-		if int(killed.get("destroyers", 0)) > 0: parts.append("%dD" % int(killed["destroyers"]))
-		if int(killed.get("cruisers", 0))   > 0: parts.append("%dC" % int(killed["cruisers"]))
-		if int(killed.get("carriers", 0))   > 0: parts.append("%dK" % int(killed["carriers"]))
+		if int(killed.get("frigates", 0))         > 0: parts.append("%dF" % int(killed["frigates"]))
+		if int(killed.get("destroyers", 0))       > 0: parts.append("%dD" % int(killed["destroyers"]))
+		if int(killed.get("cruisers", 0))         > 0: parts.append("%dC" % int(killed["cruisers"]))
+		if int(killed.get("support_carriers", 0)) > 0: parts.append("%dS" % int(killed["support_carriers"]))
+		if int(killed.get("carriers", 0))         > 0: parts.append("%dK" % int(killed["carriers"]))
 		k_str = " ".join(parts)
 	_stat_line(font, px, sy, pw, "ENEMY DESTROYED", k_str,
 		C_ACCENT if k_total > 0 else C_DIM)

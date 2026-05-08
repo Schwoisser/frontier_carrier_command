@@ -15,18 +15,26 @@ enum SectorControl { FRIENDLY, CONTESTED, ENEMY }
 	"frigates": 0,
 	"destroyers": 0,
 	"cruisers": 0,
+	"support_carriers": 0,
 	"carriers": 0,
 }
 @export var friendly_fleet: Dictionary = {
 	"frigates": 0,
 	"destroyers": 0,
 	"cruisers": 0,
+	"support_carriers": 0,
 	"carriers": 0,
 }
 
 # Derived combat strength values, recomputed after fleet changes
 var enemy_strength: float = 0.0
 var friendly_strength: float = 0.0
+
+# Intel — when true, the player sees the enemy fleet roster in the strategic
+# overview. Friendly/contested sectors are auto-scanned (we have eyes-on);
+# enemy sectors only become scanned via a successful RECON mission, and the
+# flag is sticky once set.
+var scanned: bool = false
 
 # Indices into WarStateManager.sectors — resolved at generation time
 var adjacent_indices: Array[int] = []
@@ -38,18 +46,22 @@ func recompute_strength() -> void:
 
 
 # Per-class garrison cap derived from strategic_value (1–5).
+# Frigate-anchored fleet pyramid: 1 destroyer per 2 frigates,
+# 1 cruiser per 3 frigates, 1 support carrier per 4 frigates.
 # Anchor sectors (HQ / enemy origin) get a small bonus on the heavies.
 func garrison_cap() -> Dictionary:
-	var base: int = strategic_value
+	var f: int = strategic_value + 1
 	var caps := {
-		"frigates":   base * 2,
-		"destroyers": base,
-		"cruisers":   maxi(0, base - 1),
-		"carriers":   1 if base >= 4 else 0,
+		"frigates":         f,
+		"destroyers":       f / 2,
+		"cruisers":         f / 3,
+		"support_carriers": f / 4,
+		"carriers":         1 if strategic_value >= 4 else 0,
 	}
 	if is_hq or is_enemy_origin:
-		caps["cruisers"] = int(caps["cruisers"]) + 1
-		caps["carriers"] = maxi(int(caps["carriers"]), 1)
+		caps["cruisers"]         = int(caps["cruisers"]) + 1
+		caps["support_carriers"] = maxi(int(caps["support_carriers"]), 1)
+		caps["carriers"]         = maxi(int(caps["carriers"]), 1)
 	return caps
 
 
@@ -69,7 +81,9 @@ func has_friendly_adjacent(sectors: Array) -> bool:
 
 
 func threat_level() -> String:
-	var heavy:  int = enemy_fleet.get("cruisers", 0) + enemy_fleet.get("carriers", 0)
+	var heavy:  int = (enemy_fleet.get("cruisers", 0)
+					 + enemy_fleet.get("support_carriers", 0)
+					 + enemy_fleet.get("carriers", 0))
 	var medium: int = enemy_fleet.get("destroyers", 0)
 	var light:  int = enemy_fleet.get("frigates", 0)
 	if heavy > 0:
@@ -83,6 +97,12 @@ func threat_level() -> String:
 	return "CLEAR"
 
 
+func enemy_intel_visible() -> bool:
+	# Player can see enemy roster when sector is friendly/contested (our forces
+	# observe directly) or when a successful RECON has marked it scanned.
+	return control != SectorControl.ENEMY or scanned
+
+
 func control_label() -> String:
 	match control:
 		SectorControl.FRIENDLY: return "FRIENDLY"
@@ -92,7 +112,8 @@ func control_label() -> String:
 
 
 static func _fleet_strength(fleet: Dictionary) -> float:
-	return (fleet.get("frigates",   0) * 1.0
-		  + fleet.get("destroyers", 0) * 2.0
-		  + fleet.get("cruisers",   0) * 4.0
-		  + fleet.get("carriers",   0) * 6.0)
+	return (fleet.get("frigates",         0) * 1.0
+		  + fleet.get("destroyers",       0) * 2.0
+		  + fleet.get("cruisers",         0) * 4.0
+		  + fleet.get("support_carriers", 0) * 5.0
+		  + fleet.get("carriers",         0) * 6.0)

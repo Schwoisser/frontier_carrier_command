@@ -3,8 +3,8 @@ extends Node
 # ---------------------------------------------------------------------------
 # State machine
 # ---------------------------------------------------------------------------
-enum State { BASE, BRIEFING, LOADOUT, JUMP, TACTICAL, DEBRIEF }
-var state: State = State.BASE
+enum State { MENU, BASE, BRIEFING, LOADOUT, JUMP, TACTICAL, DEBRIEF }
+var state: State = State.MENU
 
 # ---------------------------------------------------------------------------
 # Carrier class progression
@@ -41,6 +41,17 @@ var reserve_wing_indices:  Array = []   # Array[int] — start docked, launch on
 var current_mission: MissionData = null # set on accept, read by BriefingScreen
 var debrief_data: Dictionary   = {}    # populated by TacticalView, read by DebriefScreen
 
+# Mods bought once at the shop and then freely slotted/unslotted on wings via
+# the armory. Stored as a flat list of MOD_DEFS ids (scripts/data/Weapons.gd) — one
+# entry per purchase. A wing's mods array references these by id.
+var owned_mods: Array = []
+
+# Weapon variants unlocked once per slot_class. Once owned, a variant can be
+# freely equipped on any matching hardpoint on any wing via the armory.
+# Stock variants (index 0 of each WEAPON_VARIANTS entry) are always available
+# and never appear here. Shape: { slot_class: String -> Array[String] }.
+var owned_variants: Dictionary = {}
+
 # ---------------------------------------------------------------------------
 # Pilot name / callsign pools (used during roster generation)
 # ---------------------------------------------------------------------------
@@ -54,6 +65,13 @@ const _CALLSIGNS := [
 	"Rift","Canopy","Ember","Lynx","Shard","Warden","Moth","Cobalt","Pyre",
 	"Strider","Hollow","Tangle","Bolt","Frost","Cipher","Gale","Ruin","Scion",
 	"Kestrel","Ridge","Slant","Dusk","Fable","Apex","Haze","Spire","Quill",
+]
+# Naval ship-name pool for capital captains — different vibe from aviator
+# callsigns. Used by _new_pilot() when is_captain == true.
+const _CAPTAIN_CALLSIGNS := [
+	"Iron","Steady","Hawthorn","Reaver","Marlow","Galen","Ashen","Brooks",
+	"Pendrake","Voss","Halberd","Tiernan","Cromwell","Renwick","Sloane","Ulster",
+	"Bramwell","Drostan","Marsh","Quintain","Tessen","Vail","Wynn","Yeoman",
 ]
 
 
@@ -75,6 +93,8 @@ func new_campaign(sector_count: int, seed_val: int) -> void:
 	rockets         = 1.0
 	torpedoes       = 1.0
 	munitions       = 1.0
+	owned_mods.clear()
+	owned_variants.clear()
 	state           = State.BASE
 	_generate_starting_wings(seed_val)
 	print("[GameMgr] Campaign started. %d wings, %d bay slots used / %d total." % [
@@ -199,6 +219,22 @@ func add_score(amount: int) -> void:
 
 
 # ---------------------------------------------------------------------------
+# Weapon variant unlocks (campaign-persistent)
+# ---------------------------------------------------------------------------
+
+func is_variant_owned(slot_class: String, variant_id: String) -> bool:
+	var arr: Array = owned_variants.get(slot_class, [])
+	return arr.has(variant_id)
+
+
+func unlock_variant(slot_class: String, variant_id: String) -> void:
+	var arr: Array = owned_variants.get(slot_class, [])
+	if not arr.has(variant_id):
+		arr.append(variant_id)
+		owned_variants[slot_class] = arr
+
+
+# ---------------------------------------------------------------------------
 # Roster queries
 # ---------------------------------------------------------------------------
 
@@ -264,8 +300,9 @@ func _generate_starting_wings(seed_val: int) -> void:
 
 
 func _new_pilot(rng: RandomNumberGenerator, used_names: Dictionary,
-		used_callsigns: Dictionary) -> PilotData:
+		used_callsigns: Dictionary, is_captain: bool = false) -> PilotData:
 	var p := PilotData.new()
+	p.is_captain = is_captain
 
 	# Pick unique name
 	var name_str := ""
@@ -276,17 +313,24 @@ func _new_pilot(rng: RandomNumberGenerator, used_names: Dictionary,
 	used_names[name_str] = true
 	p.pilot_name = name_str
 
-	# Pick unique callsign
+	# Pick unique callsign — captains draw from naval pool, pilots from aviator pool
+	var pool: PackedStringArray = _CAPTAIN_CALLSIGNS if is_captain else _CALLSIGNS
 	var cs := ""
 	for _i in 50:
-		cs = _CALLSIGNS[rng.randi() % _CALLSIGNS.size()]
+		cs = pool[rng.randi() % pool.size()]
 		if not used_callsigns.has(cs):
 			break
 	used_callsigns[cs] = true
 	p.callsign = cs
 
-	p.skill_level = rng.randi_range(1, 2)   # rookies and average pilots at campaign start
+	p.skill_level = rng.randi_range(1, 2)   # rookies and average officers at campaign start
 	return p
+
+
+# Convenience wrapper for capital wings — same body, captain flag set true.
+func _new_captain(rng: RandomNumberGenerator, used_names: Dictionary,
+		used_callsigns: Dictionary) -> PilotData:
+	return _new_pilot(rng, used_names, used_callsigns, true)
 
 
 # ---------------------------------------------------------------------------

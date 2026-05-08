@@ -35,7 +35,7 @@ const WING_ORDNANCE := {
 	"FIGHTER":       [8,  20, 0],
 	"HEAVY_FIGHTER": [10, 24, 0],
 	"BOMBER":        [0,  16, 6],
-	"GUNSHIP":       [0,  36, 0],
+	"GUNSHIP":       [0,  48, 0],
 	"SHUTTLE":       [0,   0, 0],
 }
 
@@ -108,7 +108,7 @@ func _test_wing_ordnance_table() -> void:
 
 	var gun: Array = WING_ORDNANCE["GUNSHIP"]
 	eq("gunship missiles = 0", gun[0] as int, 0)
-	eq("gunship ammo = 36",    gun[1] as int, 36)
+	eq("gunship ammo = 48",    gun[1] as int, 48)
 	eq("gunship torps = 0",    gun[2] as int, 0)
 
 	var sht: Array = WING_ORDNANCE["SHUTTLE"]
@@ -175,8 +175,8 @@ func _test_consume_bomber_falls_to_ammo() -> void:
 
 
 func _test_consume_gunship_uses_ammo() -> void:
-	var result := _consume("GUNSHIP", 0, 36, 0)
-	eq("gunship consume: ammo decremented", result[1] as int, 35)
+	var result := _consume("GUNSHIP", 0, 48, 0)
+	eq("gunship consume: ammo decremented", result[1] as int, 47)
 	eq("gunship consume: missiles unchanged", result[0] as int, 0)
 
 

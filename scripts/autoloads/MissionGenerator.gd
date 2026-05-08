@@ -40,6 +40,9 @@ func generate_mission() -> MissionData:
 	mission = _try_critical_defend(sectors, hq_idx)
 	if mission: return mission
 
+	mission = _try_relieve(sectors, hq_idx)
+	if mission: return mission
+
 	mission = _try_battle(sectors, hq_idx)
 	if mission: return mission
 
@@ -77,35 +80,63 @@ func generate_mission_set(count: int = 3) -> Array[MissionData]:
 		push_error("MissionGenerator: no sectors loaded")
 		return out
 	var hq_idx := _find_hq(sectors)
-	var used: Dictionary = {}
+	var used_sectors: Dictionary = {}
+	var used_types: Dictionary = {}
 
 	var builders: Array[Callable] = [
-		_try_priority_strike, _try_critical_defend, _try_battle,
+		_try_priority_strike, _try_critical_defend, _try_relieve, _try_battle,
 		_try_strike, _try_sweep, _try_escort_resupply,
 		_try_intercept, _try_defend, _try_recon,
 	]
+
+	# Build candidates once. Multiple builders can yield the same MissionType
+	# (e.g. _try_critical_defend + _try_defend both produce DEFEND), so we
+	# collect first and then de-duplicate by type below.
+	var candidates: Array[MissionData] = []
 	for b in builders:
+		var m: MissionData = b.call(sectors, hq_idx)
+		if m:
+			candidates.append(m)
+
+	# Pass 1: take candidates with distinct mission_type AND distinct sector,
+	# preserving builder priority order.
+	for m in candidates:
 		if out.size() >= count:
 			break
-		var m: MissionData = b.call(sectors, hq_idx)
-		if m and not used.has(m.target_sector_idx):
-			used[m.target_sector_idx] = true
+		if used_sectors.has(m.target_sector_idx):
+			continue
+		if used_types.has(m.mission_type):
+			continue
+		used_sectors[m.target_sector_idx] = true
+		used_types[m.mission_type] = true
+		out.append(m)
+
+	# Pass 2: still short — relax the type constraint, keep distinct sectors.
+	if out.size() < count:
+		for m in candidates:
+			if out.size() >= count:
+				break
+			if used_sectors.has(m.target_sector_idx):
+				continue
+			used_sectors[m.target_sector_idx] = true
+			used_types[m.mission_type] = true
 			out.append(m)
 
 	# Pad with fallback recons on un-used non-friendly sectors so the player
-	# always sees `count` choices.
+	# always sees `count` choices. Only add when RECON isn't already covered;
+	# if RECON is taken we still pad if there are no other candidates left.
 	if out.size() < count:
 		var dists := _bfs_from_friendly(sectors)
 		var ordered: Array[int] = []
 		for i in sectors.size():
-			if not used.has(i) and sectors[i].control != SectorData.SectorControl.FRIENDLY:
+			if not used_sectors.has(i) and sectors[i].control != SectorData.SectorControl.FRIENDLY:
 				ordered.append(i)
 		ordered.sort_custom(func(a, b): return dists[a] < dists[b])
 		for idx in ordered:
 			if out.size() >= count:
 				break
 			var m := _build_recon_for(sectors[idx], idx)
-			used[idx] = true
+			used_sectors[idx] = true
 			out.append(m)
 
 	return out
@@ -174,6 +205,51 @@ func _try_critical_defend(sectors: Array, hq_idx: int) -> MissionData:
 	return m
 
 
+func _try_relieve(sectors: Array, _hq_idx: int) -> MissionData:
+	# Allied fleet under attack and outnumbered. Pick the most lopsided
+	# friendly-disadvantage in a reachable sector where there's still a
+	# fleet worth saving (≥ 2 friendly capitals) and the enemy has a
+	# ≥ 1.5× numerical advantage.
+	var dists := _bfs_from_friendly(sectors)
+	var best_idx := -1
+	var best_score := 0.0
+	for i in sectors.size():
+		var s: SectorData = sectors[i]
+		# Reachable: friendly or contested sector adjacent to friendly space.
+		if s.control == SectorData.SectorControl.ENEMY:
+			continue
+		if dists[i] > 1:
+			continue
+		var f_total := _fleet_count(s.friendly_fleet)
+		var e_total := _fleet_count(s.enemy_fleet)
+		if f_total < 2 or e_total < 2:
+			continue
+		if e_total < int(ceil(float(f_total) * 1.5)):
+			continue
+		var score := float(e_total) - float(f_total)
+		if score > best_score:
+			best_score = score
+			best_idx = i
+	if best_idx == -1:
+		return null
+
+	var s: SectorData = sectors[best_idx]
+	var f_total := _fleet_count(s.friendly_fleet)
+	var e_total := _fleet_count(s.enemy_fleet)
+	var m := MissionData.new()
+	m.mission_type       = MissionData.MissionType.RELIEVE
+	m.target_sector_idx  = best_idx
+	m.difficulty         = clampi(2 + e_total - f_total, 2, 5)
+	m.primary_objective  = "Relieve allied fleet in %s — destroy all enemy capitals" % s.sector_name
+	m.secondary_objective = "Keep our fleet alive — losing all of it is mission failure"
+	m.generated_reason   = "Allied fleet in %s is under heavy attack and outnumbered. Reinforce immediately." % s.sector_name
+	m.threat_level       = s.threat_level()
+	m.recommended_wings  = ["Bombers", "Heavy Fighters", "Fighters", "Gunships"]
+	m.enemy_fleet_snapshot    = s.enemy_fleet.duplicate()
+	m.friendly_fleet_snapshot = s.friendly_fleet.duplicate()
+	return m
+
+
 func _try_battle(sectors: Array, _hq_idx: int) -> MissionData:
 	# Fleet-on-fleet engagement in a sector where both sides have meaningful
 	# forces. Friendly NPC capitals from the sector fight alongside the carrier;
@@ -220,7 +296,9 @@ func _try_battle(sectors: Array, _hq_idx: int) -> MissionData:
 
 
 func _try_strike(sectors: Array, hq_idx: int) -> MissionData:
-	# Enemy sector with cruiser(s) within 4 hops
+	# Enemy sector with cruiser(s) or support carrier(s) within 4 hops.
+	# Support carriers count as a 1.2× cruiser (strength weight 5 vs 4) when
+	# scoring candidates so they're preferred over equal numbers of cruisers.
 	var dists := _bfs_from_friendly(sectors)
 	var best_idx := -1
 	var best_score := 0.0
@@ -228,10 +306,13 @@ func _try_strike(sectors: Array, hq_idx: int) -> MissionData:
 		var s: SectorData = sectors[i]
 		if s.control != SectorData.SectorControl.ENEMY:
 			continue
-		var cruisers: int = s.enemy_fleet.get("cruisers", 0)
-		if cruisers == 0 or dists[i] != 1:
+		var cruisers: int       = s.enemy_fleet.get("cruisers",         0)
+		var sk:        int       = s.enemy_fleet.get("support_carriers", 0)
+		if cruisers == 0 and sk == 0:
 			continue
-		var score := float(cruisers) * s.strategic_value
+		if dists[i] != 1:
+			continue
+		var score := (float(cruisers) + float(sk) * 1.2) * s.strategic_value
 		if score > best_score:
 			best_score = score
 			best_idx = i
@@ -242,10 +323,12 @@ func _try_strike(sectors: Array, hq_idx: int) -> MissionData:
 	var m := MissionData.new()
 	m.mission_type       = MissionData.MissionType.STRIKE
 	m.target_sector_idx  = best_idx
-	m.difficulty         = mini(4, 1 + s.enemy_fleet.get("cruisers", 0) + s.enemy_fleet.get("destroyers", 0))
+	m.difficulty         = mini(4, 1 + s.enemy_fleet.get("cruisers", 0)
+		+ s.enemy_fleet.get("support_carriers", 0)
+		+ s.enemy_fleet.get("destroyers", 0))
 	m.primary_objective  = "Destroy enemy capital ships in %s" % s.sector_name
 	m.secondary_objective = "Suppress point defence"
-	m.generated_reason   = "Enemy cruisers in %s are shelling forward positions." % s.sector_name
+	m.generated_reason   = "Enemy heavies in %s are shelling forward positions." % s.sector_name
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Bombers", "Heavy Fighters", "Gunships"]
 	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
@@ -402,8 +485,8 @@ func _try_recon(sectors: Array, hq_idx: int) -> MissionData:
 	m.mission_type       = MissionData.MissionType.RECON
 	m.target_sector_idx  = best_idx
 	m.difficulty         = 1
-	m.primary_objective  = "Scan %s and return with full sensor sweep" % s.sector_name
-	m.secondary_objective = "Avoid engagement if possible"
+	m.primary_objective  = "Scan all 3 sensor nodes in %s" % s.sector_name
+	m.secondary_objective = "Avoid sustained engagement — sector is hunting us"
 	m.generated_reason   = "Command needs updated intel on %s." % s.sector_name
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Scouts", "Fighters"]
@@ -482,8 +565,8 @@ func _build_recon_for(s: SectorData, idx: int) -> MissionData:
 	m.mission_type       = MissionData.MissionType.RECON
 	m.target_sector_idx  = idx
 	m.difficulty         = 1
-	m.primary_objective  = "Scan %s and return with full sensor sweep" % s.sector_name
-	m.secondary_objective = "Avoid engagement if possible"
+	m.primary_objective  = "Scan all 3 sensor nodes in %s" % s.sector_name
+	m.secondary_objective = "Avoid sustained engagement — sector is hunting us"
 	m.generated_reason   = "Command needs updated intel on %s." % s.sector_name
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Scouts", "Fighters"]

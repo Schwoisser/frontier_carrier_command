@@ -70,14 +70,19 @@ Each entry: name, silhouette, scale relative to a 32 px tile, distinguishing det
 
 Drawn at the same scale as their player counterparts but always in danger red, never accent green.
 
+All enemy capitals are **asymmetric, nose-forward** so the heading reads at a glance. Hull geometry is rotated to match `unit.facing` in-engine.
+
 | Ship | Description |
 |------|-------------|
-| **Frigate** | Elongated dashed diamond ~20 × 9 px (SVG 40 × 18). Inner crosshair tick at center. Stealth mode: dashes flicker in/out of phase. |
-| **Destroyer** | Larger solid elongated diamond ~28 × 13 px (SVG 56 × 26) with a central crosshair and two small inner pips at ±6 amidships (turret housings). |
-| **Cruiser** | Long boxy rectangle ~22 × 32 px (SVG 44 × 64) — fortress feel. Two horizontal bulkhead lines split the hull into fore / mid / aft compartments; central inner crosshair; four small filled-square pips at the corners. Bold 1.6 px outer stroke. |
-| **Carrier** | Large square ~32 px with a bold cross dividing it into 4 quadrants. The boss silhouette. |
+| **Frigate** | Sleek dart silhouette ~25 × 11 px (SVG 50 × 22). Pointed prow, swept aft wings, central spine, forward crosshair tick, twin stern engine pips, forward sensor tick. Dashed outline (stealth-capable) — dashes flicker in/out of phase when stealthed. |
+| **Destroyer** | Pointed gunship ~36 × 16 px (SVG 72 × 32). Sharp prow, broad shoulders tapering to a narrow stern. Solid outline. Forward bridge fill, four turret pips (two per side, fore + aft of the bridge), twin stern engine pips, forward sensor tick. |
+| **Cruiser** | Long predatory hull ~44 × 26 px (SVG 88 × 52) — fortress feel preserved but reoriented along the heading axis. Pointed prow, three bulkhead crossbars (fore / mid / aft compartments), thick central spine, forward bridge fill, six sponson turret pips (fore-corner / mid-side / aft-corner per side), forward sensor tick. Bold 1.6 px outer stroke. |
+| **Support Carrier** | Compact hangar boss ~28 × 18 px (SVG 56 × 36) — about 70 % the size of the fleet carrier, slotting between cruiser and full carrier. Tapered prow, central spine, single bulkhead crossbar, two stern-corner turret pips, narrower stern hangar slit, forward sensor tick. Reads as "mini-carrier escorting the line", not a flagship. |
+| **Carrier** | Asymmetric command boss ~40 × 28 px (SVG 80 × 56). Tapered prow, broad mid-hull, stern hangar slit. Central spine, three bulkhead crossbars, four corner turret squares, forward sensor tick. The largest enemy silhouette. |
 
 **Ghost variant** (fog-of-war last-known): same shape, 45 % opacity gray `#597D6E`, with a small `?` glyph floating beside it.
+
+**Carrier-launched enemy wings.** Support Carriers and Carriers spawn small craft from a fixed hangar (4 and 6 bays, 2:1:1 fighter / heavy fighter / bomber). These reuse the **player Fighter, Heavy Fighter and Bomber blip geometry from §1** rendered in danger red `#EB3838` instead of accent green — there is no separate enemy small-craft sprite. The same `_blip_wing(sp, facing, type, col)` path is used for both teams; only the colour differs.
 
 ---
 
@@ -127,6 +132,7 @@ Threat tier corner stripe on the badge: green / yellow / orange / red for LOW / 
 | **Detection arc** | thin 8 % opacity green arc, 360°, sized to unit's `detect_range` |
 | **Last-known marker** | gray `?` glyph + faded ghost outline (see §3) |
 | **Jump-in flash** | white vertical 2 px line stretching to fullscreen height for 6 frames, then collapses |
+| **Exit Jump Point (friendly retreat)** | accent-green world marker behind player spawn. Faint outer activation ring (radius 90 world units, ~8 % alpha). Dashed mid ring (16 segments, 8 dashes, 18 px screen radius, slow CCW spin). Solid inner ring (10 px). 4 px crosshair + 1.4 px centre dot. Three rearward chevrons `◂◂◂` to the left (-22, -28, -34 px offsets) fading in alpha 1.0 → 0.44. Label "EXIT JUMP" above (10 px monospace), "[ CARRIER IN ZONE ]" below when carrier is inside the activation ring. Color: `#38EB7B` when active, dimmed `#597D6E` when carrier is out of range. |
 | **Hyperspace tunnel** | radial streak field — ~80 receding 1 px lines, accent green, 2.5 s |
 | **Pause overlay** | full-screen `#0A0F1A` at 60 % opacity, "— PAUSED —" centered in `#38EB7B` |
 

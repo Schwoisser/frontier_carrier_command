@@ -34,7 +34,7 @@ const BAY_SLOTS := {
 
 # Mirror of LoadoutScreen WING_COSTS
 const WING_COSTS := {
-	"SCOUT": 150, "SHUTTLE": 200, "FIGHTER": 250,
+	"SCOUT": 150, "FIGHTER": 250,
 	"HEAVY_FIGHTER": 400, "GUNSHIP": 450, "BOMBER": 500,
 }
 

@@ -31,14 +31,15 @@ SoundManager="*res://scripts/autoloads/SoundManager.gd"
 
 [debug]
 
-file_logging/enable_file_logging.pc=true
 file_logging/log_path="res://logs/game.log"
-file_logging/max_log_files=5
 
 [display]
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
+window/size/mode=3
+window/size/window_width_override=1920
+window/size/window_height_override=1080
 window/stretch/mode="canvas_items"
 
 [rendering]

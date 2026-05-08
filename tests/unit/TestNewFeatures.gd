@@ -118,10 +118,10 @@ func _test_rearm_consumes_rockets_proportionally() -> void:
 
 
 func _test_rearm_consumes_munitions_proportionally() -> void:
-	var w := _wing("GUNSHIP", 0, 0, 0, 36, 0, 0)   # all ammo spent
+	var w := _wing("GUNSHIP", 0, 0, 0, 48, 0, 0)   # all ammo spent
 	var cost := _calc_rearm_cost(w)
 	approx("full ammo spend = RELOAD_MUNITIONS", cost[3] as float, RELOAD_MUNITIONS)
-	var w2 := _wing("GUNSHIP", 0, 0, 18, 36, 0, 0)  # half ammo
+	var w2 := _wing("GUNSHIP", 0, 0, 24, 48, 0, 0)  # half ammo
 	var cost2 := _calc_rearm_cost(w2)
 	approx("half ammo spend = RELOAD_MUNITIONS/2", cost2[3] as float, RELOAD_MUNITIONS * 0.5)
 

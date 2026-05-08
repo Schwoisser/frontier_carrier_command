@@ -18,13 +18,16 @@ const FLIP_RATIO := 1.8          # attacker needs this multiple of strength to f
 
 # Production cost per ship class (production points spent at the sector tick).
 const PRODUCTION_COSTS := {
-	"frigates":   1,
-	"destroyers": 2,
-	"cruisers":   4,
-	"carriers":   8,
+	"frigates":         1,
+	"destroyers":       2,
+	"cruisers":         4,
+	"support_carriers": 5,
+	"carriers":         8,
 }
 # Cheapest-first order — used by _produce_for_sector.
-const PRODUCTION_ORDER: Array = ["frigates", "destroyers", "cruisers", "carriers"]
+const PRODUCTION_ORDER: Array = [
+	"frigates", "destroyers", "cruisers", "support_carriers", "carriers"
+]
 
 
 func start_campaign(size: int, seed_val: int) -> void:
@@ -88,19 +91,29 @@ func apply_friendly_losses(sector_idx: int, killed: Dictionary) -> void:
 	_evaluate_flip(sector_idx)
 
 
+# Mark a sector as scanned — called by TacticalView on RECON success so the
+# player can read its enemy_fleet roster on the war map. Sticky once set.
+func mark_scanned(sector_idx: int) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size():
+		return
+	sectors[sector_idx].scanned = true
+
+
 func sector_summary(idx: int) -> String:
 	var s: SectorData = sectors[idx]
-	return "[%s] %s | %s | F:%d D:%d C:%d K:%d vs F:%d D:%d C:%d K:%d | Threat:%s | Links:%s" % [
+	return "[%s] %s | %s | F:%d D:%d C:%d S:%d K:%d vs F:%d D:%d C:%d S:%d K:%d | Threat:%s | Links:%s" % [
 		s.control_label(), s.sector_name,
 		"HQ" if s.is_hq else ("ORIGIN" if s.is_enemy_origin else ""),
-		int(s.friendly_fleet.get("frigates",   0)),
-		int(s.friendly_fleet.get("destroyers", 0)),
-		int(s.friendly_fleet.get("cruisers",   0)),
-		int(s.friendly_fleet.get("carriers",   0)),
-		int(s.enemy_fleet.get("frigates",   0)),
-		int(s.enemy_fleet.get("destroyers", 0)),
-		int(s.enemy_fleet.get("cruisers",   0)),
-		int(s.enemy_fleet.get("carriers",   0)),
+		int(s.friendly_fleet.get("frigates",         0)),
+		int(s.friendly_fleet.get("destroyers",       0)),
+		int(s.friendly_fleet.get("cruisers",         0)),
+		int(s.friendly_fleet.get("support_carriers", 0)),
+		int(s.friendly_fleet.get("carriers",         0)),
+		int(s.enemy_fleet.get("frigates",         0)),
+		int(s.enemy_fleet.get("destroyers",       0)),
+		int(s.enemy_fleet.get("cruisers",         0)),
+		int(s.enemy_fleet.get("support_carriers", 0)),
+		int(s.enemy_fleet.get("carriers",         0)),
 		s.threat_level(),
 		str(s.adjacent_indices)
 	]
@@ -129,22 +142,30 @@ func _produce_fleets() -> void:
 func _produce_for_sector(s: SectorData, friendly_side: bool) -> void:
 	var fleet: Dictionary = s.friendly_fleet if friendly_side else s.enemy_fleet
 	var caps: Dictionary = s.garrison_cap()
-	# Budget = strategic_value * 2. SV5 (10 pts) can afford a carrier (8) once
-	# its cheaper classes saturate; SV1 (2 pts) can fill its 2-frigate cap in
-	# a single tick.
+	# Budget = strategic_value * 2. Points are spread to keep classes filling
+	# in proportion to their caps: each buy goes to the affordable, under-cap
+	# class with the lowest fill ratio (count/cap). Ties resolve cheapest-first
+	# via the PRODUCTION_ORDER scan order, so a fresh sector lays frigates
+	# before destroyers before cruisers, but never saturates frigates first.
 	var points: int = s.strategic_value * 2
 
 	while points > 0:
 		var picked := ""
-		# Cheapest-first scan; pick the first class that's under cap and affordable.
+		var best_ratio := INF
 		for k: String in PRODUCTION_ORDER:
 			var cost: int = int(PRODUCTION_COSTS[k])
 			if cost > points:
 				continue
-			if int(fleet.get(k, 0)) >= int(caps.get(k, 0)):
+			var cap: int = int(caps.get(k, 0))
+			if cap <= 0:
 				continue
-			picked = k
-			break
+			var cur: int = int(fleet.get(k, 0))
+			if cur >= cap:
+				continue
+			var ratio: float = float(cur) / float(cap)
+			if ratio < best_ratio:
+				best_ratio = ratio
+				picked = k
 		if picked == "":
 			break
 		fleet[picked] = int(fleet.get(picked, 0)) + 1
@@ -213,6 +234,11 @@ func _evaluate_flip(idx: int) -> void:
 		s.control = SectorData.SectorControl.CONTESTED
 
 	if s.control != old_control:
+		# Any flip away from ENEMY means our forces just walked the ground —
+		# refresh intel. Flips toward ENEMY leave the prior scan flag intact
+		# so the last-known roster persists until a new RECON or re-take.
+		if s.control != SectorData.SectorControl.ENEMY:
+			s.scanned = true
 		emit_signal("sector_control_changed", idx, s.control)
 
 

@@ -3,6 +3,7 @@ extends Node
 # ---------------------------------------------------------------------------
 # Scene paths
 # ---------------------------------------------------------------------------
+const SCENE_MENU     := "res://scenes/MainMenu.tscn"
 const SCENE_BASE     := "res://scenes/BaseScreen.tscn"
 const SCENE_BRIEFING := "res://scenes/BriefingScreen.tscn"
 const SCENE_LOADOUT  := "res://scenes/LoadoutScreen.tscn"
@@ -22,7 +23,7 @@ var _fade_rect:  ColorRect   = null
 
 
 func _ready() -> void:
-	GameManager.state = GameManager.State.BASE
+	GameManager.state = GameManager.State.MENU
 
 	# Build fade overlay (sits above all game content)
 	_fade_layer = CanvasLayer.new()
@@ -35,7 +36,7 @@ func _ready() -> void:
 	_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fade_layer.add_child(_fade_rect)
 
-	_load_screen(SCENE_BASE)
+	_load_screen(SCENE_MENU)
 
 
 # Call this whenever the game state changes to swap the visible screen.
@@ -49,6 +50,7 @@ func go_to(new_state: GameManager.State) -> void:
 
 func _finish_go_to(new_state: GameManager.State) -> void:
 	match new_state:
+		GameManager.State.MENU:     _load_screen(SCENE_MENU)
 		GameManager.State.BASE:     _load_screen(SCENE_BASE)
 		GameManager.State.BRIEFING: _load_screen(SCENE_BRIEFING)
 		GameManager.State.LOADOUT:  _load_screen(SCENE_LOADOUT)

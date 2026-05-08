@@ -58,7 +58,6 @@ const WING_COSTS: Dictionary = {
 	WingData.WingType.HEAVY_FIGHTER: 400,
 	WingData.WingType.BOMBER:        500,
 	WingData.WingType.GUNSHIP:       450,
-	WingData.WingType.SHUTTLE:       200,
 	WingData.WingType.RECON:         300,
 	WingData.WingType.FRIGATE:       700,
 	WingData.WingType.DESTROYER:    1100,
@@ -71,6 +70,7 @@ const COST_MODEL_OBS_TO_OUT := 120    # obsolete → outdated
 const COST_MODEL_OUT_TO_CUR := 200    # outdated → current
 const COST_CRAFT_ADD        := 180    # +1 max_craft permanent cap
 const COST_PILOT_REPLACE    :=  80    # new pilot for empty slot
+const COST_CAPTAIN_REPLACE  := 200    # senior officer for empty capital slot
 
 # Minimum carrier class required to buy (0=any, 1=Fleet+, 2=Super only)
 const WING_MIN_CLASS: Dictionary = {
@@ -78,13 +78,12 @@ const WING_MIN_CLASS: Dictionary = {
 }
 
 const WING_ROLE: Dictionary = {
-	WingData.WingType.SCOUT:         "Recon · reveals stealth",
+	WingData.WingType.SCOUT:         "Sensor scout · reveals stealth",
 	WingData.WingType.FIGHTER:       "Anti-fighter · missiles",
 	WingData.WingType.HEAVY_FIGHTER: "Dual role · strike+escort",
 	WingData.WingType.BOMBER:        "Anti-capital · torpedoes",
 	WingData.WingType.GUNSHIP:       "Suppression · area denial",
-	WingData.WingType.SHUTTLE:       "Utility · resupply assist",
-	WingData.WingType.RECON:         "Long-range scout · stays outside sensor range",
+	WingData.WingType.RECON:         "Stealth strike · cloaked deep-strike infiltrator",
 	WingData.WingType.FRIGATE:       "Escort capital · anti-fighter screen",
 	WingData.WingType.DESTROYER:     "Escort capital · anti-wing firepower",
 	WingData.WingType.CRUISER:       "Heavy escort · fleet carrier only",
@@ -111,9 +110,18 @@ var _shop_scroll:      float = 0.0
 var _shop_max_scroll:  float = 0.0
 var _shop_visible_rect:  Rect2 = Rect2()
 
+# Wing-list scroll state — viewport spans LIST_Y down to the bottom-bar gap.
+var _list_scroll:       float = 0.0
+var _list_max_scroll:   float = 0.0
+var _list_visible_rect: Rect2 = Rect2()
+
 # Refit (per-wing upgrade) row hit-rects in the shop tab
 var _refit_btn_rects: Array = []   # [{rect: Rect2, item: Dictionary}]
 var _refit_hover:    int    = -1
+
+# Frame mod buy hit-rects in the shop tab
+var _mod_btn_rects: Array = []   # [{rect: Rect2, mod_id: String, cost: int}]
+var _mod_hover:    int    = -1
 
 # Upgrade-tab state
 var _upgrade_accept_btn := Rect2()
@@ -126,6 +134,52 @@ var _back_hover   := false
 
 # Carrier class display names for the upgrade panel
 const CARRIER_LABEL := ["ESCORT CARRIER", "FLEET CARRIER", "SUPERCARRIER"]
+
+# ── Armory sub-screen ─────────────────────────────────────────────────────
+# When `_armory_open` is true the screen swaps to a full-page armory view
+# editing wing index `_armory_wing_idx`. Snapshots capture the wing/pilot
+# state at open; pending arrays are mutated by clicks. APPLY commits +
+# deducts pending cost; CANCEL discards.
+const Weapons = preload("res://scripts/data/Weapons.gd")
+
+# Slot labels per airframe — parallel to WING_SLOT_CLASS in Weapons.gd.
+const ARMORY_HP_LABELS: Dictionary = {
+	"SCOUT":         ["Light Cannon",   "Missile Rack"],
+	"FIGHTER":       ["Medium Cannon",  "Missile Rack"],
+	"HEAVY_FIGHTER": ["Medium Cannon",  "Missile Rack", "Torpedo Bay", "Rear Turret"],
+	"BOMBER":        ["Heavy Cannon",   "Torpedo Bay",  "Rear Turret"],
+	"GUNSHIP":       ["Turret FL",      "Turret FR",    "Turret RL",   "Turret RR"],
+	"RECON":         ["Light Cannon",   "Light Cannon",  "Missile Rack",  "Torpedo Bay"],
+	# Capital escorts — labels match WING_SLOT_CLASS order in Weapons.gd
+	"FRIGATE":       ["Fore Cannon",    "Aft Cannon",    "Port AA Sponson", "AA Missile Rack"],
+	"DESTROYER":     ["Fore Battery",   "Aft Battery",   "Port AA Sponson", "Stbd AA Sponson","Tube 1",    "Tube 2",    "Tube 3",   "Tube 4"],
+	"CRUISER":       ["Fore Turret L",  "Fore Turret R", "Bow Turret",      "Port Broadside","Stbd Broadside","Missile Rack 1", "Missile Rack 2"],
+}
+
+var _armory_open:           bool  = false
+var _armory_wing_idx:       int   = -1
+var _armory_selected_slot:  int   = 0
+# Pending state — initialized from the wing on open, mutated by clicks.
+var _armory_pending_choices: Array = []   # variant id per hardpoint
+var _armory_pending_mods:    Array = []   # mod ids on this wing
+var _armory_pending_perks:   Array = []   # perk ids on this pilot
+# Snapshot — what we revert to on cancel; used to compute pending cost too.
+var _armory_snapshot_choices: Array = []
+var _armory_snapshot_mods:    Array = []
+var _armory_snapshot_perks:   Array = []
+var _armory_snapshot_picks:   int   = 0
+# Hit-rects rebuilt every frame in _draw_armory.
+var _armory_btn_rects:    Dictionary = {}   # wing_idx → Rect2 (in main list)
+var _armory_slot_rects:   Array      = []   # [{rect, slot_idx}]
+var _armory_var_rects:    Array      = []   # [{rect, slot_idx, variant_id}]
+var _armory_mod_rects:    Array      = []   # [{rect, mod_id, equipped}]
+var _armory_perk_rects:   Array      = []   # [{rect, perk_id, equipped}]
+var _armory_apply_rect:   Rect2      = Rect2()
+var _armory_cancel_rect:  Rect2      = Rect2()
+var _armory_reset_rect:   Rect2      = Rect2()
+var _armory_apply_hover:  bool       = false
+var _armory_cancel_hover: bool       = false
+var _armory_reset_hover:  bool       = false
 
 
 func _ready() -> void:
@@ -145,6 +199,10 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	draw_rect(Rect2(0, 0, 1280, 720), C_BG)
+
+	if _armory_open:
+		_draw_armory(font)
+		return
 
 	_draw_title(font)
 	_draw_wing_list(font)
@@ -171,14 +229,29 @@ func _draw_wing_list(font: Font) -> void:
 	var escorts_total := GameManager.carrier_escort_count()
 	var escorts_used  := _escorts_used()
 	_row_rects.clear()
+	_armory_btn_rects.clear()
 
 	# Draw column header hint
 	draw_string(font,
 		Vector2(LIST_X + LIST_W - 130, LIST_Y - 4),
-		"click to cycle: DEPLOY → RESERVE → STANDBY",
+		"click to deploy / undeploy",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
 
-	var ry := LIST_Y
+	# Scroll viewport: list spans from LIST_Y down to the panel bottom edge
+	# (matches the right panel so the two columns end at the same y).
+	var view_top:    float = LIST_Y
+	var view_bottom: float = LIST_Y + (720.0 - TITLE_H - BOTTOM_H - 8.0)
+	var view_h:      float = view_bottom - view_top
+	var content_h:   float = float(GameManager.wings.size()) * ROW_H
+	# Snap max scroll to a row boundary so rows always land flush, matching the
+	# shop panel's behavior (one row per scroll step, no partial rows).
+	var visible_rows: int = int(floor(view_h / ROW_H))
+	var hidden_rows:  int = maxi(0, GameManager.wings.size() - visible_rows)
+	_list_max_scroll = float(hidden_rows) * ROW_H
+	_list_scroll = clampf(_list_scroll, 0.0, _list_max_scroll)
+	_list_visible_rect = Rect2(LIST_X, view_top, LIST_W, view_h)
+
+	var ry := view_top - _list_scroll
 	for i in GameManager.wings.size():
 		var w: WingData = GameManager.wings[i]
 		var deployed  := GameManager.deployed_wing_indices.has(i)
@@ -191,6 +264,12 @@ func _draw_wing_list(font: Font) -> void:
 		else:
 			fits = deployed or reserve or \
 				(bays_used + w.bay_slots_used() <= bays_total)
+
+		# Only render rows fully inside the viewport. Scroll snaps to ROW_H so
+		# rows never appear half-clipped at the top or bottom edge.
+		if ry < view_top - 0.5 or ry + ROW_H - ROW_PAD > view_bottom + 0.5:
+			ry += ROW_H
+			continue
 
 		var row := Rect2(LIST_X, ry, LIST_W, ROW_H - ROW_PAD)
 		_row_rects[i] = row
@@ -307,7 +386,31 @@ func _draw_wing_list(font: Font) -> void:
 		draw_string(font, Vector2(row.position.x + LIST_W - 80, by - 4),
 			status_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, status_col)
 
+		# ARMORY button — any wing with hardpoints (small craft + capitals;
+		# skip Shuttle which has no slot classes).
+		if w.wing_type != WingData.WingType.SHUTTLE \
+				and ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
+			var ab := Rect2(row.position.x + 540, by - 12, 70, 24)
+			draw_rect(ab, Color(0.06, 0.18, 0.10))
+			draw_rect(ab, C_BTN_BDR, false, 1.0)
+			var ab_lbl := "ARMORY"
+			var ab_w: float = font.get_string_size(ab_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			draw_string(font,
+				Vector2(ab.position.x + (ab.size.x - ab_w) * 0.5, ab.position.y + 16),
+				ab_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_BTN_TXT)
+			_armory_btn_rects[i] = ab
+
 		ry += ROW_H
+
+	# Scrollbar (mirrors shop panel style)
+	if _list_max_scroll > 0.0:
+		var sb_x: float = LIST_X + LIST_W - 5.0
+		var sb_track_h: float = view_h
+		draw_rect(Rect2(sb_x, view_top, 3.0, sb_track_h), Color(0.06, 0.10, 0.07))
+		var thumb_h: float = maxf(20.0, sb_track_h * (view_h / content_h))
+		var thumb_y: float = view_top + (sb_track_h - thumb_h) \
+			* (_list_scroll / _list_max_scroll)
+		draw_rect(Rect2(sb_x, thumb_y, 3.0, thumb_h), C_ACCENT)
 
 
 func _draw_right_panel(font: Font) -> void:
@@ -616,6 +719,7 @@ func _draw_loadout_carrier_blip(cx: float, cy: float, cls: int, col: Color) -> v
 func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 	_buy_btn_rects.clear()
 	_refit_btn_rects.clear()
+	_mod_btn_rects.clear()
 	var bays_total    := GameManager.carrier_bay_count()
 	var bays_free     := bays_total - _bays_used()
 	var escorts_total := GameManager.carrier_escort_count()
@@ -688,6 +792,64 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 			ry += 14.0
 		ry += 6.0
+
+	# FRAME MODS — bought once into GameManager.owned_mods, then slotted in
+	# the per-wing armory.
+	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "FRAME MODS")
+	ry += 22.0
+	const MOD_ROW_H := 24.0
+	var mod_keys: Array = Weapons.MOD_DEFS.keys()
+	for mi in mod_keys.size():
+		var mid: String = mod_keys[mi]
+		var mdef: Dictionary = Weapons.MOD_DEFS[mid]
+		var mcost: int = int(mdef.get("cost", 0))
+		var owned := GameManager.owned_mods.has(mid)
+		var afford := GameManager.score >= mcost
+		var hovered := _mod_hover == mi
+		var mrow := Rect2(rx + 6, ry, RIGHT_W - 12, MOD_ROW_H - 2)
+		var mbg: Color
+		var mbdr: Color
+		if owned:
+			mbg = Color(0.04, 0.12, 0.06, 0.7); mbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.6)
+		elif hovered and afford:
+			mbg = Color(0.10, 0.38, 0.22, 0.22); mbdr = C_ACCENT
+		elif afford:
+			mbg = Color(0.04, 0.08, 0.06, 0.85); mbdr = C_BORDER
+		else:
+			mbg = Color(0.03, 0.05, 0.04, 0.7)
+			mbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.35)
+		draw_rect(mrow, mbg)
+		draw_rect(mrow, mbdr, false, 0.8)
+		if hovered and afford and not owned:
+			draw_rect(Rect2(mrow.position.x, mrow.position.y, 2.0, mrow.size.y),
+				C_ACCENT)
+		var ttxt := C_TEXT if (afford or owned) else C_DIM
+		if owned:
+			ttxt = C_DIM
+		draw_string(font, Vector2(rx + 12, ry + 10),
+			String(mdef["name"]).to_upper(),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, ttxt)
+		draw_string(font, Vector2(rx + 12, ry + 21),
+			String(mdef.get("desc", "")),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+		if owned:
+			var owned_lbl := "OWNED"
+			var ow_w: float = font.get_string_size(owned_lbl,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			draw_string(font, Vector2(rx + RIGHT_W - 18 - ow_w, ry + 16),
+				owned_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_GOOD)
+		else:
+			var cost_str := "%d" % mcost
+			var cost_col := C_ACCENT if afford else C_DIM
+			var cs_size := font.get_string_size(cost_str,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+			draw_string(font, Vector2(rx + RIGHT_W - 38 - cs_size.x, ry + 16),
+				cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, cost_col)
+			draw_string(font, Vector2(rx + RIGHT_W - 36, ry + 16),
+				"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+		_mod_btn_rects.append({"rect": mrow, "mod_id": mid, "cost": mcost})
+		ry += MOD_ROW_H
+	ry += 6.0
 
 	# PURCHASE WINGS header — separates refit list from new-wing cards
 	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "PURCHASE WINGS")
@@ -765,7 +927,7 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 			WingData.WingType.BOMBER:        wname = "Bomber"
 			WingData.WingType.GUNSHIP:       wname = "Gunship"
 			WingData.WingType.SHUTTLE:       wname = "Shuttle"
-			WingData.WingType.RECON:         wname = "Recon"
+			WingData.WingType.RECON:         wname = "Stealth Fighter"
 			WingData.WingType.FRIGATE:       wname = "Frigate"
 			WingData.WingType.DESTROYER:     wname = "Destroyer"
 			WingData.WingType.CRUISER:       wname = "Cruiser"
@@ -927,6 +1089,11 @@ func _draw_wing_blip(cx: float, cy: float, wtype: WingData.WingType,
 # ---------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	# Armory sub-screen owns input while open.
+	if _armory_open:
+		_armory_input(event)
+		return
+
 	if event is InputEventMouseMotion:
 		var p: Vector2 = event.position
 		var prev_lh := _launch_hover
@@ -948,9 +1115,15 @@ func _input(event: InputEvent) -> void:
 			if ((_refit_btn_rects[ri] as Dictionary)["rect"] as Rect2).has_point(p):
 				_refit_hover = ri
 				break
+		var prev_mh := _mod_hover
+		_mod_hover = -1
+		for mi in _mod_btn_rects.size():
+			if ((_mod_btn_rects[mi] as Dictionary)["rect"] as Rect2).has_point(p):
+				_mod_hover = mi
+				break
 		if prev_lh != _launch_hover or prev_bh != _back_hover \
 				or prev_bh2 != _buy_hover or prev_uh != _upgrade_accept_hover \
-				or prev_rh != _refit_hover:
+				or prev_rh != _refit_hover or prev_mh != _mod_hover:
 			queue_redraw()
 
 	if event is InputEventMouseButton and event.pressed and _shop_mode \
@@ -961,6 +1134,17 @@ func _input(event: InputEvent) -> void:
 			return
 		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_shop_scroll = minf(_shop_max_scroll, _shop_scroll + 72.0)
+			queue_redraw()
+			return
+
+	if event is InputEventMouseButton and event.pressed \
+			and _list_visible_rect.has_point(event.position):
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_list_scroll = maxf(0.0, _list_scroll - ROW_H)
+			queue_redraw()
+			return
+		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_list_scroll = minf(_list_max_scroll, _list_scroll + ROW_H)
 			queue_redraw()
 			return
 
@@ -998,6 +1182,11 @@ func _input(event: InputEvent) -> void:
 
 
 func _handle_row_click(p: Vector2) -> void:
+	# Armory buttons take priority — they sit on top of the row hit-area.
+	for wing_idx: int in _armory_btn_rects:
+		if (_armory_btn_rects[wing_idx] as Rect2).has_point(p):
+			_open_armory(wing_idx)
+			return
 	for wing_idx: int in _row_rects:
 		if not _row_rects[wing_idx].has_point(p):
 			continue
@@ -1006,16 +1195,15 @@ func _handle_row_click(p: Vector2) -> void:
 			return
 		var deployed := GameManager.deployed_wing_indices
 		var reserve  := GameManager.reserve_wing_indices
-		# Cycle: STANDBY → DEPLOY → RESERVE → STANDBY
+		# Toggle: STANDBY ↔ DEPLOY. A click on a deployed wing drops it
+		# straight to STANDBY (frees the bay) so the player can immediately
+		# deploy a different wing in its place. Wings that started in
+		# RESERVE (via auto-loadout) also collapse straight to STANDBY.
 		if deployed.has(wing_idx):
-			# DEPLOY → RESERVE
 			deployed.erase(wing_idx)
-			reserve.append(wing_idx)
 		elif reserve.has(wing_idx):
-			# RESERVE → STANDBY
 			reserve.erase(wing_idx)
 		else:
-			# STANDBY → DEPLOY (only if bay/escort budget permits)
 			if w.is_capital():
 				if _escorts_used() + w.escort_slots_used() <= GameManager.carrier_escort_count():
 					deployed.append(wing_idx)
@@ -1033,6 +1221,22 @@ func _handle_shop_click(p: Vector2) -> void:
 		if (entry["rect"] as Rect2).has_point(p):
 			_apply_refit(entry["item"] as Dictionary)
 			return
+	# Frame mod buy rows
+	for mi in _mod_btn_rects.size():
+		var mentry: Dictionary = _mod_btn_rects[mi]
+		if not (mentry["rect"] as Rect2).has_point(p):
+			continue
+		var mid: String = String(mentry["mod_id"])
+		var mcost: int  = int(mentry["cost"])
+		if GameManager.owned_mods.has(mid):
+			return
+		if GameManager.score < mcost:
+			return
+		GameManager.score -= mcost
+		GameManager.owned_mods.append(mid)
+		print("[Shop] Bought mod %s for %d pts." % [mid, mcost])
+		queue_redraw()
+		return
 	for wtype: int in _buy_btn_rects:
 		if not (_buy_btn_rects[wtype] as Rect2).has_point(p):
 			continue
@@ -1077,7 +1281,7 @@ func _buy_wing(wtype: int, cost: int) -> void:
 	w.max_craft   = cnt
 	w.model_variant = 0
 
-	# Fresh pilot
+	# Fresh pilot or captain (capital wings get a captain)
 	var used_names: Dictionary = {}
 	var used_cs:    Dictionary = {}
 	for ow: WingData in GameManager.wings:
@@ -1086,7 +1290,7 @@ func _buy_wing(wtype: int, cost: int) -> void:
 			used_cs[ow.pilot.callsign]      = true
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	w.pilot = GameManager._new_pilot(rng, used_names, used_cs)
+	w.pilot = GameManager._new_pilot(rng, used_names, used_cs, w.is_capital())
 
 	GameManager.wings.append(w)
 
@@ -1141,12 +1345,14 @@ func _build_refit_items() -> Array:
 					w.type_label(), w.max_craft, cap],
 				"cost": COST_CRAFT_ADD,
 			})
-		# Replacement pilot
+		# Replacement pilot/captain (capitals cost more — senior officer)
 		if w.pilot == null:
+			var role_lbl: String = "captain" if w.is_capital() else "pilot"
+			var role_cost: int = COST_CAPTAIN_REPLACE if w.is_capital() else COST_PILOT_REPLACE
 			items.append({
 				"kind": "pilot", "wing_idx": i,
-				"label": "[%s] Assign replacement pilot" % w.type_label(),
-				"cost": COST_PILOT_REPLACE,
+				"label": "[%s] Assign replacement %s" % [w.type_label(), role_lbl],
+				"cost": role_cost,
 			})
 	return items
 
@@ -1177,7 +1383,7 @@ func _apply_refit(item: Dictionary) -> void:
 					used_cs[ow.pilot.callsign]      = true
 			var rng := RandomNumberGenerator.new()
 			rng.randomize()
-			w.pilot = GameManager._new_pilot(rng, used_names, used_cs)
+			w.pilot = GameManager._new_pilot(rng, used_names, used_cs, w.is_capital())
 	queue_redraw()
 
 
@@ -1268,9 +1474,635 @@ func _mission_tip() -> String:
 			return "Frigate raid in progress. Fast Fighters and Scouts " \
 				+ "to run down stealth contacts."
 		MissionData.MissionType.ESCORT_RESUPPLY:
-			return "Protect the supply convoy. Shuttle for utility support. " \
-				+ "Fighters on escort duty."
+			return "Protect the supply convoy. Fighters on escort duty; " \
+				+ "Gunships to screen the transport."
 		MissionData.MissionType.RECON:
 			return "Intelligence gathering. Scouts to sweep the sector. " \
 				+ "Light escort for protection."
 	return ""
+
+
+# ===========================================================================
+# Armory sub-screen — per-wing weapon variants, frame mods, pilot perks.
+# ===========================================================================
+
+func _wing_type_key(wt: int) -> String:
+	match wt:
+		WingData.WingType.SCOUT:         return "SCOUT"
+		WingData.WingType.FIGHTER:       return "FIGHTER"
+		WingData.WingType.HEAVY_FIGHTER: return "HEAVY_FIGHTER"
+		WingData.WingType.BOMBER:        return "BOMBER"
+		WingData.WingType.GUNSHIP:       return "GUNSHIP"
+		WingData.WingType.SHUTTLE:       return "SHUTTLE"
+		WingData.WingType.RECON:         return "RECON"
+		WingData.WingType.FRIGATE:       return "FRIGATE"
+		WingData.WingType.DESTROYER:     return "DESTROYER"
+		WingData.WingType.CRUISER:       return "CRUISER"
+	return ""
+
+
+func _armory_slot_classes() -> Array:
+	if _armory_wing_idx < 0 or _armory_wing_idx >= GameManager.wings.size():
+		return []
+	var w: WingData = GameManager.wings[_armory_wing_idx]
+	return Weapons.WING_SLOT_CLASS.get(_wing_type_key(w.wing_type), [])
+
+
+func _armory_slot_labels() -> Array:
+	if _armory_wing_idx < 0 or _armory_wing_idx >= GameManager.wings.size():
+		return []
+	var w: WingData = GameManager.wings[_armory_wing_idx]
+	return ARMORY_HP_LABELS.get(_wing_type_key(w.wing_type), [])
+
+
+func _armory_stock_id(slot_class: String) -> String:
+	var variants: Array = Weapons.WEAPON_VARIANTS.get(slot_class, [])
+	if variants.is_empty():
+		return ""
+	return String((variants[0] as Dictionary)["id"])
+
+
+func _armory_find_variant(slot_class: String, vid: String) -> Dictionary:
+	var variants: Array = Weapons.WEAPON_VARIANTS.get(slot_class, [])
+	for v in variants:
+		if String((v as Dictionary)["id"]) == vid:
+			return v
+	return {}
+
+
+# Variants unlock once globally per (slot_class, variant_id) and can then be
+# equipped freely on any matching slot. Pending cost = sum of unique unowned
+# (and non-stock) variants referenced anywhere in pending choices.
+func _armory_pending_cost() -> int:
+	var total := 0
+	var seen: Dictionary = {}   # "<class>|<vid>" -> true (dedup across slots)
+	var classes := _armory_slot_classes()
+	for i in classes.size():
+		var slot_class: String = classes[i]
+		var stock: String = _armory_stock_id(slot_class)
+		var pending: String = ""
+		if i < _armory_pending_choices.size():
+			pending = String(_armory_pending_choices[i])
+		if pending == "" or pending == stock:
+			continue
+		if GameManager.is_variant_owned(slot_class, pending):
+			continue
+		var key := slot_class + "|" + pending
+		if seen.has(key):
+			continue
+		seen[key] = true
+		var v: Dictionary = _armory_find_variant(slot_class, pending)
+		if not v.is_empty():
+			total += int(v.get("cost", 0))
+	return total
+
+
+func _open_armory(idx: int) -> void:
+	if idx < 0 or idx >= GameManager.wings.size():
+		return
+	var w: WingData = GameManager.wings[idx]
+	if w.wing_type == WingData.WingType.SHUTTLE:
+		return
+	if not ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
+		return
+	_armory_wing_idx      = idx
+	_armory_open          = true
+	_armory_selected_slot = 0
+
+	# Snapshot — pad weapon_choices to slot count, fill missing with "".
+	var classes := Weapons.WING_SLOT_CLASS.get(
+		_wing_type_key(w.wing_type), []) as Array
+	var snap: Array = []
+	for i in classes.size():
+		var v_id := ""
+		if i < w.weapon_choices.size():
+			v_id = String(w.weapon_choices[i])
+		snap.append(v_id)
+	_armory_snapshot_choices = snap
+	_armory_pending_choices  = snap.duplicate()
+	_armory_snapshot_mods    = w.mods.duplicate()
+	_armory_pending_mods     = w.mods.duplicate()
+	if w.pilot:
+		_armory_snapshot_perks = w.pilot.perks.duplicate()
+		_armory_pending_perks  = w.pilot.perks.duplicate()
+		_armory_snapshot_picks = w.pilot.perk_picks_available
+	else:
+		_armory_snapshot_perks = []
+		_armory_pending_perks  = []
+		_armory_snapshot_picks = 0
+	queue_redraw()
+
+
+func _close_armory(apply_changes: bool) -> void:
+	if apply_changes and _armory_wing_idx >= 0 \
+			and _armory_wing_idx < GameManager.wings.size():
+		var cost := _armory_pending_cost()
+		if GameManager.score >= cost:
+			var w: WingData = GameManager.wings[_armory_wing_idx]
+			GameManager.score -= cost
+			# Unlock any newly-purchased variants globally before equipping.
+			var classes_apply := _armory_slot_classes()
+			for i in classes_apply.size():
+				var slot_class: String = classes_apply[i]
+				var stock_id: String = _armory_stock_id(slot_class)
+				var vid: String = ""
+				if i < _armory_pending_choices.size():
+					vid = String(_armory_pending_choices[i])
+				if vid == "" or vid == stock_id:
+					continue
+				if not GameManager.is_variant_owned(slot_class, vid):
+					GameManager.unlock_variant(slot_class, vid)
+			w.weapon_choices = _armory_pending_choices.duplicate()
+			w.mods           = _armory_pending_mods.duplicate()
+			if w.pilot:
+				w.pilot.perks = _armory_pending_perks.duplicate()
+				var picks_used := maxi(0,
+					_armory_pending_perks.size() - _armory_snapshot_perks.size())
+				w.pilot.perk_picks_available = maxi(0,
+					_armory_snapshot_picks - picks_used)
+			print("[Armory] Applied loadout to wing %d (cost %d)" % [
+				_armory_wing_idx, cost])
+	_armory_open = false
+	_armory_wing_idx = -1
+	_armory_pending_choices.clear()
+	_armory_pending_mods.clear()
+	_armory_pending_perks.clear()
+	_armory_snapshot_choices.clear()
+	_armory_snapshot_mods.clear()
+	_armory_snapshot_perks.clear()
+	queue_redraw()
+
+
+func _draw_armory(font: Font) -> void:
+	_armory_slot_rects.clear()
+	_armory_var_rects.clear()
+	_armory_mod_rects.clear()
+	_armory_perk_rects.clear()
+
+	var w: WingData = GameManager.wings[_armory_wing_idx]
+	var pilot: PilotData = w.pilot
+
+	# Title bar
+	draw_rect(Rect2(0, 0, 1280, TITLE_H), C_HEADER)
+	draw_string(font, Vector2(14, 23),
+		"ARMORY  —  %s" % w.type_label().to_upper(),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 16, C_ACCENT)
+	var pilot_str := pilot.callsign if pilot else "NO PILOT"
+	draw_string(font, Vector2(360, 23),
+		"PILOT: %s" % pilot_str,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_TEXT)
+	draw_string(font, Vector2(960, 23),
+		"SCORE: %d PTS" % GameManager.score,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_ACCENT)
+	draw_line(Vector2(0, TITLE_H), Vector2(1280, TITLE_H), C_BORDER, 1.0)
+
+	var area_y := TITLE_H + 8.0
+	var area_h := 720.0 - TITLE_H - BOTTOM_H - 16.0
+
+	# ── Column 1: hardpoints ────────────────────────────────────────────
+	var c1_x := 24.0
+	var c1_w := 376.0
+	_draw_armory_panel(c1_x, area_y, c1_w, area_h, "HARDPOINTS")
+	var classes := _armory_slot_classes()
+	var labels  := _armory_slot_labels()
+	var slot_y  := area_y + 32.0
+	for i in classes.size():
+		var slot_class: String = classes[i]
+		var pending_id: String = ""
+		if i < _armory_pending_choices.size():
+			pending_id = String(_armory_pending_choices[i])
+		var resolved_id: String = pending_id if pending_id != "" \
+			else _armory_stock_id(slot_class)
+		var v: Dictionary = _armory_find_variant(slot_class, resolved_id)
+		var label: String = "Slot %d" % (i + 1)
+		if i < labels.size():
+			label = labels[i]
+		var slot_r := Rect2(c1_x + 8, slot_y, c1_w - 16, 56)
+		var sel := (i == _armory_selected_slot)
+		var bg := C_SEL_BG if sel else C_UNSEL_BG
+		draw_rect(slot_r, bg)
+		var bdr := C_ACCENT if sel else C_BORDER
+		draw_rect(slot_r, bdr, false, 1.0)
+		draw_string(font, Vector2(slot_r.position.x + 10, slot_r.position.y + 16),
+			label.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_TEXT)
+		var class_tag := slot_class.replace("_", " ")
+		draw_string(font,
+			Vector2(slot_r.position.x + slot_r.size.x - 92, slot_r.position.y + 16),
+			class_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		var v_name: String = "—"
+		if not v.is_empty():
+			v_name = String(v["name"])
+		var snap_id: String = ""
+		if i < _armory_snapshot_choices.size():
+			snap_id = String(_armory_snapshot_choices[i])
+		var pend_diff := pending_id != snap_id
+		var v_col := C_WARN if pend_diff else C_ACCENT
+		draw_string(font, Vector2(slot_r.position.x + 10, slot_r.position.y + 38),
+			"▶ " + v_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, v_col)
+		_armory_slot_rects.append({"rect": slot_r, "slot_idx": i})
+		slot_y += 62.0
+
+	# ── Column 2: variant catalog for selected slot ─────────────────────
+	var c2_x := 412.0
+	var c2_w := 408.0
+	_draw_armory_panel(c2_x, area_y, c2_w, area_h, "VARIANT CATALOG")
+	if _armory_selected_slot >= 0 and _armory_selected_slot < classes.size():
+		var sel_class: String = classes[_armory_selected_slot]
+		var variants: Array = Weapons.WEAPON_VARIANTS.get(sel_class, [])
+		var stock_id: String = _armory_stock_id(sel_class)
+		var pending_id_sel: String = ""
+		if _armory_selected_slot < _armory_pending_choices.size():
+			pending_id_sel = String(_armory_pending_choices[_armory_selected_slot])
+		var resolved_id: String = pending_id_sel if pending_id_sel != "" else stock_id
+
+		var vy := area_y + 32.0
+		for v_var in variants:
+			var v: Dictionary = v_var
+			var vid: String = String(v["id"])
+			var equipped := vid == resolved_id
+			var owned := (vid == stock_id) \
+				or GameManager.is_variant_owned(sel_class, vid)
+			var rect_v := Rect2(c2_x + 8, vy, c2_w - 16, 84)
+			var bg2: Color
+			if equipped:
+				bg2 = C_SEL_BG
+			elif owned:
+				bg2 = Color(0.04, 0.10, 0.06)
+			else:
+				bg2 = C_UNSEL_BG
+			draw_rect(rect_v, bg2)
+			var bdr2: Color = C_ACCENT if equipped else C_BORDER
+			draw_rect(rect_v, bdr2, false, 1.0)
+			draw_string(font, Vector2(rect_v.position.x + 10, rect_v.position.y + 18),
+				String(v["name"]).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
+				C_ACCENT if equipped else C_TEXT)
+			var cost_int: int = int(v.get("cost", 0))
+			var cost_lbl: String
+			var cost_col: Color
+			if cost_int == 0:
+				cost_lbl = "STOCK"
+				cost_col = C_DIM
+			elif owned:
+				cost_lbl = "OWNED"
+				cost_col = C_GOOD
+			else:
+				cost_lbl = "%d PTS" % cost_int
+				cost_col = C_ACCENT if GameManager.score >= cost_int else C_DANGER
+			var cost_w: float = font.get_string_size(cost_lbl,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			draw_string(font,
+				Vector2(rect_v.position.x + rect_v.size.x - 12 - cost_w,
+					rect_v.position.y + 18),
+				cost_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, cost_col)
+			draw_string(font, Vector2(rect_v.position.x + 10, rect_v.position.y + 38),
+				String(v.get("desc", "")), HORIZONTAL_ALIGNMENT_LEFT,
+				int(rect_v.size.x - 20), 9, C_DIM)
+			# Stat strip
+			var stat_strs: Array = []
+			var rm := float(v.get("range_mul", 1.0))
+			var cm := float(v.get("cd_mul", 1.0))
+			var dm := float(v.get("damage_mul", 1.0))
+			if abs(rm - 1.0) > 0.001:
+				stat_strs.append("RNG %+.0f%%" % ((rm - 1.0) * 100.0))
+			if abs(cm - 1.0) > 0.001:
+				stat_strs.append("RPM %+.0f%%" % ((1.0 / cm - 1.0) * 100.0))
+			if abs(dm - 1.0) > 0.001:
+				stat_strs.append("DMG %+.0f%%" % ((dm - 1.0) * 100.0))
+			var bcm := float(v.get("bias_capital_mul", 1.0))
+			if abs(bcm - 1.0) > 0.001:
+				stat_strs.append("vsCAP %+.0f%%" % ((bcm - 1.0) * 100.0))
+			if not stat_strs.is_empty():
+				draw_string(font,
+					Vector2(rect_v.position.x + 10, rect_v.position.y + 64),
+					" · ".join(stat_strs),
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+			if equipped:
+				var tag := "[ EQUIPPED ]"
+				var tag_w: float = font.get_string_size(tag,
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+				draw_string(font,
+					Vector2(rect_v.position.x + rect_v.size.x - 12 - tag_w,
+						rect_v.position.y + 70),
+					tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+			_armory_var_rects.append({
+				"rect": rect_v, "slot_idx": _armory_selected_slot,
+				"variant_id": vid,
+			})
+			vy += 90.0
+
+	# ── Column 3: mods (top) and perks (bottom) ─────────────────────────
+	var c3_x := 832.0
+	var c3_w := 424.0
+	var mods_h := 288.0
+	_draw_armory_panel(c3_x, area_y, c3_w, mods_h,
+		"FRAME MODS  (%d/%d)" % [_armory_pending_mods.size(),
+			WingData.MAX_MOD_SLOTS])
+	var my := area_y + 32.0
+	var mod_keys: Array = Weapons.MOD_DEFS.keys()
+	for mid in mod_keys:
+		var mid_s: String = mid
+		var mdef: Dictionary = Weapons.MOD_DEFS[mid_s]
+		var equipped := _armory_pending_mods.has(mid_s)
+		var owned := GameManager.owned_mods.has(mid_s)
+		var rect_m := Rect2(c3_x + 8, my, c3_w - 16, 30)
+		var bg3: Color
+		if equipped:
+			bg3 = C_SEL_BG
+		elif owned:
+			bg3 = Color(0.04, 0.08, 0.06)
+		else:
+			bg3 = Color(0.03, 0.05, 0.04)
+		draw_rect(rect_m, bg3)
+		var bdr3: Color
+		if equipped:
+			bdr3 = C_ACCENT
+		elif owned:
+			bdr3 = C_BORDER
+		else:
+			bdr3 = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.4)
+		draw_rect(rect_m, bdr3, false, 1.0)
+		var mname: String = String(mdef["name"]).to_upper()
+		var mcol := C_TEXT if owned else C_UNAVAIL
+		if equipped:
+			mcol = C_ACCENT
+		draw_string(font, Vector2(rect_m.position.x + 10, rect_m.position.y + 12),
+			mname, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, mcol)
+		draw_string(font, Vector2(rect_m.position.x + 10, rect_m.position.y + 24),
+			String(mdef.get("desc", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+		var tag_str := ""
+		var tag_col := C_DIM
+		if equipped:
+			tag_str = "[ SLOTTED ]"; tag_col = C_ACCENT
+		elif not owned:
+			tag_str = "%d PTS · SHOP" % int(mdef.get("cost", 0))
+			tag_col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.85)
+		else:
+			if _armory_pending_mods.size() < WingData.MAX_MOD_SLOTS:
+				tag_str = "[ SLOT ]"; tag_col = C_GOOD
+			else:
+				tag_str = "FULL"; tag_col = C_DIM
+		var tag_w: float = font.get_string_size(tag_str,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		draw_string(font,
+			Vector2(rect_m.position.x + rect_m.size.x - 10 - tag_w,
+				rect_m.position.y + 18),
+			tag_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, tag_col)
+		_armory_mod_rects.append({
+			"rect": rect_m, "mod_id": mid_s,
+			"equipped": equipped, "owned": owned,
+		})
+		my += 33.0
+
+	# Perks panel — capital wings route to CAPITAL_PERK_DEFS (captain catalog),
+	# everyone else uses PERK_DEFS (pilot catalog).
+	var perk_y := area_y + mods_h + 8.0
+	var perk_h := area_h - mods_h - 8.0
+	var picks_left := _armory_snapshot_picks - maxi(0,
+		_armory_pending_perks.size() - _armory_snapshot_perks.size())
+	var slots_total: int = pilot.perk_slots() if pilot else 0
+	var is_cap_wing: bool = (
+		_armory_wing_idx >= 0 and _armory_wing_idx < GameManager.wings.size()
+		and (GameManager.wings[_armory_wing_idx] as WingData).is_capital()
+	)
+	var perk_panel_label: String = "CAPTAIN PERKS" if is_cap_wing else "PILOT PERKS"
+	_draw_armory_panel(c3_x, perk_y, c3_w, perk_h,
+		"%s  %d/%d  ·  %d picks" % [
+			perk_panel_label,
+			_armory_pending_perks.size(), slots_total, picks_left])
+	var py := perk_y + 32.0
+	var perk_catalog: Dictionary = (
+		Weapons.CAPITAL_PERK_DEFS if is_cap_wing else Weapons.PERK_DEFS
+	)
+	var perk_keys: Array = perk_catalog.keys()
+	for pid in perk_keys:
+		var pid_s: String = pid
+		var pdef: Dictionary = perk_catalog[pid_s]
+		var equipped := _armory_pending_perks.has(pid_s)
+		var rank_req: int = int(pdef.get("rank_req", 1))
+		var rank_ok := pilot != null and pilot.skill_level >= rank_req
+		var rect_p := Rect2(c3_x + 8, py, c3_w - 16, 30)
+		var bgp: Color
+		if equipped:
+			bgp = C_SEL_BG
+		elif rank_ok:
+			bgp = Color(0.04, 0.08, 0.06)
+		else:
+			bgp = Color(0.03, 0.05, 0.04)
+		draw_rect(rect_p, bgp)
+		var bdrp: Color
+		if equipped:
+			bdrp = C_ACCENT
+		elif rank_ok:
+			bdrp = C_BORDER
+		else:
+			bdrp = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.4)
+		draw_rect(rect_p, bdrp, false, 1.0)
+		var pname: String = String(pdef["name"]).to_upper()
+		var pcol := C_TEXT if rank_ok else C_UNAVAIL
+		if equipped:
+			pcol = C_ACCENT
+		draw_string(font, Vector2(rect_p.position.x + 10, rect_p.position.y + 12),
+			pname, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, pcol)
+		draw_string(font, Vector2(rect_p.position.x + 10, rect_p.position.y + 24),
+			String(pdef.get("desc", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+		var ptag := ""
+		var ptag_col := C_DIM
+		if equipped:
+			ptag = "[ EQUIPPED ]"; ptag_col = C_ACCENT
+		elif not rank_ok:
+			ptag = "RANK %d REQ" % rank_req
+			ptag_col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.85)
+		elif picks_left > 0 and _armory_pending_perks.size() < slots_total:
+			ptag = "[ EQUIP ]"; ptag_col = C_GOOD
+		else:
+			ptag = "NO PICKS" if picks_left <= 0 else "FULL"
+			ptag_col = C_WARN
+		var ptag_w: float = font.get_string_size(ptag,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		draw_string(font,
+			Vector2(rect_p.position.x + rect_p.size.x - 10 - ptag_w,
+				rect_p.position.y + 18),
+			ptag, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ptag_col)
+		_armory_perk_rects.append({
+			"rect": rect_p, "perk_id": pid_s,
+			"equipped": equipped, "rank_ok": rank_ok,
+		})
+		py += 33.0
+
+	# ── Bottom bar ──────────────────────────────────────────────────────
+	var by := 720.0 - BOTTOM_H
+	draw_rect(Rect2(0, by, 1280, BOTTOM_H), Color(0.03, 0.05, 0.04, 0.95))
+	draw_line(Vector2(0, by), Vector2(1280, by), C_BORDER, 1.0)
+
+	# RESET
+	_armory_reset_rect = Rect2(24, by + 8, 160, 40)
+	draw_rect(_armory_reset_rect,
+		C_BTN_HOV if _armory_reset_hover else C_BTN_IDLE)
+	draw_rect(_armory_reset_rect, C_BTN_BDR, false, 1.0)
+	draw_string(font, Vector2(70, by + 33), "RESET",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_BTN_TXT)
+
+	# Pending cost (centered)
+	var cost := _armory_pending_cost()
+	var cost_str := "PENDING COST: %d PTS" % cost
+	var cost_col: Color
+	if cost == 0:
+		cost_col = C_DIM
+	elif GameManager.score >= cost:
+		cost_col = C_ACCENT
+	else:
+		cost_col = C_DANGER
+	var csz: float = font.get_string_size(cost_str,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+	draw_string(font, Vector2(640.0 - csz * 0.5, by + 35),
+		cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, cost_col)
+
+	# CANCEL
+	_armory_cancel_rect = Rect2(880, by + 8, 160, 40)
+	draw_rect(_armory_cancel_rect,
+		C_BTN_HOV if _armory_cancel_hover else C_BTN_IDLE)
+	draw_rect(_armory_cancel_rect, C_BTN_BDR, false, 1.0)
+	draw_string(font, Vector2(925, by + 33), "CANCEL",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_BTN_TXT)
+
+	# APPLY
+	_armory_apply_rect = Rect2(1064, by + 6, 192, 44)
+	var can_apply := cost == 0 or GameManager.score >= cost
+	var abg := C_LCH_HOV if (_armory_apply_hover and can_apply) else C_LCH_IDLE
+	var abdr := C_LCH_BDR if can_apply else C_BORDER
+	var atxt := C_LCH_TXT if can_apply else C_DIM
+	if can_apply:
+		var pa: float = 0.65 + float(abs(sin(_pulse))) * 0.35
+		abdr = Color(C_LCH_BDR.r, C_LCH_BDR.g, C_LCH_BDR.b, pa)
+	draw_rect(_armory_apply_rect, abg)
+	draw_rect(_armory_apply_rect, abdr, false, 1.5)
+	var albl := "[ APPLY ]"
+	var albl_w: float = font.get_string_size(albl,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	draw_string(font,
+		Vector2(_armory_apply_rect.position.x \
+			+ (_armory_apply_rect.size.x - albl_w) * 0.5,
+			by + 31),
+		albl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, atxt)
+
+
+func _draw_armory_panel(x: float, y: float, w: float, h: float,
+		title: String) -> void:
+	draw_rect(Rect2(x, y, w, h), Color(0.03, 0.05, 0.04))
+	draw_rect(Rect2(x, y, w, h), C_BORDER, false, 1.0)
+	draw_rect(Rect2(x, y, w, 22), Color(0.06, 0.12, 0.08))
+	draw_line(Vector2(x, y + 22), Vector2(x + w, y + 22), C_BORDER, 1.0)
+	draw_string(ThemeDB.fallback_font, Vector2(x + 10, y + 16),
+		title, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
+
+
+func _armory_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		var p: Vector2 = event.position
+		var prev_a := _armory_apply_hover
+		var prev_c := _armory_cancel_hover
+		var prev_r := _armory_reset_hover
+		_armory_apply_hover  = _armory_apply_rect.has_point(p)
+		_armory_cancel_hover = _armory_cancel_rect.has_point(p)
+		_armory_reset_hover  = _armory_reset_rect.has_point(p)
+		if prev_a != _armory_apply_hover or prev_c != _armory_cancel_hover \
+				or prev_r != _armory_reset_hover:
+			queue_redraw()
+
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		_close_armory(false)
+		return
+
+	if event is InputEventMouseButton and event.pressed \
+			and event.button_index == MOUSE_BUTTON_LEFT:
+		_handle_armory_click(event.position)
+
+
+func _handle_armory_click(p: Vector2) -> void:
+	# Bottom-bar buttons
+	if _armory_apply_rect.has_point(p):
+		var cost := _armory_pending_cost()
+		if cost == 0 or GameManager.score >= cost:
+			_close_armory(true)
+		return
+	if _armory_cancel_rect.has_point(p):
+		_close_armory(false)
+		return
+	if _armory_reset_rect.has_point(p):
+		_armory_pending_choices = _armory_snapshot_choices.duplicate()
+		_armory_pending_mods    = _armory_snapshot_mods.duplicate()
+		_armory_pending_perks   = _armory_snapshot_perks.duplicate()
+		queue_redraw()
+		return
+
+	# Hardpoint slot rows — select
+	for sr in _armory_slot_rects:
+		var entry: Dictionary = sr
+		if (entry["rect"] as Rect2).has_point(p):
+			_armory_selected_slot = int(entry["slot_idx"])
+			queue_redraw()
+			return
+
+	# Variant rows — equip (bounded by score for unowned variants)
+	for vr in _armory_var_rects:
+		var entry: Dictionary = vr
+		if not (entry["rect"] as Rect2).has_point(p):
+			continue
+		var slot_idx: int = int(entry["slot_idx"])
+		var variant_id: String = String(entry["variant_id"])
+		var classes := _armory_slot_classes()
+		if slot_idx >= classes.size():
+			return
+		var slot_class: String = classes[slot_idx]
+		var stock_id: String = _armory_stock_id(slot_class)
+		var owned := (variant_id == stock_id) \
+			or GameManager.is_variant_owned(slot_class, variant_id)
+		var prev_choice: String = String(_armory_pending_choices[slot_idx])
+		_armory_pending_choices[slot_idx] = variant_id
+		if not owned:
+			var new_cost := _armory_pending_cost()
+			if GameManager.score < new_cost:
+				_armory_pending_choices[slot_idx] = prev_choice
+				return
+		queue_redraw()
+		return
+
+	# Mod rows — slot/unslot
+	for mr in _armory_mod_rects:
+		var entry: Dictionary = mr
+		if not (entry["rect"] as Rect2).has_point(p):
+			continue
+		var mod_id: String = String(entry["mod_id"])
+		var equipped: bool = bool(entry["equipped"])
+		var owned: bool    = bool(entry["owned"])
+		if equipped:
+			_armory_pending_mods.erase(mod_id)
+		elif owned and _armory_pending_mods.size() < WingData.MAX_MOD_SLOTS:
+			_armory_pending_mods.append(mod_id)
+		queue_redraw()
+		return
+
+	# Perk rows — slot/unslot
+	if _armory_wing_idx < 0 or _armory_wing_idx >= GameManager.wings.size():
+		return
+	var pilot: PilotData = GameManager.wings[_armory_wing_idx].pilot
+	if pilot == null:
+		return
+	for pr in _armory_perk_rects:
+		var entry: Dictionary = pr
+		if not (entry["rect"] as Rect2).has_point(p):
+			continue
+		var perk_id: String = String(entry["perk_id"])
+		var equipped: bool = bool(entry["equipped"])
+		var rank_ok: bool  = bool(entry["rank_ok"])
+		if equipped:
+			_armory_pending_perks.erase(perk_id)
+		elif rank_ok:
+			var picks_used := maxi(0,
+				_armory_pending_perks.size() - _armory_snapshot_perks.size())
+			var picks_left := _armory_snapshot_picks - picks_used
+			if picks_left > 0 \
+					and _armory_pending_perks.size() < pilot.perk_slots():
+				_armory_pending_perks.append(perk_id)
+		queue_redraw()
+		return

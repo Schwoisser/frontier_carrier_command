@@ -48,6 +48,18 @@ const STARTING_CRAFT: Dictionary = {
 # 0 = current, 1 = outdated, 2 = obsolete
 @export var model_variant: int = 0
 
+# ── Armory ─────────────────────────────────────────────────────────────────
+# weapon_choices: one variant id per hardpoint, indexing into WEAPON_VARIANTS
+#   in scripts/data/Weapons.gd (e.g. ["RAILGUN","CLUSTER","HEAVY","AUTO_CANNON"]).
+#   Empty array = use stock variant for every slot. _populate_weapons() reads
+#   this and applies stat overrides on the base WEAPONS_TABLE entry.
+# mods: 0–2 ids from MOD_DEFS (scripts/data/Weapons.gd). Reusable; the same mod can
+#   be unequipped and re-slotted on a different wing. Capped at MAX_MOD_SLOTS.
+@export var weapon_choices: Array = []
+@export var mods: Array           = []
+
+const MAX_MOD_SLOTS := 2
+
 
 func is_capital() -> bool:
 	return wing_type == WingType.FRIGATE \
@@ -97,7 +109,7 @@ func type_label() -> String:
 		WingType.BOMBER:        return "Bomber"
 		WingType.GUNSHIP:       return "Gunship"
 		WingType.SHUTTLE:       return "Shuttle"
-		WingType.RECON:         return "Recon"
+		WingType.RECON:         return "Stealth Fighter"
 		WingType.FRIGATE:       return "Frigate"
 		WingType.DESTROYER:     return "Destroyer"
 		WingType.CRUISER:       return "Cruiser"
