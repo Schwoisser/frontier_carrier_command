@@ -506,6 +506,20 @@ var _logistic_initial_count: int = 0
 var _logistic_escaped: int = 0
 var _logistic_jump_out: Vector2 = Vector2.ZERO
 
+# INTERCEPT — enemy frigate probe heading for the friendly border. Each frigate
+# spawns with ai_state == "probe" and steers toward a left-edge waypoint while
+# ignoring the player; if a friendly enters detect_range it flips aggressive.
+# A frigate that crosses the waypoint within INTERCEPT_ESCAPE_DIST counts as
+# escaped (despawned, intel leaked). Outcome tier in _check_mission():
+#   3 — every probe destroyed, zero escapes (clean sweep, +1 frigate to border)
+#   1 — every probe destroyed but some escaped (partial)
+#   0 — half or more escaped (failure)
+var _intercept_initial: int = 0
+var _intercept_escaped: int = 0
+var _intercept_border_sector: int = -1
+var _intercept_outcome_tier: int = -1
+const INTERCEPT_ESCAPE_DIST := 100.0
+
 # RECON scan nodes — array of dicts {center, radius, progress, done}
 var _scan_nodes: Array = []
 var _scan_done:  bool  = false
@@ -2689,6 +2703,22 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 		return
 
 	match unit.ai_state:
+		"probe":
+			# INTERCEPT-only: head for the waypoint stamped on `destination`,
+			# ignore the player unless one wanders into detect_range. If a
+			# friendly is detected, flip aggressive so the probe defends itself
+			# (and keeps engaging if it survives — won't fall back to "probe").
+			# Reaching the waypoint counts as an escape and despawns the unit.
+			_steer_toward(unit, unit.destination, delta)
+			if unit.position.distance_to(unit.destination) < INTERCEPT_ESCAPE_DIST:
+				_intercept_frigate_escape(unit)
+				return
+			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			if seen:
+				_make_aggressive(unit)
+				unit.target_id = seen.id
+				unit.ai_state = "pursue"
+
 		"patrol":
 			unit.patrol_angle = fmod(unit.patrol_angle + delta * (unit.speed / 3000.0), TAU)
 			var dest := unit.patrol_center + Vector2(
@@ -4117,8 +4147,22 @@ func _check_mission() -> void:
 				_end_mission("PRIMARY TARGET DESTROYED", true)
 
 		MissionData.MissionType.INTERCEPT:
+			# Mission resolves once every probe has either been killed or has
+			# escaped. Live probes still in _units count against resolution;
+			# escaped frigates have already been removed in
+			# _intercept_frigate_escape, so _all_enemies_dead() returning true
+			# means every spawned probe is accounted for.
 			if _all_enemies_dead():
-				_end_mission("ALL CONTACTS NEUTRALISED", true)
+				var total: int = maxi(_intercept_initial, 1)
+				if _intercept_escaped == 0:
+					_intercept_outcome_tier = 3
+					_end_mission("PROBE ELIMINATED — CLEAN SWEEP", true)
+				elif _intercept_escaped >= total / 2:
+					_intercept_outcome_tier = 0
+					_end_mission("PROBE BREACHED OUR LINE", false)
+				else:
+					_intercept_outcome_tier = 1
+					_end_mission("PROBE TURNED — INTEL LEAKED", true)
 
 		MissionData.MissionType.SWEEP:
 			if _all_type_dead("destroyer"):
@@ -4274,6 +4318,20 @@ func _finish() -> void:
 	if sector_idx >= 0 and _mission_state == "success" \
 			and _mission and _mission.mission_type == MissionData.MissionType.LOGISTIC_STRIKE:
 		WarStateManager.apply_production_debit(sector_idx, 1)
+	# INTERCEPT war-state feedback. Each escaped probe leaks intel — apply as
+	# one frigate of friendly losses on the friendly border sector the probe
+	# was reporting back to. A clean sweep (tier 3, zero escapes) instead
+	# scrambles a recon screen of one frigate as a small reinforcement. Both
+	# edits land before return_to_base ticks the war state so the next tick
+	# sees the updated sector roster.
+	if _mission and _mission.mission_type == MissionData.MissionType.INTERCEPT \
+			and _intercept_border_sector >= 0:
+		if _intercept_escaped > 0:
+			WarStateManager.apply_friendly_losses(
+				_intercept_border_sector, {"frigates": _intercept_escaped})
+		if _intercept_outcome_tier == 3:
+			WarStateManager.apply_friendly_reinforcement(
+				_intercept_border_sector, {"frigates": 1})
 	GameManager.return_to_base(final_hull, sector_idx,
 		_enemy_killed_by_class.duplicate(),
 		_friendly_killed_by_class.duplicate())   # also sets hull → 1.0
@@ -5990,32 +6048,124 @@ func _compute_is_capital(u: TUnit) -> bool:
 
 
 func _spawn_intercept(fleet: Dictionary) -> void:
+	# Pure-frigate probe. Every frigate spawns at the right edge with ai_state
+	# "probe" and a left-edge waypoint biased toward the friendly border sector
+	# they're heading for. Probes only flip aggressive once a friendly enters
+	# detect_range; reaching the waypoint counts as an escape (intel leaked).
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	var cx := WORLD_W * 0.65
-	var cy := WORLD_H * 0.5
-	var frigates   := maxi(fleet.get("frigates", 0), 2)
-	var destroyers: int = fleet.get("destroyers", 0)
+	var frigates: int = maxi(int(fleet.get("frigates", 0)), 2)
+
+	# Border sector — the friendly-controlled neighbour the probe is reporting
+	# back to. Used both for biasing the waypoint y and (on escape) leaking
+	# friendly losses into that sector's fleet.
+	_intercept_border_sector = _resolve_intercept_border_sector()
+	var waypoint_y: float = WORLD_H * 0.5
+	if _intercept_border_sector >= 0:
+		var hq_idx: int = _find_hq_sector()
+		var bsec: SectorData = WarStateManager.sectors[_intercept_border_sector]
+		# Bias the probe's left-edge waypoint y toward the friendly border
+		# sector relative to HQ. We don't have a world-space mapping for sector
+		# positions, so map the sector's y vs HQ.y to a fraction of WORLD_H.
+		if hq_idx >= 0:
+			var hq: SectorData = WarStateManager.sectors[hq_idx]
+			# Normalise around HQ.y so the probe heads above/below the map
+			# centre based on the border sector's offset from HQ. Magnitude is
+			# capped so the waypoint stays inside the playable arena.
+			var dy: float = bsec.position.y - hq.position.y
+			waypoint_y = clampf(WORLD_H * 0.5 + dy, 200.0, WORLD_H - 200.0)
+	var waypoint := Vector2(200.0, waypoint_y)
+
+	_intercept_initial = frigates
+	_intercept_escaped = 0
+	_intercept_outcome_tier = -1
+
 	for i in frigates:
 		var spread := (float(i) - float(frigates - 1) * 0.5) * 180.0
-		var pos := Vector2(cx + rng.randf_range(-300, 300), cy + spread + rng.randf_range(-40, 40))
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+		var pos := Vector2(
+			WORLD_W - 200.0 + rng.randf_range(-300, 0),
+			waypoint_y + spread + rng.randf_range(-40, 40)
+		)
+		pos = pos.clamp(Vector2(WORLD_W - 600.0, 100.0),
+				Vector2(WORLD_W - 100.0, WORLD_H - 100.0))
 		var u := _new_enemy("frigate", pos, rng)
-		_make_aggressive(u)
+		# Probe AI: steer toward destination, ignore the player until detected.
+		# is_aggressive stays false so a probe that loses sight after engaging
+		# falls back to "patrol" rather than "advance" (it isn't a hunter).
+		u.ai_state = "probe"
+		u.is_aggressive = false
+		u.destination = waypoint
+		# Face the waypoint immediately so the probe doesn't waste its first
+		# seconds turning around — frigates spawn already pointed home.
+		u.facing = (waypoint - pos).angle()
 		if _primary_id == -1:
 			u.is_primary_target = true
 			_primary_id = u.id
-	for i in destroyers:
-		var spread := (float(i) - float(destroyers - 1) * 0.5) * 200.0
-		var pos := Vector2(cx + rng.randf_range(-200, 200), cy + spread + rng.randf_range(-40, 40))
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		var d := _new_enemy("destroyer", pos, rng)
-		_make_aggressive(d)
+
 	if _primary_id == -1:
-		var u := _new_enemy("frigate", Vector2(cx, cy), rng)
-		_make_aggressive(u)
+		var u := _new_enemy("frigate", Vector2(WORLD_W - 300.0, waypoint_y), rng)
+		u.ai_state = "probe"
+		u.is_aggressive = false
+		u.destination = waypoint
+		u.facing = (waypoint - u.position).angle()
 		u.is_primary_target = true
 		_primary_id = u.id
+		_intercept_initial = maxi(_intercept_initial, 1)
+
+
+# Resolve the friendly-controlled border sector this probe is heading toward —
+# the friendly neighbour of the target sector that lies closest to HQ. Returns
+# -1 when no such neighbour exists (defensive — generator already required a
+# friendly-adjacent target, but mission state can drift between scheduling and
+# execution).
+func _resolve_intercept_border_sector() -> int:
+	if _mission == null:
+		return -1
+	var sectors: Array = WarStateManager.sectors
+	var target_idx: int = _mission.target_sector_idx
+	if target_idx < 0 or target_idx >= sectors.size():
+		return -1
+	var target: SectorData = sectors[target_idx]
+	var hq_idx: int = _find_hq_sector()
+	var hq_pos: Vector2 = sectors[hq_idx].position if hq_idx >= 0 else Vector2.ZERO
+	var best: int = -1
+	var best_dist: float = INF
+	for nb_idx in target.adjacent_indices:
+		var nb: SectorData = sectors[nb_idx]
+		if nb.control != SectorData.SectorControl.FRIENDLY:
+			continue
+		var d: float = nb.position.distance_to(hq_pos) if hq_idx >= 0 else 0.0
+		if d < best_dist:
+			best_dist = d
+			best = nb_idx
+	return best
+
+
+func _find_hq_sector() -> int:
+	var sectors: Array = WarStateManager.sectors
+	for i in sectors.size():
+		if (sectors[i] as SectorData).is_hq:
+			return i
+	return -1
+
+
+# Despawn a probe frigate that reached its escape waypoint. Counts toward the
+# INTERCEPT escape penalty (war-state leak applied at _finish, mirroring the
+# LOGISTIC_STRIKE production-debit pattern).
+func _intercept_frigate_escape(unit: TUnit) -> void:
+	_jump_in(unit.position)
+	_intercept_escaped += 1
+	# Hand the primary-target ring to another live probe, if any.
+	if unit.is_primary_target:
+		unit.is_primary_target = false
+		for u: TUnit in _units.values():
+			if u.team == 1 and u.unit_type == "frigate" and u.hull > 0.0 \
+					and u.id != unit.id and u.ai_state == "probe":
+				u.is_primary_target = true
+				_primary_id = u.id
+				break
+	_units.erase(unit.id)
+	_notif("PROBE FRIGATE JUMPED OUT", 2.5)
 
 
 func _spawn_sweep(fleet: Dictionary) -> void:
