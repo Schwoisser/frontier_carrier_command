@@ -12,20 +12,20 @@ const Weapons = preload("res://scripts/data/Weapons.gd")
 # ---------------------------------------------------------------------------
 # World
 # ---------------------------------------------------------------------------
-const WORLD_W := 7000.0
-const WORLD_H := 5000.0
+const WORLD_W := 19800.0
+const WORLD_H := 14140.0
 
 # ---------------------------------------------------------------------------
 # Camera
 # ---------------------------------------------------------------------------
-const ZOOM_MIN  := 0.22
+const ZOOM_MIN  := 0.045
 const ZOOM_MAX  := 2.8
 const PAN_SPEED := 480.0
 const HALF_W    := 640.0
 const HALF_H    := 360.0
 
 var cam_pos  := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
-var cam_zoom := 0.45
+var cam_zoom := 0.16
 var _drag_active       := false
 var _drag_screen_start := Vector2.ZERO
 var _drag_cam_start    := Vector2.ZERO
@@ -291,6 +291,13 @@ class TUnit:
 	# envelope. Mission-only.
 	var broadside_until:     float = -1.0
 	var broadside_target_id: int   = -1
+	# Memoization for _carrier_broadside_threat / _player_cluster_centroid —
+	# carriers move slowly (≤14 px/s), so a 0.2 s cache drifts at most ~3 px,
+	# negligible vs 720/1900 px trigger envelopes. Mission-only.
+	var bs_threat_cache_until: float = -1.0
+	var bs_threat_cache_id:    int   = -1
+	var pcc_cache_until:       float = -1.0
+	var pcc_cache_value:       Vector2 = Vector2.INF
 
 	# Player Carrier — Auto-PD-Curtain. One-shot defensive bubble that auto-
 	# deploys when missile/torpedo saturation crosses a threshold. While
@@ -499,6 +506,13 @@ class TUnit:
 # State
 # ---------------------------------------------------------------------------
 var _units: Dictionary = {}     # id → TUnit
+# Wing index: Vector2i(team, wing_idx) → Array[TUnit]. Replaces O(N) walks of
+# _units.values() in _wing_craft / _wing_leader (called 4–6× per leader per
+# frame by every passive trigger). Populated on craft spawn; mission boundary
+# clears naturally because TacticalView re-instantiates per mission. Read
+# path filters hull > 0.0 (≤5 craft per array, trivial cost). Capitals
+# register too — single-craft array.
+var _wing_index: Dictionary = {}
 var _next_id := 0
 # Enemy wings live in a separate wing_idx namespace from player wings. Player
 # wings use indices >= 0 (matching GameManager.wings); enemy wings use unique
@@ -592,8 +606,8 @@ const CARRIER_STRIKE_REINFORCEMENT_TIMES: Array[float] = [60.0, 150.0]
 const STRIKE_REPAIR_ESCORT_RANGE := 600.0
 const STRIKE_WITHDRAW_SPEED_MUL  := 1.2
 const STRIKE_ESCAPE_HULL         := 0.30
-const STRIKE_JUMP_OUT_X          := 100.0   # distance from far edge → escape
-const STRIKE_FAIL_X              := 200.0   # WITHDRAWING fail boundary
+const STRIKE_JUMP_OUT_X          := 285.0   # distance from far edge → escape
+const STRIKE_FAIL_X              := 570.0   # WITHDRAWING fail boundary
 
 # Frigate Point-Defense Surge — duration and CD multiplier. While active every
 # hardpoint cycles at CAP_SURGE_CD_MUL of base cd_max (lower = faster) and the
@@ -673,6 +687,21 @@ const FIGHTER_REAR_ARC_HALF         := PI / 2.0   # 90° rear cone
 #   AsteroidField: {kind: "asteroid", center: Vector2, radius: float, rocks: Array}
 #                  rocks := [{off: Vector2, r: float}]  (individual asteroid blips)
 var _hazards: Array = []
+var _asteroid_hazards: Array = []   # cached subset of _hazards (kind == "asteroid"); rebuilt at _spawn_hazards
+
+# Spatial hash for nearest-unit queries. Rebuilt every frame in _update_visibility
+# from end-of-frame positions, then queried in the next frame's AI step (the same
+# 1-frame staleness already accepted by _visible_enemy_ids). Bucket size chosen so
+# typical detect_range (500–1000 px) fits inside a 3×3 ring scan.
+const _GRID_BUCKET := 1024
+var _grid_t0: Dictionary = {}   # team 0  — Vector2i bucket → Array[TUnit]
+var _grid_t1: Dictionary = {}   # team 1  — Vector2i bucket → Array[TUnit]
+
+# Bucket cache of inbound enemy missiles + torpedoes (team == 1) for the four
+# saturation-scan call sites: _try_passive_flak_cloud, _try_passive_pd_surge,
+# _try_carrier_pd_curtain, _try_passive_split_s. Rebuilt at the tail of
+# _advance_projectiles each frame.
+var _enemy_proj_bucket: Dictionary = {}   # Vector2i → Array[Dictionary]
 const NEBULA_SENSOR_MULT  := 0.5     # detect range multiplier inside any nebula
 const ASTEROID_PUSH_MARGIN := 24.0   # extra repulsion buffer outside the field rim
 
@@ -1143,6 +1172,57 @@ func _update_visibility() -> void:
 			var seen_at: float = float(lk.get("death_seen_at", _mission_time))
 			if _mission_time - seen_at >= GHOST_LINGER:
 				_last_known.erase(id)
+
+	_rebuild_unit_grid()
+
+
+# Rebuild the per-team spatial hash buckets. Live-and-undocked only — query
+# helpers don't have to re-filter on hull/dock. Called once per frame from
+# _update_visibility; queries in the next frame's AI run see ≤1-frame stale
+# positions, same staleness model as _visible_enemy_ids.
+func _rebuild_unit_grid() -> void:
+	_grid_t0.clear()
+	_grid_t1.clear()
+	for u: TUnit in _units.values():
+		if u.hull <= 0.0 or u.docked:
+			continue
+		var key := Vector2i(
+			floori(u.position.x / float(_GRID_BUCKET)),
+			floori(u.position.y / float(_GRID_BUCKET))
+		)
+		var grid: Dictionary = _grid_t1 if u.team == 1 else _grid_t0
+		var arr: Array = grid.get(key, [])
+		arr.append(u)
+		grid[key] = arr
+
+
+# Spatial-hash nearest query. Walks the (max_dist / _GRID_BUCKET + 1)-ring of
+# buckets around `from`. fog_visible respects _visible_enemy_ids when team == 1
+# (the player's fog rules); team-0 queries ignore it.
+func _bucket_nearest(from: Vector2, team: int, max_dist: float, fog_visible: bool) -> TUnit:
+	var grid: Dictionary = _grid_t1 if team == 1 else _grid_t0
+	if grid.is_empty():
+		return null
+	var radius_buckets := int(ceil(max_dist / float(_GRID_BUCKET))) + 1
+	var cx := floori(from.x / float(_GRID_BUCKET))
+	var cy := floori(from.y / float(_GRID_BUCKET))
+	var best: TUnit = null
+	var best_d2 := max_dist * max_dist
+	for dy in range(-radius_buckets, radius_buckets + 1):
+		for dx in range(-radius_buckets, radius_buckets + 1):
+			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
+			for u: TUnit in bucket:
+				# hull/dock pre-filtered by _rebuild_unit_grid; recheck guards
+				# against same-frame deaths between rebuild and query.
+				if u.hull <= 0.0 or u.docked:
+					continue
+				if fog_visible and team == 1 and not _visible_enemy_ids.has(u.id):
+					continue
+				var d2 := from.distance_squared_to(u.position)
+				if d2 < best_d2:
+					best_d2 = d2
+					best = u
+	return best
 
 
 # ---------------------------------------------------------------------------
@@ -2326,6 +2406,11 @@ func _try_fire_scout_ping_for(u: TUnit) -> void:
 func _try_passive_scout_ping(scout: TUnit) -> void:
 	if scout == null or scout.team != 0 or not scout.is_wing:
 		return
+	# Charges live on the wing leader (craft_idx == 0). Followers would bail at
+	# `ping_charges <= 0` anyway; gate up-front to skip the visibility scan
+	# entirely for the four followers in a 5-craft flight.
+	if scout.craft_idx != 0:
+		return
 	if scout.unit_type != "SCOUT" or scout.hull <= 0.0 or scout.docked:
 		return
 	if scout.ping_charges <= 0:
@@ -2641,10 +2726,8 @@ func _try_passive_pd_surge(frigate: TUnit) -> void:
 	# Trigger A — count inbound missiles on friendly capitals near this frigate.
 	var mr2: float = FRIGATE_SURGE_MISSILE_RADIUS * FRIGATE_SURGE_MISSILE_RADIUS
 	var inbound: int = 0
-	for p: Dictionary in _projectiles:
-		if String(p.get("kind", "")) != "missile":
-			continue
-		if int(p.get("team", -1)) == frigate.team:
+	for p: Dictionary in _enemy_projectiles_near(frigate.position, FRIGATE_SURGE_MISSILE_RADIUS):
+		if String(p["kind"]) != "missile":
 			continue
 		var pos: Vector2 = p["pos"]
 		if frigate.position.distance_squared_to(pos) > mr2:
@@ -2705,6 +2788,12 @@ func _frigate_picket_dest(carrier: TUnit) -> Vector2:
 func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
 	if wing == null or wing.team != 0 or not wing.is_wing:
 		return
+	# Skip for followers — charges live on the leader and the cloak stamp
+	# fans out to every craft via _try_fire_cloak_for. Running this for each
+	# follower forces a leader lookup + capital test + range test that would
+	# bail at `cloak_charges <= 0` anyway.
+	if wing.craft_idx != 0:
+		return
 	if wing.unit_type != "RECON" or wing.hull <= 0.0:
 		return
 	if target == null or target.hull <= 0.0:
@@ -2713,8 +2802,8 @@ func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
 		return
 	if not _stance_on(wing, "AUTO-CLOAK"):
 		return
-	var leader: TUnit = _wing_leader(wing.wing_idx, wing.team)
-	if leader == null or leader.cloak_charges <= 0:
+	var leader: TUnit = wing
+	if leader.cloak_charges <= 0:
 		return
 	if leader.cloak_until > _mission_time:
 		return
@@ -2732,6 +2821,11 @@ func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
 # AUTO-FLAK stance gates auto-fire (default ON; flip via [V] to hold).
 func _try_passive_flak_cloud(gunship: TUnit) -> void:
 	if gunship == null or gunship.team != 0 or not gunship.is_wing:
+		return
+	# Charges live on the wing leader. Skip the projectile scan + visibility
+	# walk for the four followers in a 5-craft flight (they'd bail at
+	# `flak_charges <= 0` anyway).
+	if gunship.craft_idx != 0:
 		return
 	if gunship.unit_type != "GUNSHIP" or gunship.hull <= 0.0 or gunship.docked:
 		return
@@ -2756,10 +2850,16 @@ func _try_passive_flak_cloud(gunship: TUnit) -> void:
 	# Trigger B — inbound missile near the gunship or its protectee.
 	var protectee: TUnit = _gunship_protectee(gunship)
 	var mr2: float = GUNSHIP_FLAK_MISSILE_RADIUS * GUNSHIP_FLAK_MISSILE_RADIUS
-	for p: Dictionary in _projectiles:
-		if String(p.get("kind", "")) != "missile":
-			continue
-		if int(p.get("team", -1)) == gunship.team:
+	# Query around the larger of (gunship, protectee) — when a protectee exists
+	# we widen the search to cover both anchors with one bucket scan.
+	var scan_radius: float = GUNSHIP_FLAK_MISSILE_RADIUS
+	var scan_anchor: Vector2 = gunship.position
+	if protectee != null:
+		var split: float = gunship.position.distance_to(protectee.position) * 0.5
+		scan_anchor = (gunship.position + protectee.position) * 0.5
+		scan_radius = GUNSHIP_FLAK_MISSILE_RADIUS + split
+	for p: Dictionary in _enemy_projectiles_near(scan_anchor, scan_radius):
+		if String(p["kind"]) != "missile":
 			continue
 		var pos: Vector2 = p["pos"]
 		if gunship.position.distance_squared_to(pos) <= mr2:
@@ -2777,10 +2877,16 @@ func _try_passive_flak_cloud(gunship: TUnit) -> void:
 func _try_passive_split_s(wing: TUnit, delta: float) -> void:
 	if wing == null or wing.team != 0 or not wing.is_wing:
 		return
+	# Skip for followers — charges live on the leader, the leader scans every
+	# craft for threats, and on fire the stamp fans out to all craft. Running
+	# this for each follower would re-scan all projectiles + visible enemies
+	# 5× per frame.
+	if wing.craft_idx != 0:
+		return
 	if wing.unit_type != "FIGHTER" or wing.hull <= 0.0 or wing.docked:
 		return
-	var leader: TUnit = _wing_leader(wing.wing_idx, wing.team)
-	if leader == null or leader.splits_charges <= 0:
+	var leader: TUnit = wing
+	if leader.splits_charges <= 0:
 		return
 	if leader.splits_until > _mission_time:
 		return
@@ -2789,10 +2895,12 @@ func _try_passive_split_s(wing: TUnit, delta: float) -> void:
 	var craft: Array = _wing_craft(wing.wing_idx, wing.team)
 	# Trigger A — inbound missile homing on any craft inside trip radius.
 	var mr2: float = FIGHTER_SPLITS_MISSILE_RADIUS * FIGHTER_SPLITS_MISSILE_RADIUS
-	for p: Dictionary in _projectiles:
-		if String(p.get("kind", "")) != "missile":
-			continue
-		if int(p.get("team", -1)) == wing.team:
+	# Use the leader as the bucket scan anchor; followers in formation are
+	# always within ~150 px (V-wedge) of the leader, and FIGHTER_SPLITS_MISSILE_RADIUS
+	# (250 px) + leader-to-follower offset fits comfortably in the bucket ring.
+	var split_scan: float = FIGHTER_SPLITS_MISSILE_RADIUS + 200.0
+	for p: Dictionary in _enemy_projectiles_near(leader.position, split_scan):
+		if String(p["kind"]) != "missile":
 			continue
 		var tid: int = int(p.get("target_id", -1))
 		var hit: bool = false
@@ -3038,7 +3146,7 @@ func _spawn_carrier() -> void:
 	u.team = 0
 	u.unit_type = "carrier"
 	u.is_carrier = true
-	u.position = Vector2(500.0, WORLD_H * 0.5)
+	u.position = Vector2(1415.0, WORLD_H * 0.5)
 	u.facing = 0.0
 	u.hull = GameManager.carrier_hull_pct
 	u.speed = 28.0
@@ -3059,7 +3167,7 @@ func _spawn_carrier() -> void:
 	_units[u.id] = u
 	_carrier_id = u.id
 	# Friendly retreat jump point — placed ~280 px behind carrier spawn.
-	_retreat_jp = Vector2(220.0, WORLD_H * 0.5)
+	_retreat_jp = Vector2(620.0, WORLD_H * 0.5)
 
 
 func _spawn_wings() -> void:
@@ -3099,6 +3207,7 @@ func _spawn_wings() -> void:
 			var u := _spawn_player_craft(wdata, i, type_key, stats, ci, slot,
 				all_indices.size(), carrier, start_docked)
 			_units[u.id] = u
+			_register_wing_craft(u)
 		slot += 1
 
 
@@ -3239,7 +3348,7 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 	# kill instead of falling back to patrol.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 42))
-	var cx := WORLD_W - 600.0
+	var cx := WORLD_W - 1700.0
 	var cy := WORLD_H * 0.5
 	var primary_set := false
 
@@ -3257,7 +3366,7 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 				float(entry[1]) + rng.randf_range(-60, 60),
 				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
 			)
-			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
 			var key: String = entry[0]
 			var type: String
 			if key == "support_carriers":
@@ -3468,6 +3577,7 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		if u.perk_turn_fighter:
 			u.turn_rate *= 1.25
 		_units[u.id] = u
+		_register_wing_craft(u)
 		if ci == 0:
 			leader = u
 	return leader
@@ -3534,9 +3644,17 @@ func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
 # from it. Returns true if drift took over the tick (caller should skip the
 # default state machine), false to fall back to the standard patrol/pursue.
 func _carrier_standoff_drift(unit: TUnit, delta: float) -> bool:
-	var centroid := _player_cluster_centroid(
-		unit.position, CARRIER_DRIFT_TRIGGER_RANGE
-	)
+	# Carriers crawl (≤14 px/s); recomputing the player-cluster centroid every
+	# frame is wasteful when the result barely moves. Cache for 0.2 s.
+	var centroid: Vector2
+	if unit.pcc_cache_until > _mission_time:
+		centroid = unit.pcc_cache_value
+	else:
+		centroid = _player_cluster_centroid(
+			unit.position, CARRIER_DRIFT_TRIGGER_RANGE
+		)
+		unit.pcc_cache_value = centroid
+		unit.pcc_cache_until = _mission_time + 0.2
 	if centroid == Vector2.INF:
 		return false
 	var to_threat := centroid - unit.position
@@ -3726,6 +3844,17 @@ func _broadside_buff_active(attacker: TUnit, w: Dictionary) -> bool:
 # carrier can actually fight (visible to the player team via fog). Ties break
 # closest-first. Returns null if nothing qualifies.
 func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
+	# Cache for 0.2 s — carrier velocity ≤14 px/s vs 720 px envelope. If the
+	# cached threat dies / docks / leaves visibility we drop it and refresh.
+	if carrier.bs_threat_cache_until > _mission_time:
+		var cached_id := carrier.bs_threat_cache_id
+		if cached_id == -1:
+			return null
+		var cached: TUnit = _units.get(cached_id)
+		if cached != null and cached.hull > 0.0 and not cached.docked \
+				and _visible_enemy_ids.has(cached_id):
+			return cached
+		# stale — fall through and rescan
 	var r2 := BROADSIDE_TRIGGER_RANGE * BROADSIDE_TRIGGER_RANGE
 	var best: TUnit = null
 	var best_score := INF
@@ -3752,6 +3881,8 @@ func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
 		if score < best_score:
 			best_score = score
 			best = u
+	carrier.bs_threat_cache_id = best.id if best != null else -1
+	carrier.bs_threat_cache_until = _mission_time + 0.2
 	return best
 
 
@@ -3797,14 +3928,12 @@ func _try_carrier_pd_curtain(carrier: TUnit) -> void:
 	var trigger_r2 := PD_BUBBLE_TRIGGER_RANGE * PD_BUBBLE_TRIGGER_RANGE
 	var missiles := 0
 	var torps := 0
-	for p: Dictionary in _projectiles:
-		if int(p.get("team", 0)) != 1:
-			continue
+	for p: Dictionary in _enemy_projectiles_near(carrier.position, PD_BUBBLE_TRIGGER_RANGE):
 		if int(p.get("target_id", -1)) != carrier.id:
 			continue
 		if Vector2(p["pos"]).distance_squared_to(carrier.position) > trigger_r2:
 			continue
-		match String(p.get("kind", "")):
+		match String(p["kind"]):
 			"missile": missiles += 1
 			"torpedo": torps += 1
 	if missiles >= PD_BUBBLE_TRIGGER_MISSILES or torps >= PD_BUBBLE_TRIGGER_TORPS:
@@ -4820,6 +4949,8 @@ func _best_cannon_range(unit: TUnit) -> float:
 
 func _apply_hazard_pushback(delta: float) -> void:
 	# Asteroid fields repel capitals only; small craft fly through freely.
+	if _asteroid_hazards.is_empty():
+		return
 	for a: TUnit in _units.values():
 		if a.hull <= 0.0 or a.docked:
 			continue
@@ -4830,9 +4961,7 @@ func _apply_hazard_pushback(delta: float) -> void:
 		if not _is_capital(a):
 			continue
 		var nudge := Vector2.ZERO
-		for h in _hazards:
-			if String(h["kind"]) != "asteroid":
-				continue
+		for h in _asteroid_hazards:
 			var hc: Vector2 = h["center"]
 			var hr: float   = float(h["radius"]) + ASTEROID_PUSH_MARGIN
 			var off := a.position - hc
@@ -5181,7 +5310,7 @@ func _trigger_strike_escape(u: TUnit) -> void:
 	# of how far the primary has drifted from spawn. y-clamp keeps it inside
 	# the world so steering is sane.
 	u.strike_jump_out = Vector2(WORLD_W - STRIKE_JUMP_OUT_X,
-		clampf(u.position.y, 100.0, WORLD_H - 100.0))
+		clampf(u.position.y, 285.0, WORLD_H - 285.0))
 	_notif("PRIMARY BREAKING CONTACT — INTERCEPT", 2.5)
 	SoundManager.wave_alarm()
 
@@ -5262,10 +5391,17 @@ func _advance_projectiles(delta: float) -> void:
 		var pc: TUnit = _units[_carrier_id]
 		if pc.hull > 0.0 and pc.pd_bubble_until > _mission_time:
 			pd_carrier = pc
-	var alive: Array = []
-	for p: Dictionary in _projectiles:
+	# Reverse-iterate so `remove_at(i)` doesn't disturb the indices of
+	# unprocessed projectiles. Avoids the per-frame `var alive = []` + N
+	# appends + reassignment that the previous pass paid every frame
+	# (hundreds of in-flight rounds → measurable allocation churn).
+	var i: int = _projectiles.size() - 1
+	while i >= 0:
+		var p: Dictionary = _projectiles[i]
 		p["ttl"] = float(p["ttl"]) - delta
 		if p["ttl"] <= 0.0:
+			_projectiles.remove_at(i)
+			i -= 1
 			continue
 		# PD intercept roll. Only enemy guided ordnance threatens the carrier.
 		if pd_carrier != null and int(p.get("team", 0)) == 1:
@@ -5275,6 +5411,8 @@ func _advance_projectiles(delta: float) -> void:
 				if ppos.distance_squared_to(pd_carrier.position) \
 						<= PD_BUBBLE_RADIUS * PD_BUBBLE_RADIUS:
 					if randf() < PD_BUBBLE_INTERCEPT_PCT:
+						_projectiles.remove_at(i)
+						i -= 1
 						continue
 		var pos: Vector2 = p["pos"]
 		var vel: Vector2 = p["vel"]
@@ -5321,11 +5459,51 @@ func _advance_projectiles(delta: float) -> void:
 				# capitals (low defense) almost never dodge. Failed roll
 				# consumes the projectile harmlessly.
 				if randf() < tgt.defense * EVASION_SCALE:
+					_projectiles.remove_at(i)
+					i -= 1
 					continue
 				_apply_projectile_impact(p, tgt)
+				_projectiles.remove_at(i)
+				i -= 1
 				continue
-		alive.append(p)
-	_projectiles = alive
+		i -= 1
+
+	# Rebuild the inbound enemy-projectile bucket cache. PD/Surge/Flak/Split-S
+	# saturation scans now query the 3×3 ring around their position instead of
+	# walking the full _projectiles list 4× per frame.
+	_enemy_proj_bucket.clear()
+	for proj: Dictionary in _projectiles:
+		if int(proj.get("team", -1)) != 1:
+			continue
+		var k: String = String(proj.get("kind", ""))
+		if k != "missile" and k != "torpedo":
+			continue
+		var pp: Vector2 = proj["pos"]
+		var key := Vector2i(
+			floori(pp.x / float(_GRID_BUCKET)),
+			floori(pp.y / float(_GRID_BUCKET))
+		)
+		var arr: Array = _enemy_proj_bucket.get(key, [])
+		arr.append(proj)
+		_enemy_proj_bucket[key] = arr
+
+
+# Walk the bucket ring around `from` for inbound enemy missiles+torpedoes.
+# Returns an Array of projectile dicts to scan. `radius` sets the ring size in
+# world pixels — the caller still does the precise per-projectile distance check.
+func _enemy_projectiles_near(from: Vector2, radius: float) -> Array:
+	var out: Array = []
+	if _enemy_proj_bucket.is_empty():
+		return out
+	var ring := int(ceil(radius / float(_GRID_BUCKET))) + 1
+	var cx := floori(from.x / float(_GRID_BUCKET))
+	var cy := floori(from.y / float(_GRID_BUCKET))
+	for dy in range(-ring, ring + 1):
+		for dx in range(-ring, ring + 1):
+			var bucket: Array = _enemy_proj_bucket.get(Vector2i(cx + dx, cy + dy), [])
+			for p: Dictionary in bucket:
+				out.append(p)
+	return out
 
 
 func _torpedo_hit_radius(tgt: TUnit) -> float:
@@ -5759,9 +5937,9 @@ func _spawn_carrier_strike_reinforcement(src_name: String) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	# Flank corridor: right edge, randomised y. Kept clear of the
-	# player-spawn corridor (x < 1300) by anchoring at WORLD_W - 600.
-	var spawn_x: float = WORLD_W - 600.0 + rng.randf_range(-80.0, 80.0)
-	var spawn_y: float = rng.randf_range(400.0, WORLD_H - 400.0)
+	# player-spawn corridor (x < 3680) by anchoring at WORLD_W - 1700.
+	var spawn_x: float = WORLD_W - 1700.0 + rng.randf_range(-80.0, 80.0)
+	var spawn_y: float = rng.randf_range(1130.0, WORLD_H - 1130.0)
 	var anchor := Vector2(spawn_x, spawn_y)
 	# Jump-in flash for visual punch (matches stealth-encounter spawns).
 	_jump_flashes.append({"pos": anchor, "ttl": 1.4, "life": 1.4})
@@ -7438,16 +7616,7 @@ func _consume_carrier_ammo_on_dock(wing: TUnit) -> void:
 
 
 func _nearest_enemy_to_carrier(carrier: TUnit, max_range: float) -> TUnit:
-	var best: TUnit = null
-	var best_d2 := max_range * max_range
-	for u: TUnit in _units.values():
-		if u.team != 1 or u.hull <= 0.0 or not _visible_enemy_ids.has(u.id):
-			continue
-		var d2 := carrier.position.distance_squared_to(u.position)
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
+	return _bucket_nearest(carrier.position, 1, max_range, true)
 
 
 func _nearest_visible_enemy(from: Vector2, prefer_types: Array) -> TUnit:
@@ -7516,16 +7685,7 @@ func _nearest_enemy_to_pos(from: Vector2, max_dist: float) -> TUnit:
 	# Mirror of _nearest_friendly_in_range for team-0 NPC capitals — finds the
 	# closest live team-1 unit within range. Ignores fog (NPC capitals don't
 	# share the player's sensor restrictions).
-	var best: TUnit = null
-	var best_d2 := max_dist * max_dist
-	for u: TUnit in _units.values():
-		if u.team != 1 or u.hull <= 0.0 or u.docked:
-			continue
-		var d2 := from.distance_squared_to(u.position)
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
+	return _bucket_nearest(from, 1, max_dist, false)
 
 
 func _nearest_team_unit(from: Vector2, team: int) -> TUnit:
@@ -7606,16 +7766,7 @@ func _update_scan_node_reveals() -> void:
 
 
 func _nearest_friendly_in_range(from: Vector2, max_dist: float) -> TUnit:
-	var best: TUnit = null
-	var best_d2 := max_dist * max_dist
-	for u: TUnit in _units.values():
-		if u.team != 0 or u.hull <= 0.0 or u.docked:
-			continue
-		var d2 := from.distance_squared_to(u.position)
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
+	return _bucket_nearest(from, 0, max_dist, false)
 
 
 func _unit_at(world_pos: Vector2, team: int) -> TUnit:
@@ -7719,10 +7870,10 @@ func _spawn_hazards() -> void:
 	# Symmetric spawn corridors at both ends are kept hazard-free so neither
 	# the player carrier (left) nor enemy capitals jumping in from the right
 	# deploy inside a hazard. See docs/combat.md § Hazards.
-	var x_min := 1300.0
-	var x_max := WORLD_W - 1300.0
-	var y_min := 400.0
-	var y_max := WORLD_H - 400.0
+	var x_min := 3680.0
+	var x_max := WORLD_W - 3680.0
+	var y_min := 1130.0
+	var y_max := WORLD_H - 1130.0
 
 	var nebula_count := rng.randi_range(2, 4)
 	for _i in nebula_count:
@@ -7766,6 +7917,11 @@ func _spawn_hazards() -> void:
 			"radius": radius,
 			"rocks": rocks,
 		})
+
+	_asteroid_hazards.clear()
+	for h in _hazards:
+		if String(h["kind"]) == "asteroid":
+			_asteroid_hazards.append(h)
 
 
 func _hazard_spot_clear(center: Vector2, min_sep: float) -> bool:
@@ -7821,14 +7977,27 @@ func _formation_offset(craft_idx: int) -> Vector2:
 # is unique per spawn — wing_idx is set to the parent_id so this lookup
 # stays a single key. Returns leader-then-followers in unspecified order;
 # callers should pull the leader explicitly via _wing_leader().
+# Register a freshly-spawned wing craft (or capital) into _wing_index so the
+# O(1) lookup in _wing_craft / _wing_leader can find it. Called from the two
+# spawn sites that mint wing TUnits: _spawn_player_craft and _new_enemy_wing.
+# Player wings use wing_idx >= 0; enemy wings use unique negative wing_idx
+# (assigned in _new_enemy_wing). Capitals share the same path.
+func _register_wing_craft(u: TUnit) -> void:
+	if not u.is_wing:
+		return
+	var key := Vector2i(u.team, u.wing_idx)
+	var arr: Array = _wing_index.get(key, [])
+	arr.append(u)
+	_wing_index[key] = arr
+
+
 func _wing_craft(wing_idx: int, team: int) -> Array:
 	var out: Array = []
-	if wing_idx < 0:
-		return out
-	for u: TUnit in _units.values():
-		if u.team != team or not u.is_wing or u.hull <= 0.0:
-			continue
-		if u.wing_idx == wing_idx:
+	# Enemy wings use wing_idx < 0 (unique per spawn); player wings use >= 0.
+	# Both register into _wing_index — no longer reject negative idx here.
+	var arr: Array = _wing_index.get(Vector2i(team, wing_idx), [])
+	for u: TUnit in arr:
+		if u.hull > 0.0:
 			out.append(u)
 	return out
 
@@ -8000,11 +8169,11 @@ func _spawn_intercept(fleet: Dictionary) -> void:
 	for i in frigates:
 		var spread := (float(i) - float(frigates - 1) * 0.5) * 180.0
 		var pos := Vector2(
-			WORLD_W - 200.0 + rng.randf_range(-300, 0),
+			WORLD_W - 570.0 + rng.randf_range(-300, 0),
 			waypoint_y + spread + rng.randf_range(-40, 40)
 		)
-		pos = pos.clamp(Vector2(WORLD_W - 600.0, 100.0),
-				Vector2(WORLD_W - 100.0, WORLD_H - 100.0))
+		pos = pos.clamp(Vector2(WORLD_W - 1700.0, 285.0),
+				Vector2(WORLD_W - 285.0, WORLD_H - 285.0))
 		var u := _new_enemy("frigate", pos, rng)
 		# Probe AI: steer toward destination, ignore the player until detected.
 		# is_aggressive stays false so a probe that loses sight after engaging
@@ -8122,7 +8291,7 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 		else:
 			var spread := (float(i) - float(destroyers - 1) * 0.5) * 200.0
 			var pos := Vector2(cx + rng.randf_range(-250, 250), cy + spread + rng.randf_range(-30, 30))
-			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
 			u = _new_enemy("destroyer", pos, rng)
 			_make_aggressive(u)
 		if _primary_id == -1:
@@ -8336,7 +8505,7 @@ func _spawn_recon(fleet: Dictionary) -> void:
 	for i in 3:
 		var theta: float = rotation + float(i) * TAU / 3.0
 		var pos := center + Vector2(cos(theta), sin(theta)) * ring_r
-		pos = pos.clamp(Vector2(600, 400), Vector2(WORLD_W - 600, WORLD_H - 400))
+		pos = pos.clamp(Vector2(1700, 1130), Vector2(WORLD_W - 1700, WORLD_H - 1130))
 		_scan_nodes.append({
 			"center": pos,
 			"radius": SCAN_NODE_RADIUS,
@@ -8421,7 +8590,7 @@ func _spawn_battle() -> void:
 		BATTLE_CARRIER_DUEL:
 			ex = WORLD_W * 0.85
 		_:
-			ex = WORLD_W - 600.0
+			ex = WORLD_W - 1700.0
 	var ey := WORLD_H * 0.5
 	var primary_set := false
 	# Layout entries: [class_key, anchor_x, anchor_y, row_spread_y]
@@ -8464,7 +8633,7 @@ func _spawn_battle() -> void:
 				float(entry[1]) + rng.randf_range(-60, 60),
 				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
 			)
-			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
 			var ekey: String = entry[0]
 			var etype: String
 			if ekey == "support_carriers":
@@ -8503,7 +8672,7 @@ func _spawn_battle() -> void:
 		BATTLE_CARRIER_DUEL:
 			fx = WORLD_W * 0.15
 		_:
-			fx = 1900.0
+			fx = 5380.0
 	var fy := WORLD_H * 0.5
 	var friendly_layout: Array
 	if archetype == BATTLE_CRUISER_LINE:
@@ -8532,7 +8701,7 @@ func _spawn_battle() -> void:
 				float(entry[1]) + rng.randf_range(-60, 60),
 				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
 			)
-			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
 			var fkey: String = entry[0]
 			var ftype: String
 			if fkey == "support_carriers":
@@ -8635,7 +8804,7 @@ func _spawn_relieve() -> void:
 				float(entry[1]) + rng.randf_range(-60, 60),
 				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
 			)
-			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
 			var fkey: String = entry[0]
 			var ftype: String
 			if fkey == "support_carriers":
@@ -8685,7 +8854,7 @@ func _spawn_relieve() -> void:
 				float(entry[1]) + rng.randf_range(-60, 60),
 				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
 			)
-			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
 			var ekey: String = entry[0]
 			var etype: String
 			if ekey == "support_carriers":
