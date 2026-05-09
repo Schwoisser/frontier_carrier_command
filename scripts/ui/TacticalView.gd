@@ -69,7 +69,7 @@ const ENEMY_STATS := {
 	# Capital classes mirror player WING_STATS for the matching airframe — see
 	# docs/combat.md § Enemy Capitals (parity by class; asymmetry comes from
 	# captain perks / lack of player-only abilities, not stat tiers).
-	"carrier":         [  0.0, 0.90, 0.05, 180.0,   0.0,  10.0,   0.0, 0.15 ],
+	"carrier":         [ 14.0, 0.90, 0.05, 180.0,   0.0,  10.0,   8.0, 0.15 ],
 	"support_carrier": [ 17.6, 0.65, 0.10, 200.0,   0.0,  60.0,  14.0, 0.20 ],
 	"cruiser":         [ 32.0, 1.10, 0.08, 220.0, 500.0, 100.0,  22.0, 0.35 ],
 	"destroyer":       [ 72.0, 0.72, 0.15, 175.0, 500.0, 220.0,  55.0, 0.55 ],
@@ -188,6 +188,13 @@ const ENEMY_LAUNCH_INTERVAL := 3.0
 # Hull threshold below which an enemy wing breaks off and RTBs to its parent.
 const ENEMY_WING_RTB_HULL := 0.30
 
+# Fleet Carrier standoff drift — the carrier slides away from the densest
+# (hull-weighted) cluster of player units inside CARRIER_DRIFT_TRIGGER_RANGE,
+# orienting fore toward the cluster centroid. Keeps the diagonal blind spots
+# off the threat axis and pulls the brawl back into the carrier's gun arcs.
+const CARRIER_DRIFT_TRIGGER_RANGE := 1900.0  # ~ attack_range × 1.05 + buffer
+const CARRIER_DRIFT_MIN_DIST      := 1500.0  # below this distance, push harder
+
 # ---------------------------------------------------------------------------
 # Wing orders
 # ---------------------------------------------------------------------------
@@ -247,6 +254,10 @@ class TUnit:
 	# (parent died). For enemy carriers themselves: countdown to next launch.
 	var parent_id: int = -1
 	var launch_cooldown: float = 0.0
+	# Fleet Carrier alpha-strike one-shot. Latches true after the first launch
+	# trigger fires every ready wing simultaneously; subsequent launches fall
+	# back to the standard ENEMY_LAUNCH_INTERVAL trickle.
+	var first_wave_fired: bool = false
 
 	# Ordnance — depleted per attack; 0 on irrelevant types
 	var missiles:   int = 0   # scout, fighter, heavy_fighter
@@ -3454,6 +3465,64 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 # routine patrols) and team 1 for friendly NPC capitals (BATTLE
 # defenders). Handles patrol / hunt / advance / pursue / attack with
 # graceful target re-acquisition when the current target dies or docks.
+# Hull-weighted centroid of team-0 units inside `radius` of `from`. Returns
+# Vector2.INF if no qualifying unit was found. Used by the Fleet Carrier's
+# Standoff Drift so its drift vector reflects the densest threat mass, not
+# just the nearest single blip.
+func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
+	var r2 := radius * radius
+	var sum := Vector2.ZERO
+	var weight := 0.0
+	for u: TUnit in _units.values():
+		if u.team != 0 or u.hull <= 0.0 or u.docked:
+			continue
+		if u.position.distance_squared_to(from) > r2:
+			continue
+		var w := maxf(0.05, u.hull)
+		sum += u.position * w
+		weight += w
+	if weight <= 0.0:
+		return Vector2.INF
+	return sum / weight
+
+
+# Fleet Carrier Standoff Drift — orient fore toward the hull-weighted centroid
+# of team-0 units inside CARRIER_DRIFT_TRIGGER_RANGE and drift directly away
+# from it. Returns true if drift took over the tick (caller should skip the
+# default state machine), false to fall back to the standard patrol/pursue.
+func _carrier_standoff_drift(unit: TUnit, delta: float) -> bool:
+	var centroid := _player_cluster_centroid(
+		unit.position, CARRIER_DRIFT_TRIGGER_RANGE
+	)
+	if centroid == Vector2.INF:
+		return false
+	var to_threat := centroid - unit.position
+	var dist := to_threat.length()
+	if dist < 0.001:
+		return false
+	# Face fore toward the cluster — keeps the strongest forward arc on the
+	# axis of pressure and rotates the diagonal blind spots off it.
+	var face_desired := to_threat.angle()
+	unit.facing = _rotate_toward(unit.facing, face_desired, unit.turn_rate * delta)
+	# Drift directly away from the cluster. Inside CARRIER_DRIFT_MIN_DIST push
+	# at full speed; beyond that, ease off to half so the carrier doesn't
+	# disengage entirely from the brawl it just oriented on.
+	var away := -to_threat / dist
+	var push_mul := 1.0 if dist < CARRIER_DRIFT_MIN_DIST else 0.5
+	var desired_v := away * unit.speed * push_mul
+	var dv := desired_v - unit.velocity
+	var max_dv := unit.accel * delta
+	if dv.length() > max_dv:
+		dv = dv.normalized() * max_dv
+	unit.velocity += dv
+	unit.position += unit.velocity * delta
+	# Suppress the fall-through state machine; the carrier is committed to
+	# drift until the cluster leaves the trigger ring.
+	unit.ai_state = "patrol"
+	unit.target_id = -1
+	return true
+
+
 func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 	if unit.speed < 1.0:
 		var idle_tgt := _nearest_in_range(unit.position, enemy_team, unit.attack_range * 2.0)
@@ -3461,6 +3530,14 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 			var desired := (idle_tgt.position - unit.position).angle()
 			unit.facing = _rotate_toward(unit.facing, desired, unit.turn_rate * delta)
 		return
+
+	# Fleet Carrier — Standoff Drift. Orient fore toward the hull-weighted
+	# centroid of player units inside CARRIER_DRIFT_TRIGGER_RANGE, then drift
+	# directly away from it. Falls back to the standard state machine when
+	# nothing is close enough to threaten arc geometry.
+	if unit.unit_type == "carrier" and enemy_team == 0:
+		if _carrier_standoff_drift(unit, delta):
+			return
 
 	match unit.ai_state:
 		"probe":
@@ -3905,6 +3982,16 @@ func _tick_enemy_hangar(parent: TUnit, delta: float) -> void:
 			break
 	if not any_close:
 		return
+	# Fleet Carrier — Alpha Strike Launch. The first time the trigger fires,
+	# the carrier launches every ready wing simultaneously and stamps a shared
+	# strike target (player carrier preferred, otherwise the closest threat
+	# that just tripped the trigger) on every bomber/HF leader. After the
+	# alpha, fall back to the standard ENEMY_LAUNCH_INTERVAL trickle.
+	if parent.unit_type == "carrier" and not parent.first_wave_fired:
+		_launch_enemy_alpha_strike(parent)
+		parent.first_wave_fired = true
+		parent.launch_cooldown = ENEMY_LAUNCH_INTERVAL
+		return
 	# Launch one ready wing — find a leader (craft_idx == 0) whose entire
 	# flight is docked + rearmed, then launch the whole flight together.
 	for u: TUnit in _units.values():
@@ -3960,6 +4047,46 @@ func _launch_enemy_wing(wing: TUnit) -> void:
 			c.turn_rate = c.turn_rate / FIGHTER_SPLITS_TURN_MUL
 		c.fighter_tail_timer = 0.0
 		_reset_weapon_cooldowns(c)
+
+
+# Fleet Carrier alpha-strike — launch every ready wing in one frame and stamp
+# a shared strike_target_id on bomber/HF leaders so the package commits as one
+# coordinated push. Fighter-class wings keep their own picker (escort role,
+# fall through to standard `_pick_enemy_wing_target`). Called once per parent
+# carrier from `_tick_enemy_hangar`; subsequent launches use the standard path.
+func _launch_enemy_alpha_strike(parent: TUnit) -> void:
+	# Resolve the strike anchor — prefer the player carrier; fall back to the
+	# nearest team-0 unit that tripped the trigger if the carrier is gone.
+	var anchor_id := -1
+	if _carrier_id in _units:
+		var pc: TUnit = _units[_carrier_id]
+		if pc.hull > 0.0:
+			anchor_id = _carrier_id
+	if anchor_id == -1:
+		var nearest := _nearest_in_range(
+			parent.position, 0, ENEMY_LAUNCH_TRIGGER_RANGE
+		)
+		if nearest:
+			anchor_id = nearest.id
+	# Walk every ready leader of this hangar and launch in one frame. Stamp
+	# strike_target_id on bomber/HF leaders only — fighters stay flexible.
+	for u: TUnit in _units.values():
+		if u.team != 1 or not u.is_wing or u.craft_idx != 0:
+			continue
+		if u.parent_id != parent.id or not u.docked:
+			continue
+		if u.hull <= 0.0 or u.dock_timer > 0.0:
+			continue
+		_launch_enemy_wing(u)
+		if anchor_id != -1 and (u.unit_type == "BOMBER" or u.unit_type == "HEAVY_FIGHTER"):
+			# Override the launched flight's target acquisition so the strike
+			# commits even if the anchor sits outside detect_range. Stamping
+			# both strike_target_id (record) and target_id (live engagement)
+			# on every craft skips the standard `_pick_enemy_wing_target` gate.
+			for c: TUnit in _units.values():
+				if c.team == 1 and c.is_wing and c.wing_idx == u.wing_idx:
+					c.strike_target_id = anchor_id
+					c.target_id = anchor_id
 
 
 func _move_enemy_wing(wing: TUnit, delta: float) -> void:
