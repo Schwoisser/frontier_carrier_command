@@ -309,6 +309,22 @@ class TUnit:
 	# frigate's hull crosses below PHANTOM_VEIL_THRESHOLD. Mission-only state.
 	var phantom_veil_used:    bool  = false
 
+	# STRIKE mission posture state — only meaningful on the primary target of a
+	# STRIKE mission. `strike_posture` mirrors MissionData.archetype (0 ADVANCE,
+	# 1 REPAIRING, 2 WITHDRAWING). `strike_jump_out` is the world-space exit
+	# point used by WITHDRAWING + the escape-threshold breakaway. `strike_runner`
+	# latches true once the primary's hull crosses STRIKE_ESCAPE_HULL — the AI
+	# overrides everything else and sprints for `strike_jump_out`.
+	var strike_posture:       int   = 0
+	var strike_jump_out:      Vector2 = Vector2.ZERO
+	var strike_runner:        bool  = false
+	# Latched true the first time the primary's hull crosses below
+	# STRIKE_ESCAPE_HULL. Used by the STRIKE _check_mission branch to decide
+	# partial success (crippled and escaped) vs outright failure (WITHDRAWING
+	# escapes from full hull). Always false on ADVANCE / REPAIRING primaries
+	# that get destroyed in-place — those resolve via the hull <= 0 branch.
+	var strike_crippled:      bool  = false
+
 	# Frigate Point-Defense Surge — capital ability. Spent via KEY_G; sets
 	# surge_until = _mission_time + CAP_SURGE_DURATION. While active every
 	# hardpoint cooldown is multiplied by CAP_SURGE_CD_MUL (faster RPM) and
@@ -398,6 +414,24 @@ const CLOAK_DECLOAK_DURATION := 1.0
 const PHANTOM_VEIL_THRESHOLD := 0.40
 const PHANTOM_VEIL_DURATION  := 5.0
 const PHANTOM_VEIL_SPEED_MUL := 1.4
+
+# STRIKE mission posture / escape mechanic. See docs/strategic-layer.md
+# § Mission Types #5. Constants:
+# - STRIKE_REPAIR_ESCORT_RANGE: REPAIRING escort orbit radius around the
+#   anchored primary; escorts within this range hold a defensive cap.
+# - STRIKE_WITHDRAW_SPEED_MUL: WITHDRAWING posture speed multiplier on the
+#   primary at spawn (also used for the escape-threshold breakaway).
+# - STRIKE_ESCAPE_HULL: hull % below which the primary breaks contact and
+#   sprints for the jump-out point regardless of posture.
+# - STRIKE_JUMP_OUT_X: world-X threshold the primary must cross to count as
+#   escaped (for both WITHDRAWING from full hull and the escape-threshold
+#   breakaway). STRIKE_FAIL_X is the WITHDRAWING-from-full failure boundary
+#   (target gets clean away with hull > STRIKE_ESCAPE_HULL → mission fails).
+const STRIKE_REPAIR_ESCORT_RANGE := 600.0
+const STRIKE_WITHDRAW_SPEED_MUL  := 1.2
+const STRIKE_ESCAPE_HULL         := 0.30
+const STRIKE_JUMP_OUT_X          := 100.0   # distance from far edge → escape
+const STRIKE_FAIL_X              := 200.0   # WITHDRAWING fail boundary
 
 # Frigate Point-Defense Surge — duration and CD multiplier. While active every
 # hardpoint cycles at CAP_SURGE_CD_MUL of base cd_max (lower = faster) and the
@@ -2509,6 +2543,42 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 		u.is_primary_target = true
 		_primary_id = u.id
 
+	# STRIKE-only posture pass — applies the MissionData.archetype roll to the
+	# primary target. Gated by mission_type so CARRIER_STRIKE (which shares this
+	# spawn helper) is unaffected. Posture state is stamped on the primary TUnit
+	# and read by _move_enemy / _capital_ai_step. See docs/strategic-layer.md
+	# § Mission Types #5.
+	if _mission and _mission.mission_type == MissionData.MissionType.STRIKE \
+			and _primary_id in _units:
+		_apply_strike_posture(_units[_primary_id])
+
+
+func _apply_strike_posture(primary: TUnit) -> void:
+	# Far-edge jump-out point for WITHDRAWING / escape-threshold runners.
+	primary.strike_jump_out = Vector2(WORLD_W - STRIKE_JUMP_OUT_X, primary.position.y)
+	primary.strike_posture  = _mission.archetype
+	match _mission.archetype:
+		1:
+			# REPAIRING — primary anchored at spawn; passive self-repair via
+			# the existing perk_damage_control plumbing (CAP_REPAIR_RATE = 0.4
+			# hull/sec). Sets speed=0 so _capital_ai_step's speed-zero branch
+			# fires, keeping the hull stationary while it still rotates to
+			# face the nearest threat. Escorts handled in pursue/attack as
+			# normal — they orbit close because they spawn close (escort
+			# spread x-offsets in _spawn_enemy_fleet are within
+			# STRIKE_REPAIR_ESCORT_RANGE of the anchored primary).
+			primary.speed = 0.0
+			primary.perk_damage_control = true
+		2:
+			# WITHDRAWING — primary heads for the far edge at boosted speed.
+			# Force ai_state to a runner branch handled in _move_enemy.
+			primary.speed_mul = STRIKE_WITHDRAW_SPEED_MUL
+			primary.strike_runner = true
+		_:
+			# ADVANCE — default; _make_aggressive already set ai_state to
+			# "advance". Nothing extra to do.
+			pass
+
 
 func _make_aggressive(u: TUnit) -> void:
 	# Flip a freshly-spawned enemy into close-the-distance mode. Units in
@@ -2942,6 +3012,15 @@ func _move_enemy(unit: TUnit, delta: float) -> void:
 		_steer_toward(unit, unit.destination, delta)
 		if unit.position.distance_to(unit.destination) < 80.0:
 			_logistic_transport_escape(unit)
+		return
+
+	# STRIKE primary running for the jump-out — overrides _capital_ai_step.
+	# Triggered by either the WITHDRAWING posture (set at spawn) or the
+	# escape-threshold breakaway (hull < STRIKE_ESCAPE_HULL, latched in
+	# _apply_damage). Either way, the primary stops engaging and steers
+	# straight for strike_jump_out.
+	if unit.is_primary_target and unit.strike_runner:
+		_steer_toward(unit, unit.strike_jump_out, delta)
 		return
 
 	_capital_ai_step(unit, delta, 0)
@@ -3578,6 +3657,18 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 			and not defender.phantom_veil_used \
 			and defender.hull > 0.0 and defender.hull < PHANTOM_VEIL_THRESHOLD:
 		_trigger_phantom_veil(defender)
+	# STRIKE primary escape threshold — when the primary's hull first crosses
+	# below STRIKE_ESCAPE_HULL, it breaks contact and sprints for the far edge.
+	# Latched on strike_runner so it only triggers once per mission; the
+	# WITHDRAWING posture sets strike_runner at spawn so this is a no-op for
+	# that case (the WITHDRAW fail boundary in _check_mission handles a clean
+	# escape from full hull). REPAIRING resets speed to its class default since
+	# the posture had pinned it to 0.
+	if defender.team == 1 and defender.is_primary_target \
+			and not defender.strike_runner \
+			and _mission and _mission.mission_type == MissionData.MissionType.STRIKE \
+			and defender.hull > 0.0 and defender.hull < STRIKE_ESCAPE_HULL:
+		_trigger_strike_escape(defender)
 	if defender.hull <= 0.0:
 		defender.hull = 0.0
 		attacker.kills += 1
@@ -3622,6 +3713,29 @@ func _trigger_phantom_veil(u: TUnit) -> void:
 	# so this cleanly expires the boost when the cloak does.
 	u.dive_until          = u.cloak_until
 	_notif("PHANTOM VEIL — FRIGATE CLOAKED", 2.0)
+	SoundManager.wave_alarm()
+
+
+# STRIKE primary breakaway — triggered by _apply_damage when the primary's
+# hull first crosses below STRIKE_ESCAPE_HULL. Latches strike_runner so the
+# AI override in _move_enemy steers the primary at strike_jump_out instead of
+# engaging. Restores a non-zero base speed (the REPAIRING posture had pinned
+# it to 0) by re-reading ENEMY_STATS, then stamps the WITHDRAW speed buff.
+func _trigger_strike_escape(u: TUnit) -> void:
+	u.strike_runner = true
+	u.strike_crippled = true
+	# Re-seed speed from ENEMY_STATS so a previously-anchored REPAIRING primary
+	# can move again. Posture-set fields like strike_jump_out are already
+	# initialised at spawn.
+	var stats: Array = ENEMY_STATS.get(u.unit_type, ENEMY_STATS["cruiser"])
+	u.speed = float(stats[0])
+	u.speed_mul = STRIKE_WITHDRAW_SPEED_MUL
+	# Ensure the runner exit point sits dead ahead on the far edge regardless
+	# of how far the primary has drifted from spawn. y-clamp keeps it inside
+	# the world so steering is sane.
+	u.strike_jump_out = Vector2(WORLD_W - STRIKE_JUMP_OUT_X,
+		clampf(u.position.y, 100.0, WORLD_H - 100.0))
+	_notif("PRIMARY BREAKING CONTACT — INTERCEPT", 2.5)
 	SoundManager.wave_alarm()
 
 
@@ -4112,8 +4226,36 @@ func _check_mission() -> void:
 	var mtype: MissionData.MissionType = _mission.mission_type if _mission else MissionData.MissionType.STRIKE
 	match mtype:
 
-		MissionData.MissionType.STRIKE, MissionData.MissionType.CARRIER_STRIKE:
+		MissionData.MissionType.STRIKE:
+			# STRIKE outcome ladder, in priority order:
+			#   1. Primary destroyed → full success (outcome_tier = 2).
+			#   2. Primary reached jump-out while damaged below STRIKE_ESCAPE_HULL
+			#      → partial success (outcome_tier = 1). Crippled-but-escaped.
+			#   3. Primary reached jump-out at full hull (only possible from
+			#      WITHDRAWING posture) → failure (outcome_tier = 0).
+			# Posture / runner state lives on the primary TUnit; see _apply_strike_posture
+			# and _trigger_strike_escape. CARRIER_STRIKE keeps the original branch
+			# below — postures are STRIKE-only.
+			if _primary_id in _units:
+				var p: TUnit = _units[_primary_id]
+				if p.hull <= 0.0:
+					if _mission:
+						_mission.outcome_tier = 2
+					_end_mission("PRIMARY TARGET DESTROYED", true)
+				elif p.position.x > WORLD_W - STRIKE_JUMP_OUT_X:
+					if p.strike_crippled:
+						if _mission:
+							_mission.outcome_tier = 1
+						_end_mission("TARGET CRIPPLED — ESCAPED", true)
+					else:
+						if _mission:
+							_mission.outcome_tier = 0
+						_end_mission("TARGET ESCAPED", false)
+
+		MissionData.MissionType.CARRIER_STRIKE:
 			if _primary_id in _units and _units[_primary_id].hull <= 0.0:
+				if _mission:
+					_mission.outcome_tier = 2
 				_end_mission("PRIMARY TARGET DESTROYED", true)
 
 		MissionData.MissionType.INTERCEPT:
@@ -4244,11 +4386,24 @@ func _finish() -> void:
 			pilot_kia, pilot_wounded, wing_kills, xp)
 
 	# ── 3. Score ──────────────────────────────────────────────────────────
+	# STRIKE partial success (outcome_tier == 1, "TARGET CRIPPLED — ESCAPED")
+	# pays 50% score and does NOT increment missions_succeeded — the primary
+	# got away. Full success (tier 2) and any other mission's success path
+	# unchanged. Failure / retreat fall through as before.
 	var score_gained := 0
+	var partial_strike: bool = _mission != null \
+		and _mission.mission_type == MissionData.MissionType.STRIKE \
+		and _mission.outcome_tier == 1 \
+		and _mission_state == "success"
 	if _mission_state == "success":
-		score_gained = 100 * (_mission.difficulty if _mission else 1)
+		var base_score: int = 100 * (_mission.difficulty if _mission else 1)
+		if partial_strike:
+			score_gained = int(float(base_score) * 0.5)
+		else:
+			score_gained = base_score
 		GameManager.add_score(score_gained)
-		GameManager.missions_succeeded += 1
+		if not partial_strike:
+			GameManager.missions_succeeded += 1
 	elif _retreated:
 		# Tactical withdrawal: 50% of per-kill score, no mission completion.
 		var kill_total := 0

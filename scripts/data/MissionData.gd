@@ -27,6 +27,18 @@ enum MissionType {
 @export var enemy_fleet_snapshot: Dictionary = {}  # what intel shows in the sector
 @export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
+# Mission archetype — sub-flavour selector for missions whose primary target
+# adopts a posture (currently STRIKE: 0 ADVANCE / 1 REPAIRING / 2 WITHDRAWING).
+# Other mission types ignore this field. Seeded deterministically by the
+# generator from hash(target_sector_idx) so the briefing matches the spawn.
+@export var archetype: int = 0
+
+# Mission outcome tier, written by TacticalView when the mission resolves.
+# 0 = failure, 1 = partial success (e.g. STRIKE primary crippled-but-escaped),
+# 2 = full success. Read by GameManager / DebriefScreen for scoring and
+# success-count bookkeeping.
+@export var outcome_tier: int = 0
+
 
 func type_label() -> String:
 	match mission_type:
