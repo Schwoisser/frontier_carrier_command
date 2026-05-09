@@ -506,6 +506,17 @@ var _logistic_initial_count: int = 0
 var _logistic_escaped: int = 0
 var _logistic_jump_out: Vector2 = Vector2.ZERO
 
+# ESCORT_RESUPPLY — friendly convoy of 3 transports running for the destination
+# jump point under hostile screen. Mission resolves into a tiered outcome based
+# on how many transports survive. Each transport is tracked individually; on
+# reaching the destination it counts as "delivered" (despawn + flash); when
+# destroyed in flight it counts as "lost". When delivered + lost == 3 the
+# mission ends and outcome_tier on MissionData is set to delivered count.
+var _resupply_transport_ids: Array[int] = []
+var _resupply_delivered: int = 0
+var _resupply_lost: int = 0
+const RESUPPLY_CONVOY_SIZE := 3
+
 # RECON scan nodes — array of dicts {center, radius, progress, done}
 var _scan_nodes: Array = []
 var _scan_done:  bool  = false
@@ -2673,6 +2684,12 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 		_steer_toward(unit, _units[_carrier_id].position, delta)
 	elif unit.is_escort_target and unit.hull > 0.0:
 		_steer_toward(unit, unit.destination, delta)
+		# ESCORT_RESUPPLY convoy — each transport in _resupply_transport_ids
+		# self-jumps out on arrival. Single ESCORT mission still resolves via
+		# _check_mission's distance test on _escort_id (legacy behaviour).
+		if unit.id in _resupply_transport_ids \
+				and unit.position.distance_to(unit.destination) < 70.0:
+			_resupply_transport_delivered(unit)
 
 
 # Unified capital-ship state machine. `enemy_team` selects which team to
@@ -2964,6 +2981,24 @@ func _logistic_transport_escape(transport: TUnit) -> void:
 				break
 	_units.erase(transport.id)
 	_notif("CONVOY ELEMENT JUMPED OUT", 2.5)
+
+
+# Despawn a friendly resupply transport that reached its destination jump
+# point. Counts as one delivered transport toward the ESCORT_RESUPPLY tier.
+# Mirrors _logistic_transport_escape — jump flash, hand-off the primary tag
+# to the next live transport so the HUD keeps tracking the spearhead.
+func _resupply_transport_delivered(transport: TUnit) -> void:
+	_jump_in(transport.position)   # reuse jump flash visual
+	_resupply_delivered += 1
+	_resupply_transport_ids.erase(transport.id)
+	if transport.id == _escort_id:
+		_escort_id = -1
+		for tid in _resupply_transport_ids:
+			if tid in _units and (_units[tid] as TUnit).hull > 0.0:
+				_escort_id = tid
+				break
+	_units.erase(transport.id)
+	_notif("CONVOY ELEMENT DELIVERED", 2.5)
 
 
 # ---------------------------------------------------------------------------
@@ -4149,13 +4184,41 @@ func _check_mission() -> void:
 			elif _all_npc_friendlies_dead():
 				_end_mission("ALLIED FLEET DESTROYED", false)
 
-		MissionData.MissionType.ESCORT, MissionData.MissionType.ESCORT_RESUPPLY:
+		MissionData.MissionType.ESCORT:
 			if _escort_id in _units:
 				var et: TUnit = _units[_escort_id]
 				if et.hull <= 0.0:
 					_end_mission("ESCORT TARGET DESTROYED", false)
 				elif et.position.distance_to(et.destination) < 70.0:
 					_end_mission("ESCORT SUCCESSFUL", true)
+
+		MissionData.MissionType.ESCORT_RESUPPLY:
+			# Convoy of RESUPPLY_CONVOY_SIZE transports. Each transport either
+			# jumps out at the destination (despawned + _resupply_delivered++)
+			# or dies in flight (stays in _units with hull == 0). Lost count
+			# falls out of the surviving live transports — mission resolves
+			# when delivered + lost == convoy size.
+			var live: int = 0
+			for tid in _resupply_transport_ids:
+				if tid in _units and (_units[tid] as TUnit).hull > 0.0:
+					live += 1
+			_resupply_lost = RESUPPLY_CONVOY_SIZE - _resupply_delivered - live
+			if live == 0:
+				if _mission:
+					_mission.outcome_tier = _resupply_delivered
+				# Tier 3 / 2 are full successes; tier 1 is a partial failure
+				# (something got through, but not enough to count as a mission
+				# win — half score, no missions_succeeded credit). _finish
+				# reads outcome_tier on _mission to do the score math.
+				match _resupply_delivered:
+					3:
+						_end_mission("CONVOY DELIVERED — FULL HONOURS", true)
+					2:
+						_end_mission("CONVOY DELIVERED — PARTIAL", true)
+					1:
+						_end_mission("ONE SURVIVOR — CONVOY MAULED", false)
+					_:
+						_end_mission("CONVOY LOST", false)
 
 		MissionData.MissionType.LOGISTIC_STRIKE:
 			# Mission resolves once every transport is gone — destroyed or
@@ -4245,7 +4308,34 @@ func _finish() -> void:
 
 	# ── 3. Score ──────────────────────────────────────────────────────────
 	var score_gained := 0
-	if _mission_state == "success":
+	var is_resupply := _mission \
+		and _mission.mission_type == MissionData.MissionType.ESCORT_RESUPPLY
+	if is_resupply:
+		# Tiered ESCORT_RESUPPLY scoring keyed on outcome_tier (delivered count).
+		# tier 3 → 1.20× full score + missions_succeeded++
+		# tier 2 → full score + missions_succeeded++
+		# tier 1 → half score, no missions_succeeded credit (mission_state is
+		#          "failure" — see _check_mission)
+		# tier 0 → no score, no credit
+		var base_score: int = 100 * (_mission.difficulty if _mission else 1)
+		var tier: int = _mission.outcome_tier if _mission else 0
+		match tier:
+			3:
+				score_gained = int(round(float(base_score) * 1.20))
+				GameManager.add_score(score_gained)
+				GameManager.missions_succeeded += 1
+			2:
+				score_gained = base_score
+				GameManager.add_score(score_gained)
+				GameManager.missions_succeeded += 1
+			1:
+				score_gained = base_score / 2
+				if score_gained > 0:
+					GameManager.add_score(score_gained)
+		# Apply supply-credit nudge — one credit per delivered transport.
+		if tier > 0:
+			WarStateManager.apply_resupply_credit(tier)
+	elif _mission_state == "success":
 		score_gained = 100 * (_mission.difficulty if _mission else 1)
 		GameManager.add_score(score_gained)
 		GameManager.missions_succeeded += 1
@@ -6413,6 +6503,10 @@ func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -
 
 
 func _spawn_escort(is_resupply: bool) -> void:
+	if is_resupply:
+		_spawn_escort_resupply()
+		return
+
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var start_pos := Vector2(620.0, WORLD_H * 0.5 + rng.randf_range(-100, 100))
@@ -6428,7 +6522,7 @@ func _spawn_escort(is_resupply: bool) -> void:
 	et.destination = dest_pos
 	et.hull = 1.0
 	et.initial_hull = 1.0
-	et.speed = 95.0 if is_resupply else 110.0
+	et.speed = 110.0
 	et.accel = 60.0
 	et.turn_rate = 0.8
 	et.attack_power = 0.0
@@ -6438,10 +6532,9 @@ func _spawn_escort(is_resupply: bool) -> void:
 	_units[et.id] = et
 	_escort_id = et.id
 
-	# Blocking enemies along the route
-	var blocks := 2 if is_resupply else 1
-	for i in blocks + 1:
-		var t := float(i + 1) / float(blocks + 2)
+	# Blocking enemy along the route (single block for ESCORT non-resupply)
+	for i in 2:
+		var t := float(i + 1) / 3.0
 		var ex: float = lerp(start_pos.x, dest_pos.x, t)
 		var pos := Vector2(ex, WORLD_H * 0.5 + rng.randf_range(-220, 220))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
@@ -6454,6 +6547,145 @@ func _spawn_escort(is_resupply: bool) -> void:
 		)
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
 		_new_enemy("frigate", pos, rng)
+
+
+# ESCORT_RESUPPLY — 3-transport friendly convoy from the player corridor toward
+# a destination jump point on the enemy side of the sector. Spawns enemies on a
+# seeded ambush schedule keyed on the target sector index: half of the sector's
+# nebulas hide a frigate at the edge nearest the route, plus a destroyer
+# anchor block at the route midpoint and 2-3 frigates near the destination.
+# When the map has no nebulas (rare; _spawn_hazards always tries) we fall back
+# to the static block layout the legacy path used.
+func _spawn_escort_resupply() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(str(_mission.target_sector_idx if _mission else 17))
+
+	var start_pos := Vector2(620.0, WORLD_H * 0.5 + rng.randf_range(-100, 100))
+	var dest_pos  := Vector2(WORLD_W - 120.0, WORLD_H * 0.5 + rng.randf_range(-80, 80))
+	_escort_dest = dest_pos
+
+	# Spawn 3 transports in column, 220 px apart, all bound for the destination.
+	# craft_idx == 0 is the lead — flagged is_escort_target so the existing
+	# top-bar / minimap / inspect code targets the convoy as one entity.
+	var dir := (dest_pos - start_pos).normalized()
+	_resupply_transport_ids.clear()
+	_resupply_delivered = 0
+	_resupply_lost = 0
+	for i in RESUPPLY_CONVOY_SIZE:
+		var pos := start_pos - dir * float(i) * 220.0
+		var t := TUnit.new()
+		t.id = _next_id; _next_id += 1
+		t.team = 0
+		t.unit_type = "transport"
+		t.is_escort_target = true
+		t.position = pos
+		t.destination = dest_pos
+		t.facing = dir.angle()
+		t.hull = 1.0
+		t.initial_hull = 1.0
+		t.speed = 95.0
+		t.accel = 60.0
+		t.turn_rate = 0.8
+		t.attack_power = 0.0
+		t.defense = 0.25
+		t.attack_range = 0.0
+		t.detect_range = 200.0
+		_units[t.id] = t
+		_resupply_transport_ids.append(t.id)
+	# Lead transport carries the legacy escort id so HUD primary-target tracking
+	# (top bar, escort marker) keeps pointing at the convoy spearhead.
+	_escort_id = _resupply_transport_ids[0]
+
+	# Hazard-driven ambush schedule. Seeded RNG (above) so the same sector
+	# always yields the same ambush layout; lets a player who failed once
+	# learn the trap on a retry.
+	var nebula_centers: Array[Vector2] = []
+	var nebula_radii: Array[float] = []
+	for h in _hazards:
+		if String(h["kind"]) == "nebula":
+			nebula_centers.append(h["center"] as Vector2)
+			nebula_radii.append(float(h["radius"]))
+
+	var any_nebula_ambush := false
+	if not nebula_centers.is_empty():
+		# For each nebula on the map, 50% chance to plant a frigate inside, at
+		# the blob edge nearest the convoy route. The frigate detect range is
+		# halved (mirrors the NEBULA_SENSOR_MULT obscuration the player gets)
+		# so the convoy can slip past unless it strays close. ai_state stays
+		# "patrol" with patrol_center inside the cloud — the existing capital
+		# AI flips to pursue once detect_range catches a target, giving the
+		# ambush the desired "lurk then pounce" feel without a new state.
+		for i in nebula_centers.size():
+			if rng.randf() >= 0.5:
+				continue
+			var nc: Vector2 = nebula_centers[i]
+			var nr: float = nebula_radii[i]
+			# Project the nebula centre onto the route line (start → dest) and
+			# pick the edge point nearest the route. Clamp to a reduced radius
+			# so the spawn lands solidly inside the cloud rather than hugging
+			# the rim where a stray missile could decloak it.
+			var route_pt := _closest_point_on_segment(start_pos, dest_pos, nc)
+			var to_route := route_pt - nc
+			var inset_r: float = maxf(0.0, nr - 80.0)
+			var spawn_pos := nc
+			if to_route.length() > 0.01:
+				spawn_pos = nc + to_route.normalized() * inset_r
+			spawn_pos = spawn_pos.clamp(Vector2(100, 100),
+				Vector2(WORLD_W - 100, WORLD_H - 100))
+			var f := _new_enemy("frigate", spawn_pos, rng)
+			f.detect_range *= NEBULA_SENSOR_MULT
+			f.patrol_center = spawn_pos
+			f.patrol_radius = minf(f.patrol_radius, maxf(60.0, inset_r * 0.5))
+			f.ai_state = "patrol"
+			any_nebula_ambush = true
+
+	if any_nebula_ambush:
+		# Anchor block at the route midpoint — one destroyer the player has to
+		# punch through regardless of which nebula ambushes triggered.
+		var mid := start_pos.lerp(dest_pos, 0.5)
+		mid.y += rng.randf_range(-220.0, 220.0)
+		mid = mid.clamp(Vector2(100, 100),
+			Vector2(WORLD_W - 100, WORLD_H - 100))
+		_new_enemy("destroyer", mid, rng)
+		# 2-3 frigates near the destination as the final block.
+		var final_block := rng.randi_range(2, 3)
+		for _i in final_block:
+			var pos := Vector2(
+				dest_pos.x + rng.randf_range(-400.0, -80.0),
+				dest_pos.y + rng.randf_range(-300.0, 300.0)
+			)
+			pos = pos.clamp(Vector2(100, 100),
+				Vector2(WORLD_W - 100, WORLD_H - 100))
+			_new_enemy("frigate", pos, rng)
+	else:
+		# No nebulas on the map — fall back to the static block layout the
+		# legacy escort path used so the mission still has bite.
+		for i in 3:
+			var t: float = float(i + 1) / 4.0
+			var ex: float = lerp(start_pos.x, dest_pos.x, t)
+			var pos := Vector2(ex, WORLD_H * 0.5 + rng.randf_range(-220.0, 220.0))
+			pos = pos.clamp(Vector2(100, 100),
+				Vector2(WORLD_W - 100, WORLD_H - 100))
+			_new_enemy("destroyer" if i == 0 else "frigate", pos, rng)
+		for _i in rng.randi_range(2, 3):
+			var pos := Vector2(
+				dest_pos.x + rng.randf_range(-400.0, -80.0),
+				dest_pos.y + rng.randf_range(-300.0, 300.0)
+			)
+			pos = pos.clamp(Vector2(100, 100),
+				Vector2(WORLD_W - 100, WORLD_H - 100))
+			_new_enemy("frigate", pos, rng)
+
+
+# Closest point on segment AB to P. Used by _spawn_escort_resupply to find the
+# nebula-edge spawn point nearest the convoy route.
+func _closest_point_on_segment(a: Vector2, b: Vector2, p: Vector2) -> Vector2:
+	var ab := b - a
+	var len2 := ab.length_squared()
+	if len2 <= 0.0001:
+		return a
+	var t := clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+	return a + ab * t
 
 
 # LOGISTIC_STRIKE — enemy supply convoy crossing the sector. The transports

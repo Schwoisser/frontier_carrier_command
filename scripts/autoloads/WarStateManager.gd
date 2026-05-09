@@ -109,6 +109,23 @@ func apply_production_debit(sector_idx: int, ticks: int) -> void:
 	sectors[sector_idx].production_debit += ticks
 
 
+# Award `n` units of resupply credit on a successful ESCORT_RESUPPLY. Each
+# unit currently injects SUPPLY_CREDIT_PER_DELIVERY production points into
+# every friendly sector's production_credit pool, so the next war tick(s)
+# accelerate friendly fleet rebuild. `n` mirrors MissionData.outcome_tier
+# (delivered transport count, 1–3). Decays naturally as production_credit
+# is spent during the upcoming war tick.
+const SUPPLY_CREDIT_PER_DELIVERY := 1
+
+func apply_resupply_credit(n: int) -> void:
+	if n <= 0:
+		return
+	var bonus := n * SUPPLY_CREDIT_PER_DELIVERY
+	for s in sectors:
+		if s.control == SectorData.SectorControl.FRIENDLY:
+			s.production_credit += bonus
+
+
 func sector_summary(idx: int) -> String:
 	var s: SectorData = sectors[idx]
 	return "[%s] %s | %s | F:%d D:%d C:%d S:%d K:%d vs F:%d D:%d C:%d S:%d K:%d | Threat:%s | Links:%s" % [

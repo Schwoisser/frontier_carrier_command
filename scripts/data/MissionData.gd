@@ -27,6 +27,12 @@ enum MissionType {
 @export var enemy_fleet_snapshot: Dictionary = {}  # what intel shows in the sector
 @export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
+# Tiered outcome — set by TacticalView at mission end for missions that grade
+# success on a sliding scale (currently ESCORT_RESUPPLY: 0=fail, 1–3=delivered
+# transport count). Other mission types leave this at 0 and rely on the
+# success/failure flag in `_mission_state`.
+@export var outcome_tier: int = 0
+
 
 func type_label() -> String:
 	match mission_type:
