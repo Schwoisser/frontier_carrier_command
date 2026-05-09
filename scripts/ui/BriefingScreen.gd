@@ -170,6 +170,20 @@ func _draw_map_panel(font: Font) -> void:
 	draw_string(font, Vector2(sub_x, label_y + 14),
 		sub_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, _ctrl_col(target.control))
 
+	# Intel reveal tag — set by SWEEP full-clear. When the target sector has
+	# an active intel reveal we surface the live enemy fleet roster instead of
+	# the captured snapshot, and flag it with a small accent tag under the
+	# control/threat sub-line so the player can tell stale intel from fresh.
+	if WarStateManager.is_sector_intel_revealed(target_idx):
+		var tag := "[ INTEL: REVEALED ]"
+		var tag_w: float = font.get_string_size(tag,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		var tag_x: float = clamp(tsp.x - tag_w * 0.5, 4.0, MAP_W - tag_w - 4.0)
+		var tag_a: float = 0.65 + abs(sin(_pulse * 1.4)) * 0.35
+		draw_string(font, Vector2(tag_x, label_y + 28),
+			tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, tag_a))
+
 	# Map kv-band header
 	_draw_kv_band(0, 0, MAP_W, "SECTOR INTELLIGENCE")
 	_draw_legend(font)
@@ -303,7 +317,14 @@ func _draw_detail_panel(font: Font) -> void:
 	y += obj_h + 8
 
 	# ── ENEMY INTEL panel ────────────────────────────────────────────────
-	var fleet := m.enemy_fleet_snapshot
+	# Prefer the live sector roster when intel is freshly revealed (SWEEP
+	# full-clear); fall back to the briefing snapshot otherwise.
+	var fleet: Dictionary
+	var intel_revealed := WarStateManager.is_sector_intel_revealed(m.target_sector_idx)
+	if intel_revealed:
+		fleet = target.enemy_fleet
+	else:
+		fleet = m.enemy_fleet_snapshot
 	var intel_rows: Array = []
 	for ship_type: Array in [["carriers",         "CARRIER"],
 							 ["support_carriers", "SUPPORT CARRIER"],
@@ -315,7 +336,8 @@ func _draw_detail_panel(font: Font) -> void:
 			intel_rows.append([ship_type[1], count])
 	var intel_h: float = 28.0 + maxf(1.0, float(intel_rows.size())) * 18.0
 	_draw_panel_chrome(px, y, pw, intel_h)
-	_draw_kv_band(px, y, pw, "ENEMY INTEL")
+	var intel_label := "ENEMY INTEL · LIVE" if intel_revealed else "ENEMY INTEL"
+	_draw_kv_band(px, y, pw, intel_label)
 	var iy := y + 24.0
 	if intel_rows.is_empty():
 		draw_string(font, Vector2(px + 14, iy + 12),

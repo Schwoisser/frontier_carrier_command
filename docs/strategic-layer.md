@@ -112,7 +112,7 @@ The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScree
    **Escape threshold** — applies to all three postures. The first time the primary's hull drops below `STRIKE_ESCAPE_HULL = 0.30`, it flips to runner mode (`strike_crippled = true`, `speed_mul = 1.2`) and steers for the enemy-side jump-out. If it reaches the line: **partial success** (`outcome_tier = 1`) — 50% score, no `missions_succeeded` increment, sector kill credit excludes the primary's class, chip "TARGET CRIPPLED — ESCAPED". Outright kill (`hull <= 0`) is **full success** (`outcome_tier = 2`).
 
    Posture is applied only on `MissionType == STRIKE` in `_apply_strike_posture` (`TacticalView.gd`); CARRIER_STRIKE is unaffected.
-6. `SWEEP` — destroyer screen blocking advance (offensive — clear the pack to open a route)
+6. `SWEEP` — destroyer screen blocking advance (offensive — clear the pack to open a route). **Hazard-anchored ambush variant** — when at least one nebula spawns in the mission, a 50% deterministic roll (seeded from `target_sector_idx`, so the same sector always rolls the same variant) relocates every destroyer into the nebula closest to map centre. Ambushers spawn with `ai_state == "ambush"`, orbit the cloud at a fraction of its radius, and only flip aggressive once a friendly enters their fog-compressed detect range (`NEBULA_SENSOR_MULT × detect_range`). Frigates stay outside as visible outriders. **Lane-opening intel reward** — full SWEEP success calls `WarStateManager.apply_intel_reveal(target_sector_idx, 2)` and sets `MissionData.outcome_tier = 2`. While intel is active (decays by 1 per war tick), `BriefingScreen` substitutes the sector's live `enemy_fleet` for the captured `enemy_fleet_snapshot` and renders an `[ INTEL: REVEALED ]` tag plus an `ENEMY INTEL · LIVE` panel header. Runtime-only — `intel_reveal` is not persisted across save/load.
 7. `LOGISTIC_STRIKE` — escorted enemy supply convoy in an adjacent enemy sector (`strategic_value ≥ 2`, no active production debit). Three transports run for the jump-out point under destroyer + frigate escort. **Mission ends** as soon as every transport is gone — destroyed *or* any transport reaches the jump-out point (no kill-them-all gate). The number of *real* (non-decoy) transports destroyed drives a tiered outcome ladder, written back as `MissionData.outcome_tier`:
 
    | Destroyed | `outcome_tier` | Production debit | Score | `missions_succeeded` |
@@ -157,5 +157,7 @@ These fields exist only during a session or mission. None are written to `save.j
 - **Per-frame fog state** — `_visible_enemy_ids`, `_last_known`, detection arcs.
 - **Per-mission hazards** — `_hazards` array (nebulas + asteroid fields).
 - **Hangar / dock state** — `dock_timer`, `repair_rate`, AI state (`ai_state`, `engage_id`, target preferences).
+- **Intel reveal** — `WarStateManager.intel_reveal` (sector_idx → ticks remaining). Set by SWEEP full-clear; decays one tick per war tick. Tactical bonus, not strategic state — intentionally not saved.
+- **Mission outcome tier** — `MissionData.outcome_tier`. Stamped on completion in `_finish` so callers (debrief, intel reward) can branch on bonus vs ordinary success.
 
 If you add a new field to a TUnit or wing and it should survive a quit/reload, add it to `SaveManager`'s serialise/deserialise pair.

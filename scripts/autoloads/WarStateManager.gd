@@ -20,7 +20,8 @@ var supply_credit: float = 0.0
 const SUPPLY_CREDIT_PER_DELIVERY := 0.5
 const SUPPLY_CREDIT_DECAY := 1.0
 
-# Per-sector intel reveal counter — sector_idx -> remaining war ticks. Set by
+# Per-sector intel reveal counter — sector_idx → remaining war ticks of fresh
+# intel. Set by SWEEP full-clear and any future intel-reward mission via
 # apply_intel_reveal(); decremented at the end of each war tick. Persisted.
 var intel_reveal: Dictionary = {}
 
@@ -127,9 +128,9 @@ func apply_production_debit(sector_idx: int, ticks: int) -> void:
 
 
 # Apply friendly NPC reinforcement to a sector — used by missions that bring
-# allied capitals onto the war state (e.g. follow-up agent's RELIEVE survivor
-# return). Mirrors apply_mission_kills / apply_friendly_losses so all war-state
-# edits flow through the same flip-eval funnel.
+# allied capitals onto the war state (e.g. RELIEVE survivor return). Mirrors
+# apply_mission_kills / apply_friendly_losses so all war-state edits flow
+# through the same flip-eval funnel.
 func apply_friendly_reinforcement(sector_idx: int, by_class: Dictionary) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size():
 		return
@@ -154,31 +155,35 @@ func apply_resupply_credit(delivered_count: int) -> void:
 	supply_credit += float(delivered_count) * SUPPLY_CREDIT_PER_DELIVERY
 
 
-# Mark a sector as intel-revealed for the next `ticks` war ticks. Each tick at
-# its end decrements the counter; entries hitting 0 are removed.
+# Mark a sector as intel-revealed for the next `ticks` war ticks. Set by
+# SWEEP full-clear (and any future intel-reward mission). Stacks additively
+# when called repeatedly on the same sector. Decremented once per war tick.
 func apply_intel_reveal(sector_idx: int, ticks: int = 2) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
 		return
-	var existing: int = int(intel_reveal.get(sector_idx, 0))
-	intel_reveal[sector_idx] = maxi(existing, ticks)
+	var have: int = int(intel_reveal.get(sector_idx, 0))
+	intel_reveal[sector_idx] = have + ticks
 
 
-# True if the sector has a live intel-reveal entry.
+# True if a SWEEP / future intel-reward mission has revealed this sector's
+# fleet roster and the reveal hasn't yet decayed.
 func is_sector_intel_revealed(sector_idx: int) -> bool:
 	return int(intel_reveal.get(sector_idx, 0)) > 0
 
 
-# Decrement every intel_reveal entry by 1; remove entries that hit 0. Called at
-# the end of each war tick.
+# Decrement every intel_reveal entry by 1 tick; remove entries that hit 0.
+# Called at the end of each war tick.
 func _decay_intel_reveal() -> void:
-	var expired: Array = []
-	for k in intel_reveal:
-		var remaining: int = int(intel_reveal[k]) - 1
-		if remaining <= 0:
-			expired.append(k)
+	if intel_reveal.is_empty():
+		return
+	var to_erase: Array[int] = []
+	for k: int in intel_reveal:
+		var n: int = int(intel_reveal[k]) - 1
+		if n <= 0:
+			to_erase.append(k)
 		else:
-			intel_reveal[k] = remaining
-	for k in expired:
+			intel_reveal[k] = n
+	for k: int in to_erase:
 		intel_reveal.erase(k)
 
 
