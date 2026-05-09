@@ -2,31 +2,31 @@
 
 Per-airframe lineage, hardpoint summary, signature ability, and strategic role for each player wing. For the roster table (stats, ordnance, slots, unlock cost) see `wings-overview.md`. For arc constants, slot classes, variants, and the damage formula see `combat.md`.
 
-## Hotkey Summary
+## Signature Behaviors
 
-Each signature ability is gated by selection — press the hotkey while a wing of the matching airframe is selected. All charges refresh on launch (small craft) or are one-per-mission (capitals don't RTB).
+Signature abilities fire **passively** from the wing AI when their trigger conditions hold — there are no player hotkeys for Ping / Dive / Salvo / Flak / Cloak / Surge / Long Lance / Siege. Charges refresh on launch (small craft) or are one-per-mission (capitals don't RTB). The player commands at the operational level (orders 1–6 + rosette, target picks, waypoints) and can flip per-wing **stance toggles** in the inspect tooltip to opt out of an auto-behavior or hold fire for a planned ambush.
 
-| Wing | Ability | Key | Charges | Type |
+| Wing | Behavior | Trigger (high level) | Charges | Stance toggle |
 |---|---|---|---|---|
-| Scout            | Active Ping        | P | 1 / sortie  | Reveal |
-| Heavy Fighter    | Dive Boost         | B | 1 / sortie  | Speed buff |
-| Bomber           | Torpedo Salvo      | T | 1 / sortie  | Force-fire |
-| Gunship          | Flak Cloud         | F | 1 / sortie  | Force-fire |
-| Stealth Fighter  | Cloak              | C | 1 / sortie  | Stealth |
-| Frigate          | Point-Defense Surge| G | 1 / mission | RPM buff |
-| Destroyer        | Long Lance Salvo   | L | 1 / mission | Force-fire |
-| Cruiser          | Siege Mode         | Y | 1 / mission | Range/dmg buff, anchored |
+| Scout           | Active Ping         | First-contact with new capital, or RECON arrival, or forced retreat | 1 / sortie | — |
+| Heavy Fighter   | Dive Strike         | STRIKE/ATTACK on visible capital, outside ~700 px, charge ready    | 1 / sortie | — |
+| Bomber          | Torpedo Bombing Run | STRIKE/ATTACK on capital, in range, all torpedo tubes ready        | 1 / sortie | `AUTO-SALVO` |
+| Gunship         | Flak Cloud          | ≥3 enemies inside ~500 px or inbound missile within ~250 px        | 1 / sortie | — |
+| Stealth Fighter | Dagger Run          | STRIKE/ATTACK on capital + cloak charge ready                      | 1 / sortie | — |
+| Frigate         | Point-Defense Surge | ≥3 enemy missiles tracking a friendly capital, or fighter swarm    | 1 / mission | — |
+| Destroyer       | Long Lance Salvo    | Heavy capital target in arc + range, all 4 tubes off cooldown      | 1 / mission | `AUTO-SALVO` |
+| Cruiser         | Siege Mode          | 2+ enemy capitals (or primary) in 1.4× cannon range, no asteroid   | 1 / mission | `AUTO-SIEGE` |
 
-[T] is reserved for Bomber. Destroyer Long Lance is on [L] to avoid the dispatch-by-selection ambiguity.
+Per-unit triggers and stance toggles are documented in each wing's section below. Stance toggles default ON; flip via `[V]` while the wing is selected (cycles through registered stances).
 
-**Charges are wing-level; effects fan out to every surviving craft.** Small-craft wings spawn as 5 independent TUnits, but ability charge counters live on the wing leader (the hotkey resolves through `_selected_wing_leader(unit_type)` regardless of which craft is currently selected). Pressing the hotkey consumes one charge and applies the effect to every living craft of the wing in the same frame:
+**Charges are wing-level; effects fan out to every surviving craft.** Small-craft wings spawn as 5 independent TUnits, but ability charge counters live on the wing leader. The AI calls `_try_fire_*_for(leader)` from the per-airframe branch in `_move_wing`; the handler then applies the effect to every living craft of the wing in the same frame:
 
-- **Active Ping [P]** — single ping centred on the leader's position (not 5 pings; would obscure the map).
-- **Dive Boost [B]** — `speed_mul` / `dive_until` stamped on every craft.
-- **Torpedo Salvo [T]** / **Long Lance Salvo [L]** / **Flak Cloud [F]** — `_try_fire_torpedo_salvo_for(leader)` / flak handler walks every craft and force-fires its hardpoints at each craft's own picked target. Total alpha matches the legacy single-blip output because per-craft `attack_power` is divided by `max_craft`.
-- **Cloak [C]** — `cloak_until` stamped on every craft; the squadron goes invisible together. Decloak-on-fire stays per-craft (one craft firing exposes only itself for 1 s).
+- **Active Ping** — single ping centred on the leader's position (not 5 pings; would obscure the map).
+- **Dive Boost** — `speed_mul` / `dive_until` stamped on every craft.
+- **Torpedo Salvo** / **Long Lance Salvo** / **Flak Cloud** — handler walks every craft and force-fires its hardpoints at each craft's own picked target. Total alpha matches the legacy single-blip output because per-craft `attack_power` is divided by `max_craft`.
+- **Cloak** — `cloak_until` stamped on every craft; the squadron goes invisible together. Decloak-on-fire stays per-craft (one craft firing exposes only itself for 1 s).
 
-Capital abilities (Surge / Long Lance / Siege) are unaffected — capitals stay single-craft so the hotkey just resolves to the unit directly. When the leader dies, `_wing_leader()` promotes the lowest-`craft_idx` survivor on the next call. Ability charges are stamped only on the originally-loaded leader; promoted craft do NOT carry a fresh charge.
+Capital abilities (Surge / Long Lance / Siege) — capitals stay single-craft so the AI trigger fires on the unit directly. When the leader dies, `_wing_leader()` promotes the lowest-`craft_idx` survivor on the next call. Ability charges are stamped only on the originally-loaded leader; promoted craft do NOT carry a fresh charge.
 
 ## Scout Wing
 

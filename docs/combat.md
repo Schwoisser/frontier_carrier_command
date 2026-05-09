@@ -164,7 +164,12 @@ Per-class `accel` and `turn_rate` are read from `WING_STATS` and `ENEMY_STATS` (
 
 There is **no unit-vs-unit separation** — units may overlap freely. Why: the radar-blip aesthetic doesn't need physical collision, and overlap-allowed simplifies orbit/escort geometry. If separation is ever added, expect orbit/strike paths to need re-tuning.
 
-**Engagement geometry** — `_engage_target(wing, target, delta)`: approach until within `1.1 × max_engage_range`, then `_orbit_target` at `0.85 × max_engage_range`. For most wings `max_engage_range` is the longest cannon range; for strike-class wings (Bomber, Heavy Fighter, Stealth Fighter) it is `max(longest cannon, torpedo range)` so they kite at torpedo distance instead of diving inside enemy gun range. Orbit direction alternates by `wing_idx` parity so a flight doesn't stack on the same orbit angle. Turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
+**Engagement geometry** — `_engage_target(wing, target, delta)` dispatches on `ENGAGE_PROFILE[wing.unit_type]`. Per-airframe agents register a profile dict with a `kind` field; absent entries fall through to `pursuit`.
+
+- **`pursuit`** (default, `_engage_pursuit`) — close to within `1.1 × max_engage_range`, then `_orbit_target` at `0.85 × max_engage_range`. Orbit direction alternates by `wing_idx` parity so a flight doesn't stack on the same arc. Used by dogfighters and AA screens that want to keep the target inside their forward cannon cone.
+- **`kite`** (`_engage_kite`) — orbit at the profile's `kite_range`; if the target closes inside `break_dist`, break perpendicular to the engagement vector to re-establish range; close back in when range exceeds `kite_range × 1.1`. Used by strike-class wings (Bomber, Heavy Fighter, Stealth Fighter, capital long-lance platforms) that want to fight at torpedo range without diving inside enemy gun range.
+
+`max_engage_range` (used by `pursuit`) is the longest weapon range on the wing — for strike wings that's the torpedo range; for cannon-only wings it's the longest cannon. Turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
 
 `velocity`, `accel`, `turn_rate` are mission-only state — not persisted in saves. `_launch_wing` zeroes `velocity` so a relaunched wing doesn't carry pre-dock momentum.
 

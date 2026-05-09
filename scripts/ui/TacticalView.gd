@@ -97,6 +97,17 @@ const WING_STATS := {
 const ENEMY_WING_ATK_MUL := 0.85
 const ENEMY_WING_DEF_MUL := 0.95
 
+# Per-airframe engagement profile. _engage_target dispatches on this map; any
+# unit_type not listed falls back to the legacy lead-pursuit "fly through"
+# behavior in _engage_pursuit. Per-unit agents populate their entries here.
+#
+# Profile shape:
+#   { "kind": "pursuit" } — fly through with a perpendicular bias (default).
+#   { "kind": "kite", "kite_range": float, "break_dist": float } — orbit at
+#     kite_range; if the attacker is closer than break_dist, break perpendicular
+#     to extend back out before re-engaging.
+const ENGAGE_PROFILE: Dictionary = {}
+
 # Formation slots for small-craft wings flying as a flight of N. Slot 0 is the
 # leader; followers steer to leader.position + perp*sx - fwd*sy each frame
 # while the wing isn't directly engaging a target. Tunable; tighter is more
@@ -353,6 +364,16 @@ class TUnit:
 	var siege_until:   float = -1.0
 	# Captain perk runtime flags (capital wings)
 	var perk_veteran_crew_used:   bool = false   # one-time damage absorb consumed
+
+	# Per-wing stance toggles (AUTO-SALVO / AUTO-SIEGE / HOLD-GROUND etc).
+	# Maps a UPPERCASE stance label → bool. Default ON when key missing — code
+	# should read via _stance_on(unit, "AUTO_SALVO"). Agents register their
+	# stances at spawn (e.g. unit.stance["AUTO-SALVO"] = true). Tooltip iterates
+	# the dict; toggle UI is per-airframe (cycle-key, click-line, etc).
+	# Mission-only — not persisted.
+	var stance: Dictionary = {}
+	# Round-robin index for the [V] cycle hotkey across registered stance keys.
+	var stance_cursor: int = 0
 
 	# Trail (scouts + fighters)
 	var trail: Array = []
@@ -2026,14 +2047,24 @@ func _input(event: InputEvent) -> void:
 				KEY_4: _hotkey_order(3)
 				KEY_5: _hotkey_order(4)
 				KEY_6: _hotkey_order(5)
-				KEY_P: _try_fire_scout_ping()
-				KEY_B: _try_fire_dive_boost()
-				KEY_T: _try_fire_bomber_salvo()
-				KEY_L: _try_fire_long_lance_salvo()
-				KEY_F: _try_fire_flak_cloud()
-				KEY_C: _try_fire_cloak()
-				KEY_G: _try_fire_pd_surge()
-				KEY_Y: _try_fire_siege_mode()
+				# Signature ability hotkeys (Ping/Dive/Salvo/Flak/Cloak/Surge/
+				# Long Lance/Siege) are gone — abilities now fire from passive AI
+				# triggers (proximity, target class, charge state, order context).
+				# The _try_fire_*_for handlers stay in place as AI-internal calls;
+				# see per-unit AI branches in _move_wing / _capital_ai_step.
+				#
+				# [V] cycles per-wing stance toggles (AUTO-SALVO / AUTO-SIEGE /
+				# HOLD-GROUND etc). Each press flips the next stance registered on
+				# the selected wing leader. Stance defaults are ON — flip OFF to
+				# hold fire, opt out of an auto-behavior, etc.
+				KEY_V:
+					if _selected_id in _units and _units[_selected_id].is_wing:
+						var sw: TUnit = _resolve_to_leader(_units[_selected_id])
+						if sw and not sw.stance.is_empty():
+							var keys: Array = sw.stance.keys()
+							var i: int = sw.stance_cursor % keys.size()
+							_stance_toggle(sw, String(keys[i]))
+							sw.stance_cursor = (i + 1) % keys.size()
 				# Right-click carrier waypoint clear
 				KEY_X:
 					if _selected_id in _units and _units[_selected_id].is_wing:
@@ -2074,9 +2105,23 @@ func _selected_wing_leader(unit_type: String) -> TUnit:
 # PING_RADIUS will be force-revealed for PING_DURATION seconds. Wing-level
 # ability — single ping per activation regardless of craft count (5 pings
 # would clutter the map and the radius is much larger than formation spread).
-func _try_fire_scout_ping() -> void:
-	var u: TUnit = _selected_wing_leader("SCOUT")
-	if u == null or u.ping_charges <= 0:
+# Per-wing stance helpers. Stances default to ON — passive AI triggers read
+# `_stance_on(unit, "AUTO-SALVO")` and bail when the player has flipped it off.
+# Per-unit agents register their stance keys at spawn (or first use); the
+# inspect tooltip auto-renders any registered key.
+func _stance_on(unit: TUnit, key: String) -> bool:
+	return bool(unit.stance.get(key, true))
+
+
+func _stance_toggle(unit: TUnit, key: String) -> void:
+	unit.stance[key] = not _stance_on(unit, key)
+	queue_redraw()
+
+
+func _try_fire_scout_ping_for(u: TUnit) -> void:
+	if u == null or u.unit_type != "SCOUT" or u.docked or u.hull <= 0.0:
+		return
+	if u.ping_charges <= 0:
 		return
 	u.ping_charges -= 1
 	_pings.append({"pos": u.position, "ttl": PING_DURATION, "life": PING_DURATION})
@@ -2088,9 +2133,8 @@ func _try_fire_scout_ping() -> void:
 # Heavy Fighter Dive Boost. Spends one dive_charges on the leader and stamps
 # dive_until + speed_mul on every live craft of the wing — the whole flight
 # accelerates together. Expiry handled at the top of _process per craft.
-func _try_fire_dive_boost() -> void:
-	var u: TUnit = _selected_wing_leader("HEAVY_FIGHTER")
-	if u == null:
+func _try_fire_dive_boost_for(u: TUnit) -> void:
+	if u == null or u.unit_type != "HEAVY_FIGHTER" or u.docked or u.hull <= 0.0:
 		return
 	if u.dive_charges <= 0 or u.speed_mul > 1.0:
 		return
@@ -2101,25 +2145,6 @@ func _try_fire_dive_boost() -> void:
 	if SoundManager:
 		SoundManager.jump_tone()
 	queue_redraw()
-
-
-# Bomber Torpedo Salvo entrypoint [T] — only fires on a selected Bomber.
-# Stealth Fighter's lone torpedo fires under normal weapon AI (no hotkey).
-func _try_fire_bomber_salvo() -> void:
-	var u: TUnit = _selected_wing_leader("BOMBER")
-	if u == null:
-		return
-	_try_fire_torpedo_salvo_for(u)
-
-
-# Destroyer Long Lance Salvo entrypoint [L] — only fires on a selected
-# Destroyer. Routes through the same shared handler as the Bomber salvo;
-# the only difference is the input dispatch.
-func _try_fire_long_lance_salvo() -> void:
-	var u: TUnit = _selected_wing_leader("DESTROYER")
-	if u == null:
-		return
-	_try_fire_torpedo_salvo_for(u)
 
 
 # Torpedo Salvo shared handler. Spends one salvo_charges on the leader and
@@ -2170,9 +2195,8 @@ func _try_fire_torpedo_salvo_for(leader: TUnit) -> void:
 # own cannon + missile hardpoints at any in-arc target, bypassing per-hp
 # cooldowns. Each fired weapon still drains its ordnance via _fire_weapon.
 # Aborts (no charge spent) if no craft of the wing has any in-range target.
-func _try_fire_flak_cloud() -> void:
-	var u: TUnit = _selected_wing_leader("GUNSHIP")
-	if u == null:
+func _try_fire_flak_cloud_for(u: TUnit) -> void:
+	if u == null or u.unit_type != "GUNSHIP" or u.docked or u.hull <= 0.0:
 		return
 	if u.flak_charges <= 0:
 		return
@@ -2201,9 +2225,8 @@ func _try_fire_flak_cloud() -> void:
 # cloak_until on every live craft of the wing — the whole flight cloaks
 # together. Decloak-on-fire stays per-craft (one craft firing exposes only
 # itself for 1 s).
-func _try_fire_cloak() -> void:
-	var u: TUnit = _selected_wing_leader("RECON")
-	if u == null:
+func _try_fire_cloak_for(u: TUnit) -> void:
+	if u == null or u.unit_type != "RECON" or u.docked or u.hull <= 0.0:
 		return
 	if u.cloak_charges <= 0 or u.cloak_until > _mission_time:
 		return
@@ -2215,28 +2238,12 @@ func _try_fire_cloak() -> void:
 	queue_redraw()
 
 
-# Compatibility shim — older code that called _try_fire_torpedo_salvo() with
-# no arg expects the selected wing as the actor. Now routes through the
-# wing-fanned handler.
-func _try_fire_torpedo_salvo() -> void:
-	var u: TUnit = _selected_wing_leader("")
-	if u == null:
-		return
-	if u.unit_type != "BOMBER" and u.unit_type != "DESTROYER":
-		return
-	_try_fire_torpedo_salvo_for(u)
-
-
 # Frigate Point-Defense Surge. Spends one surge_charges on the selected Frigate
 # and sets surge_until = _mission_time + CAP_SURGE_DURATION. While active every
 # cooldown is multiplied by CAP_SURGE_CD_MUL (≈2.5× RPM); the omni missile rack
 # also force-fires immediately at the best in-range target. Capitals don't RTB
 # so charges only refresh on mission spawn (or via Crash Reload perk).
-func _try_fire_pd_surge() -> void:
-	# Capital ship — no formation, no docked check (capitals don't dock).
-	if not (_selected_id in _units):
-		return
-	var u: TUnit = _resolve_to_leader(_units[_selected_id])
+func _try_fire_pd_surge_for(u: TUnit) -> void:
 	if u == null or not u.is_wing or u.unit_type != "FRIGATE" or u.hull <= 0.0:
 		return
 	if u.surge_charges <= 0 or u.surge_until > _mission_time:
@@ -2263,11 +2270,7 @@ func _try_fire_pd_surge() -> void:
 # CAP_SIEGE_RANGE_MUL, _roll_damage scales damage by CAP_SIEGE_DAMAGE_MUL,
 # and _fire_weapon scales fresh cooldowns by CAP_SIEGE_CD_MUL. Capitals
 # don't RTB so charges only refresh on mission spawn.
-func _try_fire_siege_mode() -> void:
-	# Capital ship — no formation, no docked check (capitals don't dock).
-	if not (_selected_id in _units):
-		return
-	var u: TUnit = _resolve_to_leader(_units[_selected_id])
+func _try_fire_siege_mode_for(u: TUnit) -> void:
 	if u == null or not u.is_wing or u.unit_type != "CRUISER" or u.hull <= 0.0:
 		return
 	if u.siege_charges <= 0 or u.siege_until > _mission_time:
@@ -2729,11 +2732,28 @@ func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit
 	u.patrol_angle = rng.randf() * TAU
 	u.ai_state = "patrol"
 	_populate_weapons(u)
+	# Capital ships fight at their longest-weapon envelope, not at the single
+	# average-gun scalar in ENEMY_STATS — without this, cruisers/destroyers
+	# brawl at average gun range and waste their long-gun reach. Cap at the
+	# best-ranged hardpoint; small craft enemies (none today, but future-proof)
+	# leave the ENEMY_STATS scalar alone.
+	var longest_weapon_range: float = _max_weapon_range(u)
+	if longest_weapon_range > u.attack_range:
+		u.attack_range = longest_weapon_range
 	_units[u.id] = u
 	# Carrier-class enemies populate their hangar with docked small-craft wings.
 	if ENEMY_HANGAR_COMPOSITION.has(type):
 		_spawn_enemy_hangar(u, rng)
 	return u
+
+
+# Returns the longest range across all hardpoints, or 0 if the unit has none.
+# Used to keep capital AI's attack_range honest (longest gun, not average).
+func _max_weapon_range(u: TUnit) -> float:
+	var r: float = 0.0
+	for w in u.weapons:
+		r = maxf(r, float(w.get("range", 0.0)))
+	return r
 
 
 # Populate the parent's hangar with docked wings, mirroring the player loadout
@@ -3354,9 +3374,9 @@ func _move_enemy_wing(wing: TUnit, delta: float) -> void:
 
 
 func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
-	# Bombers prefer capital-class friendlies (carrier, NPC capitals); fighters
-	# prefer player wings, falling through to capitals.
-	var prefer_capital := wing.unit_type == "BOMBER"
+	# Per-airframe scoring lives in _target_score. The candidate gate (team,
+	# hull, dock, cloak, detect range) stays here so every airframe shares the
+	# same eligibility rules.
 	var best: TUnit = null
 	var dr2 := wing.detect_range * wing.detect_range
 	var best_score := dr2 + 1.0
@@ -3372,16 +3392,29 @@ func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
 		var d2 := wing.position.distance_squared_to(u.position)
 		if d2 > dr2:
 			continue
-		var score := d2
-		var capital := u.is_carrier or u.is_npc_capital or u.is_station
-		if prefer_capital and capital:
-			score *= 0.4
-		elif (not prefer_capital) and u.is_wing:
-			score *= 0.5
+		var score := _target_score(wing, u, d2)
 		if score < best_score:
 			best_score = score
 			best = u
 	return best
+
+
+# Per-airframe target preference. Lower score = preferred. Returns a multiplier
+# applied to base_d2 (squared distance) so all airframes share the same range
+# fall-off; per-airframe biases just rescale. Per-unit agents add their case to
+# express role-specific preferences (Stealth Fighter hunts wounded capitals,
+# Fighter covers strike wings, etc).
+func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
+	var capital: bool = candidate.is_carrier or candidate.is_npc_capital or candidate.is_station
+	match wing.unit_type:
+		"BOMBER":
+			# Bombers favor heavy capitals; small craft scored at full distance.
+			return base_d2 * (0.4 if capital else 1.0)
+		_:
+			# Default: prefer wings (small craft), fall through to capitals.
+			if candidate.is_wing:
+				return base_d2 * 0.5
+			return base_d2
 
 
 func _enemy_wing_rtb(wing: TUnit, delta: float) -> void:
@@ -3548,12 +3581,52 @@ func _orbit_target(wing: TUnit, target: TUnit, radius: float, ang_speed: float, 
 
 
 func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
-	# Lead-pursuit with a small perpendicular bias so the wing flies *through*
-	# the target's vicinity (keeping it inside the narrow fore cannon arc for
-	# most of each pass) rather than orbiting at 90° aspect where the target
-	# never enters the forward cone.
+	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
+	# (small perpendicular bias so the target stays inside the narrow fore arc
+	# for most of each pass). Strike-class airframes register kite profiles.
+	var profile: Dictionary = ENGAGE_PROFILE.get(wing.unit_type, {})
+	var kind: String = String(profile.get("kind", "pursuit"))
+	match kind:
+		"kite":
+			_engage_kite(wing, target, profile, delta)
+		_:
+			_engage_pursuit(wing, target, delta)
+
+
+func _engage_pursuit(wing: TUnit, target: TUnit, delta: float) -> void:
 	var dir := 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
 	_steer_toward(wing, _pursuit_aim_point(wing, target, dir), delta)
+
+
+# Kite engagement: hold around `kite_range` from the target. If we're closer
+# than `break_dist`, break perpendicular at full speed to extend back out
+# before re-engaging. Outside `kite_range × 1.1`, close to range. Within the
+# kite ring, drift parallel to the target so the fore arc stays on it.
+func _engage_kite(wing: TUnit, target: TUnit, profile: Dictionary, delta: float) -> void:
+	var kite_r: float   = float(profile.get("kite_range", 600.0))
+	var break_r: float  = float(profile.get("break_dist", kite_r * 0.55))
+	var to_target: Vector2 = target.position - wing.position
+	var d: float = to_target.length()
+	if d < 0.5:
+		_engage_pursuit(wing, target, delta)
+		return
+	var dir: float = 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+	if d < break_r:
+		# Too close — break perpendicular to extend out, no firing geometry.
+		var perp: Vector2 = Vector2(-to_target.y, to_target.x) / d
+		var dest: Vector2 = wing.position + perp * dir * 240.0 - (to_target / d) * 220.0
+		_steer_toward(wing, dest, delta)
+		return
+	if d > kite_r * 1.1:
+		# Too far — close on the lead aim point at full speed.
+		var lead_t: float = clampf(d / 600.0, 0.0, 0.4)
+		var aim: Vector2 = target.position + target.velocity * lead_t
+		_steer_toward(wing, aim, delta)
+		return
+	# In the kite ring — orbit slowly so the fore arc stays on the target.
+	var perp: Vector2 = Vector2(-to_target.y, to_target.x) / d
+	var orbit_pt: Vector2 = target.position - (to_target / d) * kite_r + perp * dir * 40.0
+	_steer_toward(wing, orbit_pt, delta)
 
 
 # Compute a pursuit aim point: target's predicted position plus a perpendicular
@@ -5760,34 +5833,41 @@ func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
 			lines.append("AMMO   %d/%d" % [unit.ammo, unit.max_ammo])
 		if _wing_is_dry(unit):
 			lines.append("WINCHESTER — RTB")
+		# Signature ability state — abilities now fire from passive AI triggers,
+		# so the readout is informational (charge counters + ACTIVE state).
 		if unit.unit_type == "SCOUT":
-			lines.append("PING   %d  [P]" % unit.ping_charges)
+			lines.append("PING   %d" % unit.ping_charges)
 		if unit.unit_type == "HEAVY_FIGHTER":
 			if unit.speed_mul > 1.0:
-				lines.append("DIVE   ACTIVE  [B]")
+				lines.append("DIVE   ACTIVE")
 			else:
-				lines.append("DIVE   %d  [B]" % unit.dive_charges)
+				lines.append("DIVE   %d" % unit.dive_charges)
 		if unit.unit_type == "BOMBER":
-			lines.append("SALVO  %d  [T]" % unit.salvo_charges)
+			lines.append("SALVO  %d" % unit.salvo_charges)
 		if unit.unit_type == "GUNSHIP":
-			lines.append("FLAK   %d  [F]" % unit.flak_charges)
+			lines.append("FLAK   %d" % unit.flak_charges)
 		if unit.unit_type == "RECON":
 			if unit.cloak_until > _mission_time:
-				lines.append("CLOAK  ACTIVE  [C]")
+				lines.append("CLOAK  ACTIVE")
 			else:
-				lines.append("CLOAK  %d  [C]" % unit.cloak_charges)
+				lines.append("CLOAK  %d" % unit.cloak_charges)
 		if unit.unit_type == "FRIGATE":
 			if unit.surge_until > _mission_time:
-				lines.append("SURGE  ACTIVE  [G]")
+				lines.append("SURGE  ACTIVE")
 			else:
-				lines.append("SURGE  %d  [G]" % unit.surge_charges)
+				lines.append("SURGE  %d" % unit.surge_charges)
 		if unit.unit_type == "DESTROYER":
-			lines.append("SALVO  %d  [L]" % unit.salvo_charges)
+			lines.append("SALVO  %d" % unit.salvo_charges)
 		if unit.unit_type == "CRUISER":
 			if unit.siege_until > _mission_time:
-				lines.append("SIEGE  ACTIVE  [Y]")
+				lines.append("SIEGE  ACTIVE")
 			else:
-				lines.append("SIEGE  %d  [Y]" % unit.siege_charges)
+				lines.append("SIEGE  %d" % unit.siege_charges)
+		# Per-wing stance toggles (added by AI-passive rework). Stance flags
+		# default to ON — agents register their flags via TUnit.stance dict.
+		for stance_key: String in unit.stance.keys():
+			var on: bool = bool(unit.stance.get(stance_key, true))
+			lines.append("%s  %s" % [stance_key, "ON" if on else "OFF"])
 
 	# Enemy-specific flags
 	if unit.is_stealth:
@@ -7469,6 +7549,10 @@ func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -
 	u.ai_state = "advance"   # active battle — close on the enemy line
 	u.is_aggressive = true
 	_populate_weapons(u)
+	# Match _new_enemy: NPC capitals fight at their longest-weapon envelope.
+	var longest_weapon_range: float = _max_weapon_range(u)
+	if longest_weapon_range > u.attack_range:
+		u.attack_range = longest_weapon_range
 	_units[u.id] = u
 	return u
 
