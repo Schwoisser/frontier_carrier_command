@@ -126,6 +126,15 @@ const SCOUT_SAFE_DIST := 520.0
 # ESCORT order: any visible enemy within this radius of the carrier is engaged
 const ESCORT_THREAT_RANGE := 600.0
 
+# Bomber bombing-run state machine (replaces [T] hotkey). Engaging a capital
+# target with torpedoes loaded, the bomber flies straight in (APPROACH); on
+# entry inside BOMBER_COMMIT_RANGE_FRAC × torpedo range it auto-fires its
+# torpedo salvo and enters EGRESS for BOMBER_EGRESS_DURATION s, banking 120°
+# off the engagement vector to extend before re-entering APPROACH.
+const BOMBER_COMMIT_RANGE_FRAC := 0.85
+const BOMBER_EGRESS_DURATION   := 4.0
+const BOMBER_EGRESS_TURN       := PI * (2.0 / 3.0)   # 120°
+
 const DAMAGE_SCALE       := 0.10
 # Defense → evasion model. `defender.defense` is a 0–1 evasion stat: larger
 # ships have lower values, smaller / more agile craft have higher values. It
@@ -310,6 +319,14 @@ class TUnit:
 	# every torpedo hardpoint at the bomber's current target, bypassing per-hp
 	# cooldowns. Each fired torpedo still consumes one from u.torpedoes.
 	var salvo_charges: int = 0
+
+	# Bomber bombing-run phase machine (replaces [T] hotkey). 0 = APPROACH (fly
+	# straight at capital target); 1 = EGRESS (bank 120° off vector for
+	# BOMBER_EGRESS_DURATION s after salvo). Per-craft so each bomber transitions
+	# independently when *it* commits. Reset on launch and on order change.
+	var bomber_run_phase:    int   = 0
+	var bomber_egress_until: float = -1.0
+	var bomber_egress_dir:   Vector2 = Vector2.ZERO
 
 	# Gunship Flak Cloud — one charge per sortie. Spent via KEY_F; force-fires
 	# every cannon and missile hardpoint at any in-range enemy in any quadrant
@@ -2613,6 +2630,10 @@ func _launch_wing(wing: TUnit) -> void:
 		c.missiles  = c.max_missiles
 		c.ammo      = c.max_ammo
 		c.torpedoes = c.max_torpedoes
+		# Bomber bombing-run state — clear so the new sortie starts in APPROACH.
+		c.bomber_run_phase    = 0
+		c.bomber_egress_until = -1.0
+		c.bomber_egress_dir   = Vector2.ZERO
 		_reset_weapon_cooldowns(c)
 	print("[Tactical] Wing %s launched from hangar (%d craft)." % [wing.unit_type, craft.size()])
 
@@ -3074,7 +3095,14 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 							wing.turn_rate * delta)
 
 		WingOrder.ATTACK:
-			var tgt := _nearest_visible_enemy(wing.position, ["destroyer", "frigate"])
+			var tgt: TUnit = null
+			# Bombers prefer the heaviest visible capital — torpedoes are
+			# wasted on screen targets. Falls through to any visible enemy
+			# only when no capital is in detect range.
+			if wing.unit_type == "BOMBER":
+				tgt = _bomber_pick_capital(wing.position)
+			if tgt == null:
+				tgt = _nearest_visible_enemy(wing.position, ["destroyer", "frigate"])
 			if tgt == null:
 				tgt = _nearest_visible_enemy(wing.position, [])
 			if tgt:
@@ -3334,6 +3362,9 @@ func _launch_enemy_wing(wing: TUnit) -> void:
 		c.missiles  = c.max_missiles
 		c.ammo      = c.max_ammo
 		c.torpedoes = c.max_torpedoes
+		c.bomber_run_phase    = 0
+		c.bomber_egress_until = -1.0
+		c.bomber_egress_dir   = Vector2.ZERO
 		_reset_weapon_cooldowns(c)
 
 
@@ -3408,13 +3439,54 @@ func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
 	var capital: bool = candidate.is_carrier or candidate.is_npc_capital or candidate.is_station
 	match wing.unit_type:
 		"BOMBER":
-			# Bombers favor heavy capitals; small craft scored at full distance.
-			return base_d2 * (0.4 if capital else 1.0)
+			# Bombers prefer heaviest capital first (hangar > line > screen),
+			# then small craft last. _bomber_target_weight encodes the ladder.
+			return base_d2 * _bomber_target_weight(candidate)
 		_:
 			# Default: prefer wings (small craft), fall through to capitals.
 			if candidate.is_wing:
 				return base_d2 * 0.5
 			return base_d2
+
+
+# Bomber tiered capital preference. Heaviest capital first (Proposal #4).
+# Carrier 0.20, support carrier 0.25, cruiser 0.35, destroyer 0.55, frigate
+# 0.85, small craft 1.0. Used by both _target_score (enemy bomber AI) and
+# _bomber_pick_capital (friendly bomber ATTACK target).
+func _bomber_target_weight(target: TUnit) -> float:
+	if target.is_carrier:
+		if target.unit_type == "carrier":
+			return 0.20
+		return 0.25                                  # support_carrier
+	match target.unit_type:
+		"cruiser",   "CRUISER":   return 0.35
+		"destroyer", "DESTROYER": return 0.55
+		"frigate",   "FRIGATE":   return 0.85
+		_: return 1.0
+
+
+# Friendly bomber's ATTACK target picker — heaviest visible capital first.
+# Returns null if no capital is visible (caller falls back to any enemy).
+func _bomber_pick_capital(from: Vector2) -> TUnit:
+	var best: TUnit = null
+	var best_score := INF
+	for eid: int in _visible_enemy_ids:
+		if not (eid in _units):
+			continue
+		var u: TUnit = _units[eid]
+		if u.hull <= 0.0 or u.docked:
+			continue
+		if not _is_capital(u):
+			continue
+		var w: float = _bomber_target_weight(u)
+		if w >= 1.0:
+			continue                                  # not a capital tier
+		var d2: float = from.distance_squared_to(u.position)
+		var s: float = d2 * w
+		if s < best_score:
+			best_score = s
+			best = u
+	return best
 
 
 func _enemy_wing_rtb(wing: TUnit, delta: float) -> void:
@@ -3581,6 +3653,12 @@ func _orbit_target(wing: TUnit, target: TUnit, radius: float, ang_speed: float, 
 
 
 func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
+	# Bomber-specific: torpedo bombing run on capital targets supersedes the
+	# generic dispatch. _try_bombing_run returns true if it consumed the move
+	# (APPROACH or EGRESS phase); false falls through (non-capital target,
+	# torpedoes dry, or charge spent — bomber reverts to standard pursuit).
+	if wing.unit_type == "BOMBER" and _try_bombing_run(wing, target, delta):
+		return
 	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.
@@ -3591,6 +3669,82 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 			_engage_kite(wing, target, profile, delta)
 		_:
 			_engage_pursuit(wing, target, delta)
+
+
+# Bomber bombing-run phase machine (Proposal #1, replaces [T] hotkey).
+#
+# APPROACH: fly straight at the capital target. On entry inside
+# BOMBER_COMMIT_RANGE_FRAC × torpedo range AND with the leader's salvo charge
+# still loaded AND with at least one torpedo on each surviving craft, fire the
+# wing-wide salvo via _try_fire_torpedo_salvo_for and stamp every craft into
+# EGRESS for BOMBER_EGRESS_DURATION s. Direction is the right-hand
+# perpendicular of the engagement vector (bank away).
+#
+# EGRESS: steer 120° off the engagement vector at full speed for the duration,
+# then drop back to APPROACH and re-engage.
+#
+# Returns false (caller falls through to standard pursuit/kite) if the target
+# isn't a capital, the bomber's charge is gone, or torpedoes are dry — in any
+# of those cases the bomber should still hold the line with cannons rather
+# than disengaging. AUTO-SALVO stance off also disables the auto-fire (the
+# bomber stays in APPROACH and rams cannons, never committing the salvo).
+func _try_bombing_run(wing: TUnit, target: TUnit, delta: float) -> bool:
+	if not _is_capital(target):
+		return false
+	if wing.bomber_run_phase == 1:
+		# EGRESS — bank away at the locked direction until duration expires.
+		if _mission_time < wing.bomber_egress_until:
+			var dest: Vector2 = wing.position + wing.bomber_egress_dir * 480.0
+			_steer_toward(wing, dest, delta)
+			return true
+		# Egress done — back to APPROACH.
+		wing.bomber_run_phase = 0
+		wing.bomber_egress_until = -1.0
+	# APPROACH — fly straight at the target.
+	var to_target: Vector2 = target.position - wing.position
+	var d: float = to_target.length()
+	_steer_toward(wing, target.position, delta)
+	# Commit gate: per-craft torpedo readiness, leader charge, AUTO-SALVO stance.
+	var leader: TUnit = _wing_leader(wing.wing_idx, wing.team)
+	if leader == null:
+		return true
+	if leader.salvo_charges <= 0:
+		return true
+	if not _stance_on(leader, "AUTO-SALVO"):
+		return true
+	if wing.torpedoes <= 0:
+		return true
+	var commit_r: float = _bomber_torpedo_range(wing) * BOMBER_COMMIT_RANGE_FRAC
+	if d > commit_r:
+		return true
+	# Inside commit range — fire the wing-wide salvo and stamp every craft
+	# into EGRESS. Salvo handler aborts cleanly if no craft can land any
+	# torpedo (no charge spent).
+	_try_fire_torpedo_salvo_for(leader)
+	if leader.salvo_charges > 0:
+		# Salvo aborted (no in-arc target); stay in APPROACH for next frame.
+		return true
+	var dir_unit: Vector2 = (to_target / d) if d > 0.5 else Vector2.RIGHT.rotated(wing.facing)
+	# Bank 120° off the engagement vector; flight parity decides which side.
+	var sign: float = 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+	var egress_dir: Vector2 = dir_unit.rotated(BOMBER_EGRESS_TURN * sign) * -1.0
+	for c: TUnit in _wing_craft(wing.wing_idx, wing.team):
+		c.bomber_run_phase    = 1
+		c.bomber_egress_until = _mission_time + BOMBER_EGRESS_DURATION
+		c.bomber_egress_dir   = egress_dir
+	return true
+
+
+# Max torpedo range across the bomber's loaded torpedo hardpoints. Falls back
+# to 780 (stock Bomber torpedo range) if no torpedo hardpoint is present, so
+# the commit gate stays sane for variant overlays that drop range below stock.
+func _bomber_torpedo_range(wing: TUnit) -> float:
+	var r := 0.0
+	for w: Dictionary in wing.weapons:
+		if String(w.get("kind", "")) != "torpedo":
+			continue
+		r = maxf(r, float(w.get("range", 0.0)))
+	return r if r > 0.0 else 780.0
 
 
 func _engage_pursuit(wing: TUnit, target: TUnit, delta: float) -> void:
