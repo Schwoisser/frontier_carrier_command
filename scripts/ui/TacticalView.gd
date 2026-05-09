@@ -545,6 +545,13 @@ const FRIGATE_SURGE_FIGHTER_RADIUS    := 500.0
 # Frigate picket — distance ahead of the carrier on the threat-vector slot.
 const FRIGATE_PICKET_DISTANCE         := 280.0
 
+# Stealth Fighter passive Dagger Run cloak window — pop cloak when an engaged
+# capital target sits between MIN and MAX px (the approach window where cloak
+# delivers the most value). Closer than MIN we're already committed; farther
+# than MAX wastes most of the 4s duration before the strike lands.
+const STEALTH_CLOAK_TRIGGER_MIN := 700.0
+const STEALTH_CLOAK_TRIGGER_MAX := 1200.0
+
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
 # (impassable to capitals, traversable by small craft). Mission-only state.
 # Schema:
@@ -2516,6 +2523,33 @@ func _frigate_picket_dest(carrier: TUnit) -> Vector2:
 	return carrier.position + dir * FRIGATE_PICKET_DISTANCE
 
 
+# Stealth Fighter passive Dagger Run — pop cloak when an engaged capital
+# target sits inside the approach window (700–1200 px). The existing pursuit
+# closes under cloak; weapon AI commits the torpedo + missile when range
+# permits, and the per-shot 1s decloak window stays per-craft. AUTO-CLOAK
+# stance gates the auto-fire (default ON; flip via [V] to hold the charge).
+func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
+	if wing == null or wing.team != 0 or not wing.is_wing:
+		return
+	if wing.unit_type != "RECON" or wing.hull <= 0.0:
+		return
+	if target == null or target.hull <= 0.0:
+		return
+	if not _is_capital(target):
+		return
+	if not _stance_on(wing, "AUTO-CLOAK"):
+		return
+	var leader: TUnit = _wing_leader(wing.wing_idx, wing.team)
+	if leader == null or leader.cloak_charges <= 0:
+		return
+	if leader.cloak_until > _mission_time:
+		return
+	var d: float = wing.position.distance_to(target.position)
+	if d < STEALTH_CLOAK_TRIGGER_MIN or d > STEALTH_CLOAK_TRIGGER_MAX:
+		return
+	_try_fire_cloak_for(leader)
+
+
 func _try_delete_waypoint(screen_pos: Vector2) -> bool:
 	var hit_r: float = 14.0 / cam_zoom
 	# Check selected wing waypoints first
@@ -3662,6 +3696,18 @@ func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
 			# Bombers prefer heaviest capital first (hangar > line > screen),
 			# then small craft last. _bomber_target_weight encodes the ladder.
 			return base_d2 * _bomber_target_weight(candidate)
+		"RECON":
+			# Stealth Fighter — capital prey only. De-weight wings heavily so a
+			# straggler frigate doesn't pull the dagger off a wounded cruiser.
+			# Low-hull capitals (≤60%) are juicier — finish-the-wreck targeting.
+			if candidate.is_wing:
+				return base_d2 * 6.0
+			if not capital:
+				return base_d2 * 3.0
+			var w: float = 1.0
+			if candidate.hull < 0.6:
+				w *= 0.5
+			return base_d2 * w
 		_:
 			# Default: prefer wings (small craft), fall through to capitals.
 			if candidate.is_wing:
@@ -3899,6 +3945,11 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	# global state (projectiles + visible enemies), not the engagement target.
 	if wing.unit_type == "FRIGATE":
 		_try_passive_pd_surge(wing)
+	# Stealth Fighter passive Dagger Run — pop cloak inside the approach
+	# window when committing to a capital target. The existing pursuit then
+	# closes under cloak; the torpedo + missile fire when range allows.
+	if wing.unit_type == "RECON":
+		_try_stealth_dagger_cloak(wing, target)
 	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.
