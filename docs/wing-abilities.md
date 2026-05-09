@@ -31,8 +31,14 @@ Capital abilities (Surge / Long Lance / Siege) — capitals stay single-craft so
 ## Scout Wing
 
 - `SCOUT` — speed 260, defense 0.65 (high evasion — small / fast / hard to hit), detect_range 1000 (longest sensor reach in the fleet). Twin nose L-cannons (range 230) + 1 missile rack (range 660). Ordnance 8 missiles + 16 ammo.
-- **Active Ping [P]** — spawns a `_pings` entry centred on the Scout's current position. Every team-1 unit within `PING_RADIUS = 1500` is force-revealed for `PING_DURATION = 4.0 s`, bypassing fog and nebulas. Visualised as an expanding accent-coloured ring + faint reveal disk drawn in `_draw_world` ahead of unit blips. Charge count shown in the wing inspect tooltip as `PING N [P]`.
-- Strategic role: the eyes of the fleet (WW2 carrier scout / WC Arrow). Ping over a suspected enemy carrier sector to commit a strike before they spot you.
+- **Passive Active Ping** — replaces the [P] hotkey. Three OR'd trigger gates, all consuming the wing's single `ping_charges` (first to fire wins, mission-only ledger):
+  1. **First-contact with a new enemy capital** — when any enemy capital sits inside the Scout's `detect_range` (1000 px) and isn't yet in `_scout_seen_capitals`, the Scout pings, marks the capital seen, and never re-fires on it. Mission-wide ledger so multiple Scouts don't double-ping the same hull.
+  2. **RECON sweep arrival** — on RECON order, the first time the Scout enters within `SCOUT_RECON_ARRIVE_DIST = 500 px` of `patrol_center`, it pings ("I'm here, see what's hidden"). Latched per-`patrol_center` (`scout_recon_pinged_for`) — reissuing RECON to a different point rearms the trigger.
+  3. **Forced retreat** — on RECON order, when an enemy crosses inside `SCOUT_SAFE_DIST = 520 px` and triggers the safe-distance retreat (which now correctly applies to both `SCOUT` and `RECON` airframes), the Scout pings the threat as a parting gift.
+  
+  Ping spawns a `_pings` entry; every team-1 unit within `PING_RADIUS = 1500` is force-revealed for `PING_DURATION = 4.0 s`, bypassing fog and nebulas. Visualised as an expanding accent ring + faint reveal disk in `_draw_world` ahead of unit blips. Charge is wing-level (1 / sortie); resets on launch. Stance toggle `AUTO-PING` (default ON) — flip via `[V]` to hold the charge.
+- **Stand-off engagement profile** — `ENGAGE_PROFILE["SCOUT"]` registers `kind: "kite"`, `kite_range: 850.0`, `break_dist: 500.0`. The Scout orbits engagement targets at 850 px (`0.85 × detect_range`), well outside its own cannons (260 px) and missile rack (660 px) — cannons fire only when something closes inside that envelope, otherwise the missile rack covers opportunity shots from outside. Under `break_dist`, the Scout banks perpendicular to break contact. Combined with the safe-distance retreat on RECON, the Scout almost never gets caught in a brawl.
+- Strategic role: the eyes of the fleet (WW2 carrier scout / WC Arrow). Send it on RECON to a suspected enemy carrier sector — first-contact and arrival triggers do the rest. Pair with Stealth Fighter (Scout pings, Stealth Fighter picks off the wounded hull).
 
 ## Fighter Wing
 

@@ -117,6 +117,11 @@ const ENGAGE_PROFILE: Dictionary = {
 	# range), break out perpendicular under 600 px so the destroyer doesn't
 	# slip into cannon brawl distance where its long-lance salvo is wasted.
 	"DESTROYER": {"kind": "kite", "kite_range": 1100.0, "break_dist": 600.0},
+	# Scout standoff — orbit at 0.85 × detect_range (1000 → 850 px), well
+	# outside cannon (260) and missile (660) range. Cannon is last-resort
+	# defensive. Break perpendicular under 500 px so a chaser closing inside
+	# the safety bubble pushes the Scout out before it gets caught.
+	"SCOUT": {"kind": "kite", "kite_range": 850.0, "break_dist": 500.0},
 }
 
 # Formation slots for small-craft wings flying as a flight of N. Slot 0 is the
@@ -354,6 +359,12 @@ class TUnit:
 	# drains normally.
 	var flak_charges: int = 0
 
+	# Scout RECON-arrival ping latch. Records the patrol_center the Scout has
+	# already pinged on RECON arrival. When the order is reissued to a new
+	# point, the latch flips and the next arrival rearms the trigger (still
+	# gated by ping_charges, so at most one ping per sortie regardless).
+	var scout_recon_pinged_for: Vector2 = Vector2.INF
+
 	# Fighter passive Split-S — one charge per sortie. AI auto-fires when a
 	# missile-lock or sustained tail-chase trips the trigger. While active
 	# (splits_until > _mission_time) turn_rate × FIGHTER_SPLITS_TURN_MUL,
@@ -472,6 +483,14 @@ var _jump_flashes: Array = [] # [{pos, ttl, life}] — F8 jump-in flash
 var _pings: Array = []
 const PING_RADIUS   := 1500.0
 const PING_DURATION := 4.0
+
+# Scout passive Ping — mission-only state. _scout_seen_capitals is the
+# first-contact ledger (enemy_id → true) so the Scout pings at most once per
+# capital ever. Cleared on _setup_battle / _setup_mission start.
+var _scout_seen_capitals: Dictionary = {}
+# Distance to RECON patrol_center under which "arrival" fires (the sweep zone
+# entered for the first time on a fresh RECON order).
+const SCOUT_RECON_ARRIVE_DIST := 500.0
 
 # Heavy Fighter Dive Boost — speed multiplier and burn duration.
 const DIVE_MULT     := 1.6
@@ -2250,6 +2269,61 @@ func _try_fire_scout_ping_for(u: TUnit) -> void:
 	queue_redraw()
 
 
+# Scout passive ping triggers. Three OR'd gates, all consume the wing's single
+# ping_charges (first to fire wins). Caller passes the SCOUT wing leader.
+# AUTO-PING stance gates auto-fire (default ON; flip via [V] to hold).
+func _try_passive_scout_ping(scout: TUnit) -> void:
+	if scout == null or scout.team != 0 or not scout.is_wing:
+		return
+	if scout.unit_type != "SCOUT" or scout.hull <= 0.0 or scout.docked:
+		return
+	if scout.ping_charges <= 0:
+		return
+	if not _stance_on(scout, "AUTO-PING"):
+		return
+	# Trigger A — first-contact with an enemy capital not previously seen.
+	# A capital inside the scout's detect_range that isn't in the ledger
+	# trips the ping, then is added to the ledger so it never re-fires.
+	var dr2: float = scout.detect_range * scout.detect_range
+	for eid: int in _visible_enemy_ids:
+		if not (eid in _units):
+			continue
+		var u: TUnit = _units[eid]
+		if u.hull <= 0.0 or u.docked:
+			continue
+		if not _is_capital_target(u):
+			continue
+		if _scout_seen_capitals.has(u.id):
+			continue
+		if scout.position.distance_squared_to(u.position) > dr2:
+			continue
+		_scout_seen_capitals[u.id] = true
+		_try_fire_scout_ping_for(scout)
+		return
+	# Trigger B — RECON sweep arrival at a fresh patrol_center.
+	if scout.order == WingOrder.RECON:
+		var dest: Vector2 = scout.patrol_center
+		if dest != scout.scout_recon_pinged_for \
+				and scout.position.distance_to(dest) <= SCOUT_RECON_ARRIVE_DIST:
+			scout.scout_recon_pinged_for = dest
+			_try_fire_scout_ping_for(scout)
+			return
+	# Trigger C — forced retreat from a SCOUT_SAFE_DIST breach. Paint the
+	# threat as a parting gift before turning tail. Only fires while on
+	# RECON order (the order that triggers the safe-distance retreat).
+	if scout.order == WingOrder.RECON:
+		var sd2: float = SCOUT_SAFE_DIST * SCOUT_SAFE_DIST
+		for eid2: int in _visible_enemy_ids:
+			if not (eid2 in _units):
+				continue
+			var e: TUnit = _units[eid2]
+			if e.hull <= 0.0 or e.docked:
+				continue
+			if scout.position.distance_squared_to(e.position) <= sd2:
+				_try_fire_scout_ping_for(scout)
+				return
+
+
 # Heavy Fighter Dive Boost. Spends one dive_charges on the leader and stamps
 # dive_until + speed_mul on every live craft of the wing — the whole flight
 # accelerates together. Expiry handled at the top of _process per craft.
@@ -3549,6 +3623,11 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 	# missile-lock break stamp on every craft so the flight breaks together.
 	if wing.unit_type == "FIGHTER":
 		_try_passive_split_s(wing, delta)
+	# Scout passive ping triggers — first-contact, RECON arrival, retreat.
+	# Order-agnostic for first-contact (always tick); the RECON-specific
+	# triggers gate on order inside the helper.
+	if wing.unit_type == "SCOUT":
+		_try_passive_scout_ping(wing)
 	match wing.order:
 		WingOrder.ESCORT:
 			if _carrier_id in _units:
@@ -3657,13 +3736,15 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 			_steer_toward(wing, dest, delta)
 
 		WingOrder.RECON:
-			# Wide sweep; RECON wings retreat when spotted enemy gets too close
+			# Wide sweep; Scout / Stealth Fighter both retreat when a spotted
+			# enemy gets too close — the RECON order is the safe-distance
+			# sweep, and both airframes were documented as honoring it.
 			wing.patrol_angle = fmod(wing.patrol_angle + delta * 0.4, TAU)
 			var sweep_dest := wing.patrol_center + Vector2(
 				cos(wing.patrol_angle), sin(wing.patrol_angle)
 			) * 400.0
 			_steer_toward(wing, sweep_dest, delta)
-			if wing.unit_type == "RECON":
+			if wing.unit_type == "RECON" or wing.unit_type == "SCOUT":
 				for eid: int in _visible_enemy_ids:
 					if not (eid in _units):
 						continue
