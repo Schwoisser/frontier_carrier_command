@@ -28,7 +28,7 @@ Capitals have per-airframe blip functions (`_blip_player_carrier`, `_blip_enemy_
 
 ## Coordinate Conventions
 
-- **World space** — units of pixels; `WORLD_W = 7000`, `WORLD_H = 5000`. All spawn positions and unit `position` fields use world space.
+- **World space** — units of pixels; `WORLD_W = 19800`, `WORLD_H = 14140`. All spawn positions and unit `position` fields use world space.
 - **Screen space** — viewport pixels (1280×720 logical). Convert via `w2s(world_pos) -> screen_pos` and `s2w(screen_pos) -> world_pos`.
 - **Camera** — `cam_pos` is the world-space center of the viewport; `cam_zoom` scales world→screen. Both apply in `w2s` / `s2w`.
 - **SVG space** — nose-up authoring convention, +x right of nose. Mapped via `_svg_pt`.

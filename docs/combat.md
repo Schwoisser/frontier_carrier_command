@@ -196,7 +196,7 @@ Enemy units are hidden unless detected by a friendly unit within its `detect_ran
 
 ## Hazards
 
-Each mission scatters 2–4 **nebulas** and 1–3 **asteroid fields** across the tactical arena. Spawn corridors at both ends (player side `x < 1300`, enemy side mirrored at `x > WORLD_W - 1300`) are kept clear so neither carrier deploys inside a hazard. Generated in `_spawn_hazards()`, stored in `_hazards: Array` as dicts (`{kind, center, radius, ...}`). Mission-only — not persisted.
+Each mission scatters 2–4 **nebulas** and 1–3 **asteroid fields** across the tactical arena. Spawn corridors at both ends (player side `x < 3680`, enemy side mirrored at `x > WORLD_W - 3680`) are kept clear so neither carrier deploys inside a hazard. Generated in `_spawn_hazards()`, stored in `_hazards: Array` as dicts (`{kind, center, radius, ...}`). Mission-only — not persisted.
 
 - **Nebulas** — irregular gas-cloud blobs (union of overlapping circles). Affect detection per the Fog of War section above. `_in_nebula(pos)` is the lookup.
 - **Asteroid fields** — circular regions of small dot blips. Capitals (player carrier, escort wings FRIGATE/DESTROYER/CRUISER, enemy frigate/destroyer/cruiser/carrier — checked by `_is_capital`) get a strong repulsion push in `_apply_hazard_pushback` whenever they enter the field's radius (+`ASTEROID_PUSH_MARGIN`). Small craft are unimpeded. **Siege Mode cannot be activated while the cruiser is inside an asteroid field** — `_try_fire_siege_mode` rejects the activation (prints `SIEGE BLOCKED — CLEAR ASTEROID FIELD`, no charge spent). Stage clear of fields before pressing [Y].

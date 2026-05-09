@@ -11,8 +11,8 @@ Control surfaces, HUD layout, panels, and audio for the in-mission tactical view
 
 ## World
 
-- `WORLD_W = 7000`, `WORLD_H = 5000`. All spawn positions use these constants; no hardcoded coordinates.
-- Default camera zoom: `0.45` (`cam_zoom` initial). Reduced from 0.75 to fit the larger arena.
+- `WORLD_W = 19800`, `WORLD_H = 14140` — 8× the previous arena area (~2.83× linear). Sensor and weapon ranges are unchanged, so the bigger map gives more empty space to maneuver between contacts; spawn-anchor offsets (carrier corridor, retreat JP, BATTLE lines, hazard exclusion zone) scaled by ~2.83× to keep formation footprints proportional.
+- Default camera zoom: `0.16` (`cam_zoom` initial) — scaled from `0.45` so the initial view shows roughly the same fraction of the map as before. `ZOOM_MIN = 0.045` lets the player zoom out far enough to fit the entire map in view.
 
 ## Camera Controls
 
@@ -21,7 +21,7 @@ Control surfaces, HUD layout, panels, and audio for the in-mission tactical view
 | WASD or arrow keys      | Pan camera (`PAN_SPEED = 480 px/s`, scaled by `1/cam_zoom` so feel stays constant) |
 | Right-click on empty space + drag | Free-pan (no inertia); release reverts to standard cursor |
 | Mouse wheel up          | Zoom in × 1.12 (clamp `ZOOM_MAX = 2.8`) |
-| Mouse wheel down        | Zoom out × 1.12 (clamp `ZOOM_MIN = 0.22`) |
+| Mouse wheel down        | Zoom out × 1.12 (clamp `ZOOM_MIN = 0.045` — fits the full map at max zoom-out) |
 
 Right-click is hit-test gated on press: over a friendly wing it opens the order rosette immediately (see `wings-overview.md` § Wing Orders); over an enemy unit it toggles the inspect tooltip; over empty space it begins a camera pan-drag.
 
