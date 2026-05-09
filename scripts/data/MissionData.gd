@@ -38,6 +38,8 @@ enum MissionType {
 #     CARRIER_STRIKE / STRIKE use 1 for crippled-but-escaped (half score,
 #     missions_succeeded NOT incremented). RELIEVE survivor reinforcement reads tier == 2.
 #     SWEEP full-clear → 2 grants an intel reveal on the target sector.
+#     ESCORT_RESUPPLY grades on transport delivery: 0=all lost / fail,
+#     1–3=delivered transport count (partial credit at 1–2, full at 3).
 @export var is_critical: bool = false
 @export var archetype: int = 0
 @export var outcome_tier: int = 0
