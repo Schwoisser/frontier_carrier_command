@@ -195,6 +195,31 @@ const ENEMY_WING_RTB_HULL := 0.30
 const CARRIER_DRIFT_TRIGGER_RANGE := 1900.0  # ~ attack_range × 1.05 + buffer
 const CARRIER_DRIFT_MIN_DIST      := 1500.0  # below this distance, push harder
 
+# Player Carrier — Auto-Broadside posture. While anchored (no waypoint) the
+# carrier rotates to put a heavy enemy capital on its beam, then buffs the
+# port/starboard cannons. Only port and starboard slots get the buff (arc
+# centred at ±π/2); fore/aft slots are unaffected.
+const BROADSIDE_TRIGGER_RANGE := 720.0   # max broadside cannon range
+const BROADSIDE_RANGE_MUL     := 1.2
+const BROADSIDE_CD_MUL        := 0.7
+const BROADSIDE_DAMAGE_MUL    := 1.3
+# `broadside_until` is renewed every tick the threat persists; the posture
+# auto-cancels this many seconds after the last renewal (target died, slipped
+# arc, or new waypoint issued).
+const BROADSIDE_RENEW_TTL     := 0.5
+
+# Player Carrier — Auto-PD-Curtain. Once-per-mission defensive bubble. Trips
+# when ≥ PD_BUBBLE_TRIGGER_MISSILES enemy missiles or ≥ PD_BUBBLE_TRIGGER_TORPS
+# enemy torpedoes are tracking the carrier within PD_BUBBLE_TRIGGER_RANGE.
+# While the bubble is up every enemy projectile inside PD_BUBBLE_RADIUS rolls
+# PD_BUBBLE_INTERCEPT_PCT per `_advance_projectiles` tick to be neutralised.
+const PD_BUBBLE_RADIUS           := 600.0
+const PD_BUBBLE_DURATION         := 5.0
+const PD_BUBBLE_TRIGGER_RANGE    := 800.0
+const PD_BUBBLE_TRIGGER_MISSILES := 4
+const PD_BUBBLE_TRIGGER_TORPS    := 1
+const PD_BUBBLE_INTERCEPT_PCT    := 0.6
+
 # ---------------------------------------------------------------------------
 # Wing orders
 # ---------------------------------------------------------------------------
@@ -258,6 +283,21 @@ class TUnit:
 	# trigger fires every ready wing simultaneously; subsequent launches fall
 	# back to the standard ENEMY_LAUNCH_INTERVAL trickle.
 	var first_wave_fired: bool = false
+
+	# Player Carrier — Auto-Broadside posture. While `broadside_until` is in
+	# the future, port/starboard cannons fire under buffed range/cd/damage so
+	# long as the threat stays in beam arc. Renewed each tick that the carrier
+	# is anchored (no waypoint) and a heavy enemy capital sits in the broadside
+	# envelope. Mission-only.
+	var broadside_until:     float = -1.0
+	var broadside_target_id: int   = -1
+
+	# Player Carrier — Auto-PD-Curtain. One-shot defensive bubble that auto-
+	# deploys when missile/torpedo saturation crosses a threshold. While
+	# `pd_bubble_until` is in the future every enemy projectile inside
+	# PD_BUBBLE_RADIUS rolls a per-tick intercept. Mission-only.
+	var pd_bubble_charges: int   = 0
+	var pd_bubble_until:   float = -1.0
 
 	# Ordnance — depleted per attack; 0 on irrelevant types
 	var missiles:   int = 0   # scout, fighter, heavy_fighter
@@ -3012,6 +3052,9 @@ func _spawn_carrier() -> void:
 	u.attack_range = 160.0
 	u.detect_range = 200.0
 	u.initial_hull = u.hull
+	# One PD-curtain charge per mission. Reset implicitly — fresh TUnit per
+	# spawn means no save/load coupling needed.
+	u.pd_bubble_charges = 1
 	_populate_weapons(u)
 	_units[u.id] = u
 	_carrier_id = u.id
@@ -3660,12 +3703,135 @@ func _move_npc_capital(unit: TUnit, delta: float) -> void:
 	_capital_ai_step(unit, delta, 1)
 
 
+# True when the weapon's arc_center is within ~3° of port (-π/2) or starboard
+# (+π/2). Used by the broadside-buff hooks to single out the two beam cannons
+# without depending on their array index, which differs by hull class.
+func _is_broadside_slot(w: Dictionary) -> bool:
+	var ac: float = float(w.get("arc_center", 0.0))
+	return absf(absf(ac) - PI / 2.0) < 0.05
+
+
+# True iff the attacker is the player carrier mid-broadside-posture and the
+# weapon being evaluated is one of its beam slots. Mirrors the Cruiser siege
+# conditional pattern used at the firing/range/damage sites.
+func _broadside_buff_active(attacker: TUnit, w: Dictionary) -> bool:
+	if attacker.team != 0 or not attacker.is_carrier:
+		return false
+	if attacker.broadside_until <= _mission_time:
+		return false
+	return _is_broadside_slot(w)
+
+
+# Locate the heaviest enemy capital inside BROADSIDE_TRIGGER_RANGE that the
+# carrier can actually fight (visible to the player team via fog). Ties break
+# closest-first. Returns null if nothing qualifies.
+func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
+	var r2 := BROADSIDE_TRIGGER_RANGE * BROADSIDE_TRIGGER_RANGE
+	var best: TUnit = null
+	var best_score := INF
+	for u: TUnit in _units.values():
+		if u.team != 1 or u.hull <= 0.0 or u.docked:
+			continue
+		if not _is_capital(u):
+			continue
+		if not _visible_enemy_ids.has(u.id):
+			continue
+		var d2 := carrier.position.distance_squared_to(u.position)
+		if d2 > r2:
+			continue
+		# Heaviest first, then nearest. Class weights mirror the bomber's
+		# capital-preference table: carrier 1 (best target), frigate 5.
+		var w_class := 5
+		match u.unit_type:
+			"carrier":         w_class = 1
+			"support_carrier": w_class = 2
+			"cruiser":         w_class = 3
+			"destroyer":       w_class = 4
+			"frigate":         w_class = 5
+		var score := float(w_class) * 1e6 + d2
+		if score < best_score:
+			best_score = score
+			best = u
+	return best
+
+
+# Auto-Broadside posture — when the carrier is anchored and a heavy enemy
+# capital sits in the broadside envelope, rotate to put the threat on the
+# closer beam (port or starboard) and renew `broadside_until`. Returns true
+# if the broadside heading override took the tick (caller should skip the
+# default coast-to-stop), false to fall back to the default behaviour.
+func _try_carrier_broadside(carrier: TUnit, delta: float) -> bool:
+	var threat := _carrier_broadside_threat(carrier)
+	if threat == null:
+		carrier.broadside_target_id = -1
+		return false
+	carrier.broadside_target_id = threat.id
+	carrier.broadside_until = _mission_time + BROADSIDE_RENEW_TTL
+	# Pick the closer beam — whichever side requires less rotation. desired
+	# heading puts the threat at +PI/2 (starboard) or -PI/2 (port) in carrier-
+	# local space, i.e. carrier's facing is perpendicular to the threat axis.
+	var to_threat := (threat.position - carrier.position).angle()
+	var port_face := wrapf(to_threat + PI / 2.0, -PI, PI)
+	var stbd_face := wrapf(to_threat - PI / 2.0, -PI, PI)
+	var err_p := absf(wrapf(port_face - carrier.facing, -PI, PI))
+	var err_s := absf(wrapf(stbd_face - carrier.facing, -PI, PI))
+	var desired := port_face if err_p <= err_s else stbd_face
+	carrier.facing = _rotate_toward(carrier.facing, desired, carrier.turn_rate * delta)
+	# Hold position — broadside posture is anchored. Coast to a stop the same
+	# way the no-waypoint default does.
+	carrier.velocity = carrier.velocity.move_toward(Vector2.ZERO, carrier.accel * delta)
+	carrier.position += carrier.velocity * delta
+	return true
+
+
+# Auto-PD-Curtain trigger scan. Counts inbound enemy missiles and torpedoes
+# whose target is the carrier and that sit inside PD_BUBBLE_TRIGGER_RANGE.
+# Once the threshold is crossed, consumes a charge and stamps the bubble.
+func _try_carrier_pd_curtain(carrier: TUnit) -> void:
+	if carrier.pd_bubble_charges <= 0:
+		return
+	if carrier.pd_bubble_until > _mission_time:
+		return
+	if _projectiles.is_empty():
+		return
+	var trigger_r2 := PD_BUBBLE_TRIGGER_RANGE * PD_BUBBLE_TRIGGER_RANGE
+	var missiles := 0
+	var torps := 0
+	for p: Dictionary in _projectiles:
+		if int(p.get("team", 0)) != 1:
+			continue
+		if int(p.get("target_id", -1)) != carrier.id:
+			continue
+		if Vector2(p["pos"]).distance_squared_to(carrier.position) > trigger_r2:
+			continue
+		match String(p.get("kind", "")):
+			"missile": missiles += 1
+			"torpedo": torps += 1
+	if missiles >= PD_BUBBLE_TRIGGER_MISSILES or torps >= PD_BUBBLE_TRIGGER_TORPS:
+		carrier.pd_bubble_charges -= 1
+		carrier.pd_bubble_until = _mission_time + PD_BUBBLE_DURATION
+		_notif("PD CURTAIN ENGAGED", 2.5)
+
+
 func _move_carrier(carrier: TUnit, delta: float) -> void:
+	# PD curtain auto-fire — order-agnostic. Triggers on projectile saturation
+	# regardless of waypoint state.
+	_try_carrier_pd_curtain(carrier)
 	if carrier.waypoints.is_empty():
+		# Auto-Broadside posture override. With no waypoint and a heavy enemy
+		# capital in the broadside envelope, the carrier rotates to put the
+		# threat on its beam. Falls through to the default coast-to-stop when
+		# nothing qualifies.
+		if _try_carrier_broadside(carrier, delta):
+			return
+		carrier.broadside_target_id = -1
 		# No waypoint — coast to a stop instead of drifting forever.
 		carrier.velocity = carrier.velocity.move_toward(Vector2.ZERO, carrier.accel * delta)
 		carrier.position += carrier.velocity * delta
 		return
+	# Issuing a waypoint cancels the broadside posture. Renewing only happens
+	# inside the no-waypoint branch above.
+	carrier.broadside_target_id = -1
 	var target: Vector2 = carrier.waypoints[0]
 	var diff := target - carrier.position
 	var dist := diff.length()
@@ -4731,6 +4897,10 @@ func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
 	# Cruiser Siege Mode extends every weapon's effective reach.
 	if attacker.siege_until > _mission_time:
 		rng *= CAP_SIEGE_RANGE_MUL
+	# Player Carrier Auto-Broadside — beam cannons reach further while the
+	# posture is active and a beam threat is locked.
+	if _broadside_buff_active(attacker, w):
+		rng *= BROADSIDE_RANGE_MUL
 	var rng2: float  = rng * rng
 	var arc_c: float = float(w["arc_center"])
 	var arc_h: float = float(w["arc_half"])
@@ -4783,6 +4953,9 @@ func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
 		cd_next *= CAP_SURGE_CD_MUL
 	if attacker.siege_until > _mission_time:
 		cd_next *= CAP_SIEGE_CD_MUL
+	# Player Carrier Auto-Broadside — beam cannons reload faster.
+	if _broadside_buff_active(attacker, w):
+		cd_next *= BROADSIDE_CD_MUL
 	w["cd"] = cd_next
 	# Cloak decloak-on-fire — firing any weapon while cloaked stamps a brief
 	# decloak window. After CLOAK_DECLOAK_DURATION the unit re-cloaks (provided
@@ -4860,6 +5033,9 @@ func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
 	# Cruiser Siege Mode boosts every damage roll while anchored.
 	if attacker.siege_until > _mission_time:
 		dmul *= CAP_SIEGE_DAMAGE_MUL
+	# Player Carrier Auto-Broadside — beam cannons hit harder while anchored.
+	if _broadside_buff_active(attacker, w):
+		dmul *= BROADSIDE_DAMAGE_MUL
 	var bias: float = _bias_for_target(w, defender)
 	var att_roll: float = randf() * attacker.attack_power * _skill_mult(attacker) * dmul * bias
 	return att_roll * DAMAGE_SCALE
@@ -5078,11 +5254,28 @@ func _lead_intercept(start: Vector2, proj_speed: float,
 func _advance_projectiles(delta: float) -> void:
 	if _projectiles.is_empty():
 		return
+	# Player Carrier PD curtain — every active bubble rolls a per-tick
+	# intercept against any enemy missile/torpedo inside its radius. Resolved
+	# before homing/impact so an intercepted projectile costs no more cycles.
+	var pd_carrier: TUnit = null
+	if _carrier_id in _units:
+		var pc: TUnit = _units[_carrier_id]
+		if pc.hull > 0.0 and pc.pd_bubble_until > _mission_time:
+			pd_carrier = pc
 	var alive: Array = []
 	for p: Dictionary in _projectiles:
 		p["ttl"] = float(p["ttl"]) - delta
 		if p["ttl"] <= 0.0:
 			continue
+		# PD intercept roll. Only enemy guided ordnance threatens the carrier.
+		if pd_carrier != null and int(p.get("team", 0)) == 1:
+			var pkind := String(p.get("kind", ""))
+			if pkind == "missile" or pkind == "torpedo":
+				var ppos: Vector2 = p["pos"]
+				if ppos.distance_squared_to(pd_carrier.position) \
+						<= PD_BUBBLE_RADIUS * PD_BUBBLE_RADIUS:
+					if randf() < PD_BUBBLE_INTERCEPT_PCT:
+						continue
 		var pos: Vector2 = p["pos"]
 		var vel: Vector2 = p["vel"]
 		var speed: float = float(p["speed"])
