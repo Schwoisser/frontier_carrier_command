@@ -251,6 +251,9 @@ class TUnit:
 	# toward the convoy tally and yields no debit/score contribution.
 	var variant:         String  = ""
 	var is_decoy:        bool    = false
+	# RELIEVE missions designate one ally as the "critical" ship — spawns at
+	# 25% hull as the urgent triage focus.
+	var is_critical_ally: bool   = false
 
 	# Lazy-baked per-unit constants. Both depend purely on flags / unit_type
 	# (set at spawn, never mutated), so we compute once on first read and reuse.
@@ -474,6 +477,17 @@ const _ENEMY_TYPE_TO_CLASS := {
 	"cruiser":         "cruisers",
 	"support_carrier": "support_carriers",
 	"carrier":         "carriers",
+}
+
+# RELIEVE wounded-start critical-ally pick order — heaviest hull first.
+# Highest-rank ally in the spawn list is tagged is_critical_ally and starts at
+# 25% hull; ties break first-spawned-wins via stable scan order.
+const _RELIEVE_CRITICAL_RANK := {
+	"carrier":         5,
+	"support_carrier": 4,
+	"cruiser":         3,
+	"destroyer":       2,
+	"frigate":         1,
 }
 
 # Friendly NPC capital losses during BATTLE missions — reported back via
@@ -4521,9 +4535,9 @@ func _finish() -> void:
 			and _mission and _mission.mission_type == MissionData.MissionType.RECON:
 		WarStateManager.mark_scanned(sector_idx)
 	# LOGISTIC_STRIKE — stall the sector's production for the next war tick(s).
-	# Applied *before* return_to_base ticks the war state so the upcoming
-	# tick(s) are the ones that get skipped. Tier 3 (full convoy wipe) doubles
-	# the debit; tier 2 lands the standard 1-tick stall; tiers 0–1 grant none.
+	# Tier 3 (full convoy wipe) doubles the debit; tier 2 lands the standard
+	# 1-tick stall; tiers 0–1 grant none. Applied *before* return_to_base
+	# ticks the war state so the upcoming tick(s) are the ones skipped.
 	if sector_idx >= 0 and is_logistic_strike:
 		var debit_ticks: int = 0
 		match _mission.outcome_tier:
@@ -4531,6 +4545,23 @@ func _finish() -> void:
 			2: debit_ticks = 1
 		if debit_ticks > 0:
 			WarStateManager.apply_production_debit(sector_idx, debit_ticks)
+	# RELIEVE outcome — set the tier and, on success, feed surviving NPC capitals
+	# back into the sector's friendly_fleet so a successful relief entrenches the
+	# sector. Counted by unit_type from team-0 NPC capitals still alive at
+	# mission end (excludes the player carrier and player capital wings).
+	if _mission and _mission.mission_type == MissionData.MissionType.RELIEVE:
+		_mission.outcome_tier = 2 if _mission_state == "success" else 0
+		if sector_idx >= 0 and _mission_state == "success":
+			var by_class: Dictionary = {}
+			for u: TUnit in _units.values():
+				if not u.is_npc_capital or u.hull <= 0.0:
+					continue
+				if not _ENEMY_TYPE_TO_CLASS.has(u.unit_type):
+					continue
+				var k: String = _ENEMY_TYPE_TO_CLASS[u.unit_type]
+				by_class[k] = int(by_class.get(k, 0)) + 1
+			if not by_class.is_empty():
+				WarStateManager.apply_friendly_reinforcement(sector_idx, by_class)
 	GameManager.return_to_base(final_hull, sector_idx,
 		_enemy_killed_by_class.duplicate(),
 		_friendly_killed_by_class.duplicate())   # also sets hull → 1.0
@@ -6623,10 +6654,18 @@ func _spawn_relieve() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
 
+	# Wounded-start triage RNG — seeded from the sector index alone so replays of
+	# the same sector show consistent triage state but different sectors feel
+	# fresh. Kept separate from `rng` (which seeds positions) so adding/removing
+	# wounding logic doesn't shift formation jitter.
+	var triage_rng := RandomNumberGenerator.new()
+	triage_rng.seed = hash(_mission.target_sector_idx if _mission else 11)
+
 	# Friendly NPC line — mid-arena, formed up.
 	var ffleet: Dictionary = _mission.friendly_fleet_snapshot if _mission else {}
 	var fx := WORLD_W * 0.55
 	var fy := WORLD_H * 0.5
+	var allies: Array = []
 	for entry in [
 		["carriers",         fx - 150.0, fy, 120.0],
 		["support_carriers", fx -  75.0, fy, 150.0],
@@ -6648,7 +6687,26 @@ func _spawn_relieve() -> void:
 				ftype = "support_carrier"
 			else:
 				ftype = fkey.rstrip("s")
-			_new_npc_friendly(ftype, pos, rng)
+			allies.append(_new_npc_friendly(ftype, pos, rng))
+
+	# Wounded-start state — allies are already engaged and bloodied. Most spawn
+	# at 40–85% hull; one designated "critical" ally spawns at 25%. Critical pick
+	# = highest-class ally (carrier > support_carrier > cruiser > destroyer >
+	# frigate); ties broken by spawn order (first spawned wins).
+	var critical_idx: int = -1
+	var critical_rank: int = -1
+	for i in allies.size():
+		var rank: int = int(_RELIEVE_CRITICAL_RANK.get(allies[i].unit_type, 0))
+		if rank > critical_rank:
+			critical_rank = rank
+			critical_idx = i
+	for i in allies.size():
+		var u: TUnit = allies[i]
+		if i == critical_idx:
+			u.hull = 0.25
+			u.is_critical_ally = true
+		else:
+			u.hull = triage_rng.randf_range(0.4, 0.85)
 
 	# Enemy line — pushed forward into the friendly formation. Already in
 	# detect range, so they spawn straight into pursue/attack. Primary target

@@ -28,12 +28,13 @@ enum MissionType {
 @export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
 # Shared mission hooks — populated by MissionGenerator / TacticalView for
-# Phase-2 per-mission tweaks. Default values keep legacy behaviour untouched.
+# per-mission tweaks. Default values keep legacy behaviour untouched.
 #   is_critical: set by MissionGenerator._try_critical_defend
 #   archetype: generic per-mission subtype slot (each mission interprets locally; 0 = default)
 #   outcome_tier: written by TacticalView before _finish — 0=fail, 1=partial, 2=full success.
-#     CARRIER_STRIKE uses 1 when the enemy carrier escaped but the escort was crushed
-#     (half score, missions_succeeded NOT incremented).
+#     CARRIER_STRIKE uses 1 when the carrier escaped but the escort was crushed
+#     (half score, missions_succeeded NOT incremented). RELIEVE survivor
+#     reinforcement reads tier == 2.
 @export var is_critical: bool = false
 @export var archetype: int = 0
 @export var outcome_tier: int = 0
