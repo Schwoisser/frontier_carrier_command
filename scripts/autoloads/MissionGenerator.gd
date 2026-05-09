@@ -489,7 +489,9 @@ func _try_escort_resupply(sectors: Array, hq_idx: int) -> MissionData:
 
 
 func _try_intercept(sectors: Array, hq_idx: int) -> MissionData:
-	# Contested sector adjacent to friendly with enemy frigates probing
+	# Contested sector adjacent to friendly with enemy frigates probing.
+	# Pure-frigate composition only — sectors that include destroyers fall
+	# through to SWEEP, sharpening the SWEEP/INTERCEPT identity split.
 	var best_idx := -1
 	var best_score := 0.0
 	for i in sectors.size():
@@ -500,6 +502,9 @@ func _try_intercept(sectors: Array, hq_idx: int) -> MissionData:
 			continue
 		var frigates: int = s.enemy_fleet.get("frigates", 0)
 		if frigates == 0:
+			continue
+		var destroyers: int = s.enemy_fleet.get("destroyers", 0)
+		if destroyers > 0:
 			continue
 		var score := float(frigates) * float(s.strategic_value)
 		if score > best_score:
