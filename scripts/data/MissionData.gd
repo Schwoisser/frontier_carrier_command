@@ -27,6 +27,11 @@ enum MissionType {
 @export var enemy_fleet_snapshot: Dictionary = {}  # what intel shows in the sector
 @export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
+# Mission outcome grade — set by TacticalView at mission end. 0 = fail/baseline,
+# 2 = full success. Reserved 1 for partial outcomes (out of scope here). Read by
+# follow-up systems (e.g. RELIEVE survivor reinforcement).
+@export var outcome_tier: int = 0
+
 
 func type_label() -> String:
 	match mission_type:
