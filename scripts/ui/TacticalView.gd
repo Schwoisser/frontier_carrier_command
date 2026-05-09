@@ -552,6 +552,22 @@ const FRIGATE_PICKET_DISTANCE         := 280.0
 const STEALTH_CLOAK_TRIGGER_MIN := 700.0
 const STEALTH_CLOAK_TRIGGER_MAX := 1200.0
 
+# Gunship passive Flak Cloud — saturation triggers. The B-17 gunner pulls his
+# own trigger when the swarm closes:
+#   A. enemy swarm — at least GUNSHIP_FLAK_ENEMY_THRESHOLD visible enemies
+#      (any class) sit within GUNSHIP_FLAK_ENEMY_RADIUS px of the gunship.
+#   B. inbound missile — at least one enemy missile sits within
+#      GUNSHIP_FLAK_MISSILE_RADIUS px of the gunship or its protectee.
+# AUTO-FLAK stance gates the auto-fire (default ON; flip via [V] to hold).
+const GUNSHIP_FLAK_ENEMY_THRESHOLD := 3
+const GUNSHIP_FLAK_ENEMY_RADIUS    := 500.0
+const GUNSHIP_FLAK_MISSILE_RADIUS  := 250.0
+# Anchored Screen — when a protectee (player carrier, NPC capital, Bomber,
+# Heavy Fighter) sits inside SCREEN_RADIUS, the gunship orbits at ORBIT_RADIUS
+# instead of pursuing distant threats. Omni cannons project regardless.
+const GUNSHIP_SCREEN_RADIUS        := 400.0
+const GUNSHIP_SCREEN_ORBIT_RADIUS  := 180.0
+
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
 # (impassable to capitals, traversable by small craft). Mission-only state.
 # Schema:
@@ -2550,6 +2566,74 @@ func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
 	_try_fire_cloak_for(leader)
 
 
+# Gunship passive Flak Cloud trigger. Two saturation conditions, OR'd:
+#   A. enemy swarm — count visible team-1 units inside GUNSHIP_FLAK_ENEMY_RADIUS
+#      of the gunship; trigger at >= GUNSHIP_FLAK_ENEMY_THRESHOLD.
+#   B. inbound missile — any enemy missile inside GUNSHIP_FLAK_MISSILE_RADIUS of
+#      the gunship or its current protectee triggers immediately.
+# AUTO-FLAK stance gates auto-fire (default ON; flip via [V] to hold).
+func _try_passive_flak_cloud(gunship: TUnit) -> void:
+	if gunship == null or gunship.team != 0 or not gunship.is_wing:
+		return
+	if gunship.unit_type != "GUNSHIP" or gunship.hull <= 0.0 or gunship.docked:
+		return
+	if gunship.flak_charges <= 0:
+		return
+	if not _stance_on(gunship, "AUTO-FLAK"):
+		return
+	# Trigger A — enemy swarm inside flak radius.
+	var er2: float = GUNSHIP_FLAK_ENEMY_RADIUS * GUNSHIP_FLAK_ENEMY_RADIUS
+	var n_enemies: int = 0
+	for eid: int in _visible_enemy_ids:
+		if not (eid in _units):
+			continue
+		var u: TUnit = _units[eid]
+		if u.hull <= 0.0 or u.docked:
+			continue
+		if gunship.position.distance_squared_to(u.position) <= er2:
+			n_enemies += 1
+			if n_enemies >= GUNSHIP_FLAK_ENEMY_THRESHOLD:
+				_try_fire_flak_cloud_for(gunship)
+				return
+	# Trigger B — inbound missile near the gunship or its protectee.
+	var protectee: TUnit = _gunship_protectee(gunship)
+	var mr2: float = GUNSHIP_FLAK_MISSILE_RADIUS * GUNSHIP_FLAK_MISSILE_RADIUS
+	for p: Dictionary in _projectiles:
+		if String(p.get("kind", "")) != "missile":
+			continue
+		if int(p.get("team", -1)) == gunship.team:
+			continue
+		var pos: Vector2 = p["pos"]
+		if gunship.position.distance_squared_to(pos) <= mr2:
+			_try_fire_flak_cloud_for(gunship)
+			return
+		if protectee != null and protectee.position.distance_squared_to(pos) <= mr2:
+			_try_fire_flak_cloud_for(gunship)
+			return
+
+
+# Gunship protectee picker. Returns the nearest valid friendly inside
+# GUNSHIP_SCREEN_RADIUS. Eligible: player carrier, NPC capital, Bomber wing,
+# Heavy Fighter wing. Returns null when no protectee is in range — the gunship
+# falls through to standard escort/engage behaviour.
+func _gunship_protectee(gunship: TUnit) -> TUnit:
+	var sr2: float = GUNSHIP_SCREEN_RADIUS * GUNSHIP_SCREEN_RADIUS
+	var best: TUnit = null
+	var best_d2: float = INF
+	for u: TUnit in _units.values():
+		if u == gunship or u.team != gunship.team or u.hull <= 0.0 or u.docked:
+			continue
+		var eligible: bool = u.is_carrier or u.is_npc_capital \
+			or (u.is_wing and (u.unit_type == "BOMBER" or u.unit_type == "HEAVY_FIGHTER"))
+		if not eligible:
+			continue
+		var d2: float = gunship.position.distance_squared_to(u.position)
+		if d2 <= sr2 and d2 < best_d2:
+			best = u
+			best_d2 = d2
+	return best
+
+
 func _try_delete_waypoint(screen_pos: Vector2) -> bool:
 	var hit_r: float = 14.0 / cam_zoom
 	# Check selected wing waypoints first
@@ -3315,11 +3399,34 @@ func _move_carrier(carrier: TUnit, delta: float) -> void:
 func _move_wing(wing: TUnit, delta: float) -> void:
 	if wing.docked:
 		return
+	# Gunship passive Flak Cloud — order-agnostic trigger. Saturation conditions
+	# (enemy swarm or inbound missile) can fire any frame, not only when a
+	# threat is being engaged. Ticking here covers ESCORT idle and PATROL.
+	if wing.unit_type == "GUNSHIP":
+		_try_passive_flak_cloud(wing)
 	match wing.order:
 		WingOrder.ESCORT:
 			if _carrier_id in _units:
 				var carrier: TUnit = _units[_carrier_id]
 				var threat: TUnit = _nearest_enemy_to_carrier(carrier, ESCORT_THREAT_RANGE)
+				if wing.unit_type == "GUNSHIP":
+					# Anchored Screen — orbit the protectee at SCREEN_ORBIT_RADIUS
+					# even when a threat exists. Omni cannons fire from the orbit
+					# arc; the flak passive handles burst defence. Falls through
+					# to standard pursuit only when no protectee is in range.
+					var protectee: TUnit = _gunship_protectee(wing)
+					if protectee != null:
+						wing.patrol_angle = fmod(
+							wing.patrol_angle + delta * 0.9, TAU
+						)
+						var orbit_dest: Vector2 = protectee.position + Vector2(
+							cos(wing.patrol_angle), sin(wing.patrol_angle)
+						) * GUNSHIP_SCREEN_ORBIT_RADIUS
+						_steer_toward(wing, orbit_dest, delta)
+						return
+					if threat != null:
+						_engage_target(wing, threat, delta)
+						return
 				if threat != null:
 					_engage_target(wing, threat, delta)
 				elif wing.unit_type == "FRIGATE":
@@ -3950,6 +4057,12 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	# closes under cloak; the torpedo + missile fire when range allows.
 	if wing.unit_type == "RECON":
 		_try_stealth_dagger_cloak(wing, target)
+	# Gunship passive Flak Cloud — saturation-driven; checks global state
+	# (visible enemies + inbound missiles), not the engagement target. Trigger
+	# fires whenever the swarm/missile gate trips, regardless of whether
+	# pursuit or anchored screen drives positioning.
+	if wing.unit_type == "GUNSHIP":
+		_try_passive_flak_cloud(wing)
 	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.
