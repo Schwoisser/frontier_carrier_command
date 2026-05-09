@@ -196,6 +196,7 @@ func _try_critical_defend(sectors: Array, hq_idx: int) -> MissionData:
 	m.mission_type       = MissionData.MissionType.DEFEND
 	m.target_sector_idx  = best_idx
 	m.difficulty         = _ratio_to_difficulty(worst_ratio)
+	m.is_critical        = true
 	m.primary_objective  = "Hold %s against enemy advance" % s.sector_name
 	m.secondary_objective = "Protect HQ approach corridor"
 	m.generated_reason   = "Enemy forces closing on HQ. This sector must hold."
