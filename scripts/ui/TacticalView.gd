@@ -4141,7 +4141,16 @@ func _check_mission() -> void:
 
 		MissionData.MissionType.BATTLE:
 			if _all_enemies_dead():
+				if _mission:
+					_mission.outcome_tier = 2
 				_end_mission("ENEMY FLEET DESTROYED", true)
+			elif _all_npc_friendlies_dead():
+				# Mirror RELIEVE's NPC-line failure: if every team-0 NPC
+				# capital we spawned dies, the front has collapsed and the
+				# carrier withdraws.
+				if _mission:
+					_mission.outcome_tier = 0
+				_end_mission("FLEET BROKEN — TACTICAL WITHDRAWAL", false)
 
 		MissionData.MissionType.RELIEVE:
 			if _all_enemies_dead():
@@ -6194,33 +6203,83 @@ func _spawn_recon(fleet: Dictionary) -> void:
 		u.search_repath_timer = rng.randf_range(0.0, 4.0)
 
 
+# BATTLE archetype values (mirror MissionGenerator._try_battle classification):
+#   BATTLE_MIXED_SCRAP (0) — fallback layout, mid-arena clash
+#   BATTLE_CARRIER_DUEL (1) — both sides field a full carrier; long-range stage
+#       so each carrier can launch its hangar before the lines meet. Primary
+#       target is forced to the enemy carrier.
+#   BATTLE_CRUISER_LINE (2) — no carriers, both sides ≥ 2 cruisers. Capitals
+#       stack abreast (perpendicular to engagement axis) with frigates pushed
+#       forward 400 px as outriders. Mid-range opening.
+const BATTLE_MIXED_SCRAP := 0
+const BATTLE_CARRIER_DUEL := 1
+const BATTLE_CRUISER_LINE := 2
+
 func _spawn_battle() -> void:
 	# Fleet-on-fleet engagement. Enemies anchor on the right side (their usual
 	# spawn corridor); friendly NPC capitals from the sector's friendly_fleet
 	# stage in a forward line ahead of the carrier. The carrier and player
-	# wings fly in from the left as normal.
+	# wings fly in from the left as normal. Archetype tweaks the layout —
+	# CARRIER_DUEL widens the gap so carriers can launch first; CRUISER_LINE
+	# stacks capitals abreast for a broadside engagement.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 7))
+
+	var archetype: int = _mission.archetype if _mission else BATTLE_MIXED_SCRAP
 
 	# Enemy side — same layout as _spawn_enemy_fleet, primary = first capital.
 	var efleet := _cap_battle_fleet(_mission.enemy_fleet_snapshot if _mission \
 		else {"cruisers": 1, "destroyers": 2, "frigates": 2})
-	var ex := WORLD_W - 600.0
+
+	# Per-archetype anchor x. CARRIER_DUEL pushes the enemy carrier far back so
+	# both sides have time to launch their hangars before contact.
+	var ex: float
+	match archetype:
+		BATTLE_CARRIER_DUEL:
+			ex = WORLD_W * 0.85
+		_:
+			ex = WORLD_W - 600.0
 	var ey := WORLD_H * 0.5
 	var primary_set := false
-	for entry in [
-		["carriers",         ex + 150.0, ey, 120.0],
-		["support_carriers", ex +  75.0, ey, 150.0],
-		["cruisers",         ex,         ey, 180.0],
-		["destroyers",       ex - 300.0, ey, 280.0],
-		["frigates",         ex - 550.0, ey, 400.0],
-	]:
+	# Layout entries: [class_key, anchor_x, anchor_y, row_spread_y]
+	# CRUISER_LINE flips to a broadside formation — capitals abreast on a
+	# perpendicular line at the anchor x, frigates pushed 400 px forward as
+	# outriders. Other archetypes use the legacy column layout (capitals near
+	# the anchor, frigates trailing rear). row_spread_y controls the
+	# perpendicular gap between same-class siblings.
+	var enemy_layout: Array
+	if archetype == BATTLE_CRUISER_LINE:
+		enemy_layout = [
+			["carriers",         ex,         ey, 240.0],
+			["support_carriers", ex,         ey, 240.0],
+			["cruisers",         ex,         ey, 240.0],
+			["destroyers",       ex - 200.0, ey, 240.0],
+			["frigates",         ex - 400.0, ey, 320.0],   # outriders ahead of the line
+		]
+	else:
+		# Legacy MIXED_SCRAP / CARRIER_DUEL column layout. row_spread_y is 200
+		# everywhere here (matches the pre-archetype hard-coded value).
+		enemy_layout = [
+			["carriers",         ex + 150.0, ey, 200.0],
+			["support_carriers", ex +  75.0, ey, 200.0],
+			["cruisers",         ex,         ey, 200.0],
+			["destroyers",       ex - 300.0, ey, 200.0],
+			["frigates",         ex - 550.0, ey, 200.0],
+		]
+	# Track every enemy carrier we mint so we can force-launch their hangars
+	# in CARRIER_DUEL — we override the normal trigger-range gate so wings are
+	# in the air at t=0 instead of waiting for the player line to close.
+	var enemy_carriers: Array = []   # Array[TUnit] — plain Array because TUnit is an inner class
+	# CARRIER_DUEL forces the carrier itself to be the primary target —
+	# overrides the default "first capital spawned wins primary" pick.
+	var force_primary_carrier := (archetype == BATTLE_CARRIER_DUEL)
+	for entry in enemy_layout:
 		var count: int = efleet.get(entry[0], 0)
 		for i in count:
 			var spread := float(i) - float(count - 1) * 0.5
 			var pos := Vector2(
 				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
+				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
 			)
 			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
 			var ekey: String = entry[0]
@@ -6232,10 +6291,20 @@ func _spawn_battle() -> void:
 			var u := _new_enemy(etype, pos, rng)
 			u.ai_state = "advance"   # close the gap and engage the friendly line
 			u.is_aggressive = true
-			if not primary_set:
+			if etype == "carrier":
+				enemy_carriers.append(u)
+			# Default primary pick: first capital. CARRIER_DUEL skips this so
+			# the carrier itself can claim the slot below.
+			if not primary_set and not force_primary_carrier:
 				u.is_primary_target = true
 				_primary_id = u.id
 				primary_set = true
+	# CARRIER_DUEL: promote the (first) enemy carrier to primary target.
+	if force_primary_carrier and not enemy_carriers.is_empty():
+		var carrier: TUnit = enemy_carriers[0]
+		carrier.is_primary_target = true
+		_primary_id = carrier.id
+		primary_set = true
 	if not primary_set:
 		var u := _new_enemy("cruiser", Vector2(ex, ey), rng)
 		u.ai_state = "advance"
@@ -6243,24 +6312,42 @@ func _spawn_battle() -> void:
 		u.is_primary_target = true
 		_primary_id = u.id
 
-	# Friendly NPC line — staged ahead of carrier corridor (x ~1700 onwards).
+	# Friendly NPC line — staged ahead of carrier corridor (x ~1900 default).
 	var ffleet: Dictionary = _cap_battle_fleet(
 		_mission.friendly_fleet_snapshot if _mission else {})
-	var fx := 1900.0
+	var fx: float
+	match archetype:
+		BATTLE_CARRIER_DUEL:
+			fx = WORLD_W * 0.15
+		_:
+			fx = 1900.0
 	var fy := WORLD_H * 0.5
-	for entry in [
-		["carriers",         fx - 150.0, fy, 120.0],
-		["support_carriers", fx -  75.0, fy, 150.0],
-		["cruisers",         fx,         fy, 180.0],
-		["destroyers",       fx + 250.0, fy, 240.0],
-		["frigates",         fx + 500.0, fy, 320.0],
-	]:
+	var friendly_layout: Array
+	if archetype == BATTLE_CRUISER_LINE:
+		friendly_layout = [
+			["carriers",         fx,         fy, 240.0],
+			["support_carriers", fx,         fy, 240.0],
+			["cruisers",         fx,         fy, 240.0],
+			["destroyers",       fx + 200.0, fy, 240.0],
+			["frigates",         fx + 400.0, fy, 320.0],   # outriders ahead of the line
+		]
+	else:
+		# Legacy MIXED_SCRAP / CARRIER_DUEL column layout. row_spread_y = 200
+		# matches the pre-archetype hard-coded value.
+		friendly_layout = [
+			["carriers",         fx - 150.0, fy, 200.0],
+			["support_carriers", fx -  75.0, fy, 200.0],
+			["cruisers",         fx,         fy, 200.0],
+			["destroyers",       fx + 250.0, fy, 200.0],
+			["frigates",         fx + 500.0, fy, 200.0],
+		]
+	for entry in friendly_layout:
 		var count: int = ffleet.get(entry[0], 0)
 		for i in count:
 			var spread := float(i) - float(count - 1) * 0.5
 			var pos := Vector2(
 				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
+				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
 			)
 			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
 			var fkey: String = entry[0]
@@ -6270,6 +6357,34 @@ func _spawn_battle() -> void:
 			else:
 				ftype = fkey.rstrip("s")
 			_new_npc_friendly(ftype, pos, rng)
+
+	# CARRIER_DUEL: force every enemy carrier to launch its full hangar at
+	# t=0 instead of waiting for the standard trigger-range gate. The player
+	# carrier (NPC carrier on the friendly side, if any) is left alone — its
+	# hangar runs on its own schedule.
+	if archetype == BATTLE_CARRIER_DUEL:
+		for carrier: TUnit in enemy_carriers:
+			_force_launch_enemy_hangar(carrier)
+
+
+# Force-launch every docked wing on an enemy carrier immediately. Used by
+# BATTLE_CARRIER_DUEL so both fleets meet with their hangars in the air.
+func _force_launch_enemy_hangar(parent: TUnit) -> void:
+	if parent.hull <= 0.0:
+		return
+	# Walk every wing leader (craft_idx == 0) parented to this carrier and
+	# launch the whole flight via the existing launch path.
+	var leaders: Array = []   # Array[TUnit] — plain Array because TUnit is an inner class
+	for u: TUnit in _units.values():
+		if u.team == 1 and u.is_wing and u.craft_idx == 0 \
+				and u.parent_id == parent.id \
+				and u.docked and u.hull > 0.0 and u.dock_timer <= 0.0:
+			leaders.append(u)
+	for wing: TUnit in leaders:
+		_launch_enemy_wing(wing)
+	# Subsequent launches (if hangar is somehow refilled) follow the normal
+	# cadence; reset cooldown so the next natural launch isn't double-gated.
+	parent.launch_cooldown = ENEMY_LAUNCH_INTERVAL
 
 
 # Per-side ship cap on BATTLE missions. Sector fleets can climb past 40 in

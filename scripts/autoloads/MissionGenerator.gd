@@ -292,6 +292,20 @@ func _try_battle(sectors: Array, _hq_idx: int) -> MissionData:
 	m.recommended_wings  = ["Bombers", "Heavy Fighters", "Fighters", "Gunships"]
 	m.enemy_fleet_snapshot    = s.enemy_fleet.duplicate()
 	m.friendly_fleet_snapshot = s.friendly_fleet.duplicate()
+	# BATTLE archetype classification — feeds _spawn_battle layout:
+	#   1 = CARRIER_DUEL — both sides have a full carrier
+	#   2 = CRUISER_LINE — no carriers, both sides have ≥ 2 cruisers
+	#   0 = MIXED_SCRAP  — fallback (current default layout)
+	var f_carriers: int = int(s.friendly_fleet.get("carriers", 0))
+	var e_carriers: int = int(s.enemy_fleet.get("carriers", 0))
+	var f_cruisers: int = int(s.friendly_fleet.get("cruisers", 0))
+	var e_cruisers: int = int(s.enemy_fleet.get("cruisers", 0))
+	if f_carriers >= 1 and e_carriers >= 1:
+		m.archetype = 1
+	elif f_carriers == 0 and e_carriers == 0 and f_cruisers >= 2 and e_cruisers >= 2:
+		m.archetype = 2
+	else:
+		m.archetype = 0
 	return m
 
 
