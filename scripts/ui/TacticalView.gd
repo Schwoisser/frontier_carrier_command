@@ -106,7 +106,14 @@ const ENEMY_WING_DEF_MUL := 0.95
 #   { "kind": "kite", "kite_range": float, "break_dist": float } — orbit at
 #     kite_range; if the attacker is closer than break_dist, break perpendicular
 #     to extend back out before re-engaging.
-const ENGAGE_PROFILE: Dictionary = {}
+const ENGAGE_PROFILE: Dictionary = {
+	# Cruiser standoff posture — kite at 0.95 × longest cannon range (CAP_CANNON_HEAVY
+	# = 880 px → 836 px) instead of charging into brawling distance. Outside this
+	# ring the cruiser closes; inside break_dist (just over half the kite range)
+	# it backs off perpendicular. Held the cruiser inside siege envelope reach
+	# (1.4× = 1232 px) so the auto-siege trigger can find capital density.
+	"CRUISER": {"kind": "kite", "kite_range": 836.0, "break_dist": 460.0},
+}
 
 # Formation slots for small-craft wings flying as a flight of N. Slot 0 is the
 # leader; followers steer to leader.position + perp*sx - fwd*sy each frame
@@ -515,6 +522,11 @@ const CAP_SIEGE_DURATION   := 8.0
 const CAP_SIEGE_RANGE_MUL  := 1.4
 const CAP_SIEGE_DAMAGE_MUL := 1.5
 const CAP_SIEGE_CD_MUL     := 0.6
+
+# Passive Siege Mode auto-trigger — minimum count of capital targets (or the
+# primary mission target) inside the siege envelope before the AI commits its
+# 8s anchored bombardment window.
+const CRUISER_SIEGE_TARGET_THRESHOLD := 2
 
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
 # (impassable to capitals, traversable by small craft). Mission-only state.
@@ -2333,6 +2345,41 @@ func _try_fire_siege_mode_for(u: TUnit) -> void:
 	queue_redraw()
 
 
+# Cruiser passive Siege Mode trigger. Counts visible capital targets (and the
+# primary mission target) inside the siege envelope; commits the 8s anchored
+# bombardment when the count reaches CRUISER_SIEGE_TARGET_THRESHOLD. The
+# AUTO-SIEGE stance gates the auto-fire (default ON; flip via [V] to suppress).
+# _try_fire_siege_mode_for handles the asteroid-field block — an aborted call
+# does not consume the charge.
+func _try_passive_siege(cruiser: TUnit) -> void:
+	if cruiser == null or cruiser.team != 0 or not cruiser.is_wing:
+		return
+	if cruiser.unit_type != "CRUISER" or cruiser.hull <= 0.0:
+		return
+	if cruiser.siege_charges <= 0 or cruiser.siege_until > _mission_time:
+		return
+	if not _stance_on(cruiser, "AUTO-SIEGE"):
+		return
+	var siege_range: float = _max_weapon_range(cruiser) * CAP_SIEGE_RANGE_MUL
+	var sr2: float = siege_range * siege_range
+	var n := 0
+	for eid: int in _visible_enemy_ids:
+		if not (eid in _units):
+			continue
+		var u: TUnit = _units[eid]
+		if u.hull <= 0.0 or u.docked:
+			continue
+		var counts: bool = _is_capital(u) or u.id == _primary_id
+		if not counts:
+			continue
+		if cruiser.position.distance_squared_to(u.position) <= sr2:
+			n += 1
+			if n >= CRUISER_SIEGE_TARGET_THRESHOLD:
+				break
+	if n >= CRUISER_SIEGE_TARGET_THRESHOLD:
+		_try_fire_siege_mode_for(cruiser)
+
+
 func _try_delete_waypoint(screen_pos: Vector2) -> bool:
 	var hit_r: float = 14.0 / cam_zoom
 	# Check selected wing waypoints first
@@ -3691,6 +3738,11 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	# inside trigger range, or extend already done).
 	if wing.unit_type == "HEAVY_FIGHTER" and _try_hf_dive_strike(wing, target, delta):
 		return
+	# Cruiser passive Siege Mode — opportunistic auto-trigger before movement
+	# dispatch. Doesn't consume the move (siege only changes state); standoff
+	# kite profile still drives positioning.
+	if wing.unit_type == "CRUISER":
+		_try_passive_siege(wing)
 	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.
