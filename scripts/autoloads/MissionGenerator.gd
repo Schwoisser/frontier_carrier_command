@@ -347,9 +347,29 @@ func _try_strike(sectors: Array, hq_idx: int) -> MissionData:
 	m.difficulty         = mini(4, 1 + s.enemy_fleet.get("cruisers", 0)
 		+ s.enemy_fleet.get("support_carriers", 0)
 		+ s.enemy_fleet.get("destroyers", 0))
+	# Posture roll — deterministic per target sector so a re-rolled mission set
+	# offers the same intel for the same sector. 50% ADVANCE, 25% REPAIRING,
+	# 25% WITHDRAWING. TacticalView keys behaviour off m.archetype during spawn.
+	var posture_rng := RandomNumberGenerator.new()
+	posture_rng.seed = hash(best_idx)
+	var roll: float = posture_rng.randf()
+	if roll < 0.50:
+		m.archetype = 0   # ADVANCE — default, target closes on the carrier
+	elif roll < 0.75:
+		m.archetype = 1   # REPAIRING — target anchored, escorts orbit close
+	else:
+		m.archetype = 2   # WITHDRAWING — target sprints for the far edge
 	m.primary_objective  = "Destroy enemy capital ships in %s" % s.sector_name
-	m.secondary_objective = "Suppress point defence"
-	m.generated_reason   = "Enemy heavies in %s are shelling forward positions." % s.sector_name
+	match m.archetype:
+		1:
+			m.secondary_objective = "Strike before repairs complete — target is anchored"
+			m.generated_reason   = "Enemy heavy in %s is laid up for repairs. Hit it before the bubble seals." % s.sector_name
+		2:
+			m.secondary_objective = "Cripple the runner — they're already breaking contact"
+			m.generated_reason   = "Enemy heavy in %s is bolting for the jump-out. Catch it before it escapes." % s.sector_name
+		_:
+			m.secondary_objective = "Suppress point defence"
+			m.generated_reason   = "Enemy heavies in %s are shelling forward positions." % s.sector_name
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Bombers", "Heavy Fighters", "Gunships"]
 	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()

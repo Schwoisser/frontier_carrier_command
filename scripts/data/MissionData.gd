@@ -30,11 +30,13 @@ enum MissionType {
 # Shared mission hooks — populated by MissionGenerator / TacticalView for
 # per-mission tweaks. Default values keep legacy behaviour untouched.
 #   is_critical: set by MissionGenerator._try_critical_defend
-#   archetype: generic per-mission subtype slot (each mission interprets locally; 0 = default)
+#   archetype: generic per-mission subtype slot (each mission interprets locally; 0 = default).
+#     STRIKE uses it as a posture seeded from hash(target_sector_idx):
+#       0 ADVANCE / 1 REPAIRING / 2 WITHDRAWING.
+#     BATTLE uses it as the layout key (0 MIXED_SCRAP / 1 CARRIER_DUEL / 2 CRUISER_LINE).
 #   outcome_tier: written by TacticalView before _finish — 0=fail, 1=partial, 2=full success.
-#     CARRIER_STRIKE uses 1 when the carrier escaped but the escort was crushed
-#     (half score, missions_succeeded NOT incremented). RELIEVE survivor
-#     reinforcement reads tier == 2.
+#     CARRIER_STRIKE / STRIKE use 1 for crippled-but-escaped (half score,
+#     missions_succeeded NOT incremented). RELIEVE survivor reinforcement reads tier == 2.
 @export var is_critical: bool = false
 @export var archetype: int = 0
 @export var outcome_tier: int = 0
