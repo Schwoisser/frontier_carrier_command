@@ -6298,10 +6298,11 @@ func _nodes_done() -> int:
 
 
 # RECON node reveal pass — runs every frame while scan is active. Hidden nodes
-# are surfaced by either:
-#   1. A friendly sensor lead (detect_range > 700 — Scout 1000 / Stealth Fighter
-#      800) crossing within its detect_range of the node, or
-#   2. An Active Ping ring whose centre is within PING_RADIUS of the node.
+# are surfaced by any of:
+#   1. Any friendly unit physically entering the node's scan radius (touch).
+#   2. A friendly sensor lead (detect_range > 700 — Scout 1000 / Stealth Fighter
+#      800) crossing within its detect_range of the node.
+#   3. An Active Ping ring whose centre is within PING_RADIUS of the node.
 # Reveal is permanent; once revealed, the small "?" cleared and the standard
 # scan-zone overlay draws.
 const SCAN_REVEAL_DETECT_THRESHOLD := 700.0
@@ -6312,14 +6313,19 @@ func _update_scan_node_reveals() -> void:
 		if bool(node.get("revealed", false)):
 			continue
 		var npos: Vector2 = node["center"]
+		var nradius: float = float(node.get("radius", SCAN_NODE_RADIUS))
 		var found := false
-		# Sensor-lead detection — only Scout-class detect ranges qualify (>700).
+		# Reveal triggers, in priority order:
+		#   1. Any friendly unit physically touching the node (within scan radius).
+		#   2. A sensor lead with detect_range > 700 (Scout / Stealth Fighter).
 		for u: TUnit in _units.values():
 			if u.team != 0 or u.hull <= 0.0 or u.docked:
 				continue
-			if u.detect_range <= SCAN_REVEAL_DETECT_THRESHOLD:
-				continue
-			if u.position.distance_to(npos) <= u.detect_range:
+			var d: float = u.position.distance_to(npos)
+			if d <= nradius:
+				found = true
+				break
+			if u.detect_range > SCAN_REVEAL_DETECT_THRESHOLD and d <= u.detect_range:
 				found = true
 				break
 		# Active Ping reveal — any live ping whose centre is within PING_RADIUS
