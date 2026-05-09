@@ -31,24 +31,32 @@ caps = {
 
 **Point carryover** — unspent points roll over via `SectorData.production_credit` so classes whose cost exceeds the per-tick budget are still reachable. Without carryover, SV1 sectors could never build destroyers (cost 2, budget 1) and no sector could ever build a carrier (cost 8, max SV is 5). Credit persists across save/load and is not reset on sector flip.
 
-**Production debit** — `SectorData.production_debit` is a counter of upcoming ticks during which the sector skips production entirely (no points added, none spent — but `production_credit` is preserved, so a saved-up cruiser purchase isn't wiped). LOGISTIC_STRIKE success calls `WarStateManager.apply_production_debit(sector_idx, 1)` before the war tick, so the very next tick is the one stalled. Decrement happens at the top of `_produce_for_sector`. Persisted in saves (v8+).
+**Production debit** — `SectorData.production_debit` is a counter of upcoming ticks during which the sector skips production entirely (no points added, none spent — but `production_credit` is preserved, so a saved-up cruiser purchase isn't wiped). LOGISTIC_STRIKE success calls `WarStateManager.apply_production_debit(sector_idx, N)` before the war tick, where `N` scales with mission outcome tier (1 tick for tier 2, 2 ticks for tier 3 — see Mission Types #7). Decrement happens at the top of `_produce_for_sector`. Persisted in saves (v8+).
 
 > *Pacing dial.* `production_points = strategic_value` (no `*2` multiplier) — bump the formula to slow/speed buildup. Each strategic sector regenerates at a known rate so the player can model time-to-rebuild after a campaign.
 
 **Migration** (`_migrate_to_front()`): donor-centric pass. Each non-contested sector donates at most one frigate plus (independently) at most one capital per tick to its highest-priority adjacent same-side target.
 
 - **Frigate flow** — donor picks the best adjacent target by priority: contested neighbour > same-side border sector under heavy push > same-side border sector. A "border sector" is a same-side sector with at least one enemy or contested neighbour, so frigates now reinforce the front *before* it goes contested. Donor sends at most one frigate per tick regardless of how many qualifying neighbours it has, so a donor adjacent to both a contested target and a border sector reinforces the contested one first.
-- **Capital relief** — independent of the frigate pass, when an adjacent same-side or contested neighbour is under heavy push (`enemy_strength ≥ 2.0 × friendly_strength` for friendly donors, mirrored for enemy donors via `CAPITAL_RELIEF_RATIO`), the donor sends one capital — cheapest available class first (destroyer before cruiser). **Carriers and support carriers never migrate** — they stay anchored at production sectors. One capital per donor per tick.
-- Only **frigates and {destroyer, cruiser}** ever flow. Contested sectors don't donate (they're consumed by the fight). Why: light units flow with pressure, and capitals only come unstuck under genuine relief stress — keeping the strategic decision "where to anchor capital production" load-bearing while still allowing emergency reinforcement of a collapsing front.
+- **Capital flow** — independent of the frigate pass, the donor sends one capital per tick to its highest-priority capital target. Priority: contested neighbour (always) > same-side neighbour under heavy push (`enemy_strength ≥ 2.0 × friendly_strength` for friendly donors, mirrored for enemy donors via `CAPITAL_RELIEF_RATIO`). Cheapest available class first (destroyer before cruiser). **Carriers and support carriers never migrate** — they stay anchored at production sectors. One capital per donor per tick. Why the unconditional contested pull: without it, contested sectors only ever accumulate frigates (capital relief almost never fires when the front is near-balanced), and BATTLE missions degenerate into frigate-only slugfests.
+- Only **frigates and {destroyer, cruiser}** ever flow. Contested sectors don't donate (they're consumed by the fight). Why: light units flow with pressure, and capitals migrate to where the fighting actually is — the strategic decision "where to anchor carrier production" stays load-bearing because carriers/support carriers don't move.
 - **Migration ceiling** (`_migration_ceiling()`) — production caps at `garrison_cap()`, but migration would otherwise pile units onto a target unboundedly (every neighbour donating one frigate per tick, every tick). Friendly/enemy targets are capped at exactly `garrison_cap[class]`; contested targets allow `MIGRATION_OVERFLOW_FACTOR = 2 ×` so a battlefront can still bulk up beyond peacetime garrison size during an active push. Without this, contested sectors accumulate hundreds of frigates over a long campaign.
 
 **Mission casualties** feed back via `WarStateManager.apply_mission_kills(sector_idx, killed)` (enemy losses) and `apply_friendly_losses(sector_idx, killed)` (NPC ally losses). Both are called from `GameManager.return_to_base(hull, sector_idx, enemy_killed, friendly_killed)` *before* the war tick. `TacticalView` increments `_enemy_killed_by_class` and `_friendly_killed_by_class` whenever a capital dies (mapped via `_ENEMY_TYPE_TO_CLASS` / `_FRIENDLY_TYPE_TO_CLASS`). Both dicts are stashed in `debrief_data` for DebriefScreen's stat rows.
 
 > RELIEVE and BATTLE missions in particular leak friendly capital deaths back into the sector strength, so playing recklessly with an allied fleet thins your war state.
 
-**Tick order** each war tick: `_produce_fleets` → `_migrate_to_front` → `_resolve_pressure` (flip eval) → `_recompute_supply_tier` → `_check_hq`.
+**Tick order** each war tick: `_produce_fleets` → `_migrate_to_front` → `_resolve_pressure` (flip eval) → `supply_credit` decay → `_recompute_supply_tier` → `_check_hq` → `_decay_intel_reveal`.
 
 `apply_mission_kills` / `apply_friendly_losses` call `_evaluate_flip` directly on the affected sector before the next war tick runs. A successful mission can therefore flip a sector before the production/migration pass — read this as "damage from your mission is settled first, then the global tick".
+
+**Shared mission hooks.** Beyond the casualty path above, `WarStateManager` exposes a small set of generic edits that mission resolution code can call from `TacticalView` / `GameManager.return_to_base`:
+
+- `apply_friendly_reinforcement(sector_idx, by_class)` — adds NPC capitals to a sector's `friendly_fleet`, recomputes strength, evaluates flip. Mirror of `apply_mission_kills`.
+- `apply_resupply_credit(delivered_count)` — bumps `supply_credit` by `delivered_count × 0.5` on ESCORT_RESUPPLY success; lifts the supply tier by one bracket while > 0; decays `1.0` per war tick.
+- `apply_intel_reveal(sector_idx, ticks)` — sets `intel_reveal[sector_idx] = max(existing, ticks)`. Per-tick decrement at the end of the war tick; entries hitting 0 are removed. Read via `is_sector_intel_revealed(sector_idx)`.
+
+These are the per-mission write surface for follow-up mission tweaks; `MissionData.is_critical` / `archetype` / `outcome_tier` are the per-mission read surface (set by `MissionGenerator` and mission resolution, read by spawn / debrief code).
 
 - Ticks fire on `return_to_base()` — tick count scales with carrier hull damage. Cliffs are intentional readable thresholds:
   - 90–100% hull → 1 tick
@@ -84,11 +92,34 @@ The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScree
 1. `CARRIER_STRIKE` — enemy carrier in adjacent enemy sector
 2. `DEFEND` (critical) — HQ-adjacent sector under heavy push
 3. `RELIEVE` — friendly/contested sector where allied fleet (≥ 2 capitals) is outnumbered ≥ 1.5×. **Fail condition**: every NPC capital dies. Surfaced in the briefing and on the debrief screen.
-4. `BATTLE` — adjacent contested sector with ≥ 2 capitals on each side; both fleets engage. **Win condition**: all enemy capitals destroyed. Friendly NPC casualties feed the war sim but don't decide the mission. **Per-side spawn cap** — `TacticalView._cap_battle_fleet()` limits each side to `BATTLE_FLEET_CAP = 40` ships, preserving capitals (heaviest first) and trimming frigates to fit; sectors that have stockpiled past the cap send only their spearhead. Survivors not in the engagement stay in the sector, untouched by mission casualties.
-5. `STRIKE` — enemy cruiser/support carrier in adjacent enemy sector
+4. `BATTLE` — adjacent contested sector with at least one **heavy capital** (cruiser / support carrier / carrier) on *each* side; both fleets engage. Frigate+destroyer-only contested sectors don't qualify — those compositions fall through to SWEEP / INTERCEPT / STRIKE so BATTLE always means a meaningful capital clash. Scoring weights heavy capitals × 100 over total ship count, so the capital-richest balanced sector wins selection. **Win condition**: all enemy capitals destroyed. Friendly NPC casualties feed the war sim but don't decide the mission. **Per-side spawn cap** — `TacticalView._cap_battle_fleet()` limits each side to `BATTLE_FLEET_CAP = 40` ships, preserving capitals (heaviest first) and trimming frigates to fit; sectors that have stockpiled past the cap send only their spearhead. Survivors not in the engagement stay in the sector, untouched by mission casualties.
+5. `STRIKE` — enemy cruiser/support carrier in adjacent enemy sector. The primary target rolls a **posture** at briefing time, seeded deterministically from `hash(target_sector_idx)` and stored in `MissionData.archetype` (50 / 25 / 25 weights):
+
+   - **0 ADVANCE** (default) — primary moves under standard capital AI; briefing reads as a forward push.
+   - **1 REPAIRING** — primary spawns anchored (`speed = 0`) and self-repairs at `Weapons.CAP_REPAIR_RATE = 0.4` hull/s via the existing `perk_damage_control` plumbing. Escorts orbit close. Briefing tags it as "anchored, strike before repairs complete".
+   - **2 WITHDRAWING** — primary spawns running for the enemy-side jump-out (`x = WORLD_W - STRIKE_JUMP_OUT_X`) at `STRIKE_WITHDRAW_SPEED_MUL = 1.2 ×` base speed (`strike_runner = true`). If it crosses the jump-out line untouched, mission **FAILS** with chip "TARGET ESCAPED" (`outcome_tier = 0`).
+
+   **Escape threshold** — applies to all three postures. The first time the primary's hull drops below `STRIKE_ESCAPE_HULL = 0.30`, it flips to runner mode (`strike_crippled = true`, `speed_mul = 1.2`) and steers for the enemy-side jump-out. If it reaches the line: **partial success** (`outcome_tier = 1`) — 50% score, no `missions_succeeded` increment, sector kill credit excludes the primary's class, chip "TARGET CRIPPLED — ESCAPED". Outright kill (`hull <= 0`) is **full success** (`outcome_tier = 2`).
+
+   Posture is applied only on `MissionType == STRIKE` in `_apply_strike_posture` (`TacticalView.gd`); CARRIER_STRIKE is unaffected.
 6. `SWEEP` — destroyer screen blocking advance (offensive — clear the pack to open a route)
-7. `LOGISTIC_STRIKE` — escorted enemy supply convoy in an adjacent enemy sector (`strategic_value ≥ 2`, no active production debit). Three transports run for the jump-out point under destroyer + frigate escort. **Win**: every transport destroyed before any escapes. **Effect on success**: `WarStateManager.apply_production_debit(sector_idx, 1)` stalls the sector's production for the next war tick.
-8. `ESCORT_RESUPPLY` — `supply_tier < 3`, corridor contested
+7. `LOGISTIC_STRIKE` — escorted enemy supply convoy in an adjacent enemy sector (`strategic_value ≥ 2`, no active production debit). Three transports run for the jump-out point under destroyer + frigate escort. **Mission ends** as soon as every transport is gone — destroyed *or* any transport reaches the jump-out point (no kill-them-all gate). The number of *real* (non-decoy) transports destroyed drives a tiered outcome ladder, written back as `MissionData.outcome_tier`:
+
+   | Destroyed | `outcome_tier` | Production debit | Score | `missions_succeeded` |
+   |---|---|---|---|---|
+   | 3 (all)  | 3 | `apply_production_debit(idx, 2)` | full + 20% bonus | +1 |
+   | 2        | 2 | `apply_production_debit(idx, 1)` | full reward      | +1 |
+   | 1        | 1 | none                              | half reward      | — |
+   | 0        | 0 | none                              | none             | — |
+
+   **Convoy composition** is driven by `MissionData.archetype`, set in `MissionGenerator._try_logistic_strike` from the target sector's `strategic_value`:
+
+   - `archetype = 0` (SV2)   — 3× plain transports.
+   - `archetype = 1` (SV3-4) — 1× HEAVY (2× hull, 0.7× speed) + 1× PLAIN + 1× FAST (1.4× speed).
+   - `archetype = 2` (SV5+)  — 1× HEAVY + 1× ARMED (rear L_CANNON for tail-chasers, ordnance "none") + 1× DECOY (visually identical to PLAIN, but `is_decoy = true` — killing it does NOT count toward the tier ladder).
+
+   Each spawned transport carries a `variant` string tag (`PLAIN` / `HEAVY` / `FAST` / `ARMED` / `DECOY`) surfaced in the inspect tooltip.
+8. `ESCORT_RESUPPLY` — `supply_tier < 3`, corridor contested. **Effect on success**: each delivered transport calls `WarStateManager.apply_resupply_credit(N)`, which adds `N × 0.5` to `supply_credit`. While `supply_credit > 0` the supply tier is lifted by one bracket (capped at 4); the credit decays by `1.0` per war tick (clamped to ≥ 0). Single-transport build today nudges +0.5; future 3-transport convoy will nudge +1.5.
 9. `INTERCEPT` — enemy frigates probing friendly border (defensive — swat the probe before it reaches HQ)
 10. `DEFEND` — any friendly sector losing ground
 11. `RECON` — three-node sensor sweep with hunter frigates (low-intel sector)
@@ -102,7 +133,7 @@ The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScree
 
 - **Auto-save** — `SaveManager.save_game()` is called from `GameManager.return_to_base()` after each mission's war tick.
 - **Auto-load** — explicit only. `MainMenu`'s LOAD GAME button calls `SaveManager.load_game()`. There is no auto-restore on app start; opening the game lands on MainMenu and the player chooses to start a new campaign or load.
-- **Format** — JSON, `SAVE_VERSION = 8`, path `user://save.json`. v1–v6 saves load leniently — missing fields fall back to sane defaults via `dict.get(key, default)`. Notable migrations: v5 saves load with `owned_variants = {}`; v6 and earlier saves have small-craft wings normalized to the fixed size of 5 on load (any wing below 5 with at least 1 surviving craft is bumped up free; wiped wings stay at 0); v7 and earlier load with `production_debit = 0` per sector. (v7 was reserved and never shipped.)
+- **Format** — JSON, `SAVE_VERSION = 9`, path `user://save.json`. v1–v6 and v8 saves load leniently — missing fields fall back to sane defaults via `dict.get(key, default)`. Notable migrations: v5 saves load with `owned_variants = {}`; v6 and earlier saves have small-craft wings normalized to the fixed size of 5 on load (any wing below 5 with at least 1 surviving craft is bumped up free; wiped wings stay at 0); v7 and earlier load with `production_debit = 0` per sector; v8 and earlier load with `supply_credit = 0.0` and `intel_reveal = {}` (the ESCORT_RESUPPLY logistics nudge and per-sector intel-reveal counter introduced in v9). (v7 was reserved and never shipped.)
 - **Covers** — `GameManager` fields (`carrier_class`, `carrier_hull_pct`, `missions_succeeded`, `fuel`, `rockets`, `torpedoes`, `munitions`, `score`, `owned_mods`, `owned_variants`); wings + pilots (incl. `weapon_choices`, `mods`, `perks`, `perk_picks_available`); all `WarStateManager` fields; full sector array. NOT covered (runtime-only): `deployed_wing_indices`, `reserve_wing_indices` — set by `LoadoutScreen` each mission, no save needed.
 
 ### Runtime-Only State (Not Persisted)

@@ -241,6 +241,12 @@ class TUnit:
 	# used by BATTLE missions. Patrol/pursue/attack the same way enemies do
 	# but seeks team-1 targets.
 	var is_npc_capital:  bool    = false
+	# LOGISTIC_STRIKE transport variant tag. "PLAIN" (archetype 0), or one of
+	# "HEAVY" / "FAST" / "ARMED" / "DECOY" for archetypes 1+. Decoys identical
+	# to PLAIN visually but worth nothing — destroying one does NOT count
+	# toward the convoy tally and yields no debit/score contribution.
+	var variant:         String  = ""
+	var is_decoy:        bool    = false
 
 	# Lazy-baked per-unit constants. Both depend purely on flags / unit_type
 	# (set at spawn, never mutated), so we compute once on first read and reuse.
@@ -2966,6 +2972,31 @@ func _logistic_transport_escape(transport: TUnit) -> void:
 	_notif("CONVOY ELEMENT JUMPED OUT", 2.5)
 
 
+# Resolve a LOGISTIC_STRIKE mission once every transport is gone (destroyed or
+# escaped). `destroyed_real` is the count of NON-DECOY transports the player
+# actually killed — decoys (archetype 2) don't count toward the tally.
+#
+# Outcome tier ladder (also surfaced in docs/strategic-layer.md § Mission Types
+# #7 and consumed by _finish for score / debit / missions_succeeded):
+#   3 — every real transport destroyed → 2-tick debit, full score + 20% bonus
+#   2 — 2 real transports destroyed    → 1-tick debit, full score
+#   1 — 1 real transport destroyed     → no debit, half score, no mission credit
+#   0 — none destroyed                 → no debit, no score, fail
+func _resolve_logistic_strike(destroyed_real: int) -> void:
+	var tier: int = clampi(destroyed_real, 0, 3)
+	if _mission:
+		_mission.outcome_tier = tier
+	match tier:
+		3:
+			_end_mission("CONVOY ANNIHILATED", true)
+		2:
+			_end_mission("CONVOY MAULED", true)
+		1:
+			_end_mission("CONVOY ESCAPED — PARTIAL HIT", false)
+		_:
+			_end_mission("CONVOY ESCAPED", false)
+
+
 # ---------------------------------------------------------------------------
 # Enemy hangar (Phase 2 — carrier-launched wings)
 # ---------------------------------------------------------------------------
@@ -4155,22 +4186,30 @@ func _check_mission() -> void:
 				if et.hull <= 0.0:
 					_end_mission("ESCORT TARGET DESTROYED", false)
 				elif et.position.distance_to(et.destination) < 70.0:
+					# Logistics nudge: each delivered transport bumps supply_credit
+					# and lifts the supply tier for a few ticks. Single-transport
+					# build today; follow-up agent will scale to a 3-transport convoy.
+					if mtype == MissionData.MissionType.ESCORT_RESUPPLY:
+						WarStateManager.apply_resupply_credit(1)
 					_end_mission("ESCORT SUCCESSFUL", true)
 
 		MissionData.MissionType.LOGISTIC_STRIKE:
-			# Mission resolves once every transport is gone — destroyed or
-			# escaped. Success requires zero escapes; any escapee flips to fail.
-			# Live count = transports still in _units with hull > 0; escaped
-			# entries have already been removed from _units in _logistic_transport_escape.
+			# Mission resolves once every transport is gone — destroyed OR
+			# escaped (any transport reaching jump-out ends the mission, no
+			# matter how many are still on the board). Outcome tier is driven
+			# by how many non-decoy transports were destroyed; see
+			# docs/strategic-layer.md § Mission Types #7.
 			var live: int = 0
+			var destroyed_real: int = 0
 			for tid in _logistic_transport_ids:
-				if tid in _units and (_units[tid] as TUnit).hull > 0.0:
-					live += 1
-			if live == 0:
-				if _logistic_escaped == 0:
-					_end_mission("CONVOY DESTROYED", true)
-				else:
-					_end_mission("CONVOY ESCAPED", false)
+				if tid in _units:
+					var t: TUnit = _units[tid]
+					if t.hull > 0.0:
+						live += 1
+					elif not t.is_decoy:
+						destroyed_real += 1
+			if live == 0 or _logistic_escaped > 0:
+				_resolve_logistic_strike(destroyed_real)
 
 
 func _finish() -> void:
@@ -4245,10 +4284,25 @@ func _finish() -> void:
 
 	# ── 3. Score ──────────────────────────────────────────────────────────
 	var score_gained := 0
+	var is_logistic_strike: bool = _mission != null \
+		and _mission.mission_type == MissionData.MissionType.LOGISTIC_STRIKE
 	if _mission_state == "success":
-		score_gained = 100 * (_mission.difficulty if _mission else 1)
+		var base_score: int = 100 * (_mission.difficulty if _mission else 1)
+		# LOGISTIC_STRIKE tier 3 (every real transport killed) earns +20%
+		# bonus; tier 2 lands the standard reward. Lower tiers route through
+		# the failure branch below for a partial / zero payout.
+		if is_logistic_strike and _mission.outcome_tier == 3:
+			score_gained = int(round(float(base_score) * 1.20))
+		else:
+			score_gained = base_score
 		GameManager.add_score(score_gained)
 		GameManager.missions_succeeded += 1
+	elif is_logistic_strike and _mission.outcome_tier == 1:
+		# Partial LOGISTIC_STRIKE — one transport killed but the rest got
+		# through. Half score, no mission-completion credit, no debit.
+		score_gained = int(round(float(100 * _mission.difficulty) * 0.5))
+		if score_gained > 0:
+			GameManager.add_score(score_gained)
 	elif _retreated:
 		# Tactical withdrawal: 50% of per-kill score, no mission completion.
 		var kill_total := 0
@@ -4268,12 +4322,17 @@ func _finish() -> void:
 	if sector_idx >= 0 and _mission_state == "success" \
 			and _mission and _mission.mission_type == MissionData.MissionType.RECON:
 		WarStateManager.mark_scanned(sector_idx)
-	# LOGISTIC_STRIKE success — stall the sector's production for the next
-	# war tick. Applied *before* return_to_base ticks the war state so the
-	# upcoming tick is the one that gets skipped.
-	if sector_idx >= 0 and _mission_state == "success" \
-			and _mission and _mission.mission_type == MissionData.MissionType.LOGISTIC_STRIKE:
-		WarStateManager.apply_production_debit(sector_idx, 1)
+	# LOGISTIC_STRIKE — stall the sector's production for the next war tick(s).
+	# Applied *before* return_to_base ticks the war state so the upcoming
+	# tick(s) are the ones that get skipped. Tier 3 (full convoy wipe) doubles
+	# the debit; tier 2 lands the standard 1-tick stall; tiers 0–1 grant none.
+	if sector_idx >= 0 and is_logistic_strike:
+		var debit_ticks: int = 0
+		match _mission.outcome_tier:
+			3: debit_ticks = 2
+			2: debit_ticks = 1
+		if debit_ticks > 0:
+			WarStateManager.apply_production_debit(sector_idx, debit_ticks)
 	GameManager.return_to_base(final_hull, sector_idx,
 		_enemy_killed_by_class.duplicate(),
 		_friendly_killed_by_class.duplicate())   # also sets hull → 1.0
@@ -5141,6 +5200,9 @@ func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
 		lines.append("STEALTH CAPABLE")
 	if unit.is_primary_target:
 		lines.append("PRIMARY TARGET")
+	# LOGISTIC_STRIKE transport variant tag (debug / convoy intel).
+	if unit.unit_type == "transport" and unit.variant != "":
+		lines.append("VARIANT %s" % unit.variant)
 
 	var pad  := 6.0
 	var lh   := 14.0
@@ -6459,8 +6521,17 @@ func _spawn_escort(is_resupply: bool) -> void:
 # LOGISTIC_STRIKE — enemy supply convoy crossing the sector. The transports
 # (team 1) move in column from a jump-in point on the right side toward a
 # jump-out point further along the same enemy edge, escorted by a destroyer
-# and a pair of frigates. Player must intercept and destroy every transport
-# before they jump out; partial success (any escapee) flips to failure.
+# and a pair of frigates.
+#
+# Tiered outcome (see docs/strategic-layer.md § Mission Types #7):
+# the mission ends as soon as every transport is gone (destroyed or escaped);
+# the count of destroyed non-decoy transports drives outcome_tier 0–3 and the
+# scaled production debit applied to the sector.
+#
+# Convoy composition is driven by `_mission.archetype`:
+#   0 — 3× PLAIN
+#   1 — 1× HEAVY  +  1× PLAIN +  1× FAST
+#   2 — 1× HEAVY  +  1× ARMED +  1× DECOY
 func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 13))
@@ -6475,12 +6546,23 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 
 	_logistic_transport_ids.clear()
 	_logistic_escaped = 0
-	var transport_n := 3
-	_logistic_initial_count = transport_n
-	for i in transport_n:
+
+	var archetype: int = _mission.archetype if _mission else 0
+	var variants: Array[String] = []
+	match archetype:
+		1:
+			variants.assign(["HEAVY", "PLAIN", "FAST"])
+		2:
+			variants.assign(["HEAVY", "ARMED", "DECOY"])
+		_:
+			variants.assign(["PLAIN", "PLAIN", "PLAIN"])
+	_logistic_initial_count = variants.size()
+
+	var dir := (exit - entry).normalized()
+	for i in variants.size():
+		var v: String = variants[i]
 		# Column stagger — first transport at the front, others trail behind.
 		var t: float = float(i) * 220.0
-		var dir := (exit - entry).normalized()
 		var pos := entry - dir * t
 		var u := TUnit.new()
 		u.id = _next_id; _next_id += 1
@@ -6498,8 +6580,45 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 		u.defense = 0.20   # evasion — convoy transport, light jink
 		u.attack_range = 0.0
 		u.detect_range = 0.0
+		u.variant = v
+		# Per-variant stat tweaks. ARMED also mounts a single rear-arc L_CANNON
+		# below; DECOY flags itself out of the kill tally.
+		match v:
+			"HEAVY":
+				u.hull = 2.0
+				u.initial_hull = 2.0
+				u.speed = 49.0    # 0.7×
+			"FAST":
+				u.speed = 98.0    # 1.4×
+			"ARMED":
+				# Rear cannon so the transport bites if a wing chases it on the
+				# tail. Mirrors the wing rear-turret pattern from WEAPONS_TABLE
+				# (see HEAVY_FIGHTER / BOMBER rear cannons). ordnance "none" —
+				# the transport doesn't drain carrier stores. attack_power must
+				# be > 0 for damage rolls to register.
+				u.attack_power = 0.5
+				u.attack_range = 240.0
+				u.detect_range = 500.0
+				u.weapons = [{
+					"kind":         "cannon",
+					"ordnance":     "none",
+					"arc_center":   PI,
+					"arc_half":     1.57080,   # ARC_REAR (180° total)
+					"range":        240.0,
+					"cd_max":       0.9,
+					"cd":           0.0,
+					"damage_mul":   0.5,
+					"bias_capital": 1.0,
+					"bias_fighter": 1.3,
+					"hp_x":         0.0,
+					"hp_y":         5.0,
+					"torpedo_turn_mul": 1.0,
+				}]
+			"DECOY":
+				u.is_decoy = true
 		_units[u.id] = u
 		_logistic_transport_ids.append(u.id)
+
 	# Tag the lead transport as the primary mission marker so the HUD points
 	# the player at the convoy.
 	if not _logistic_transport_ids.is_empty():

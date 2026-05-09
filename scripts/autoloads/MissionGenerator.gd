@@ -202,6 +202,7 @@ func _try_critical_defend(sectors: Array, hq_idx: int) -> MissionData:
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Fighters", "Gunships", "Heavy Fighters"]
 	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
+	m.is_critical        = true
 	return m
 
 
@@ -251,11 +252,15 @@ func _try_relieve(sectors: Array, _hq_idx: int) -> MissionData:
 
 
 func _try_battle(sectors: Array, _hq_idx: int) -> MissionData:
-	# Fleet-on-fleet engagement in a sector where both sides have meaningful
-	# forces. Friendly NPC capitals from the sector fight alongside the carrier;
-	# we win by destroying every enemy capital. Picks the most "balanced" sector
-	# so the battle isn't a foregone conclusion (max(min(F,E)) — i.e. max bound
-	# on the smaller side, so both fleets contribute).
+	# Fleet-on-fleet engagement in a sector where both sides have heavy capital
+	# presence. Friendly NPC capitals from the sector fight alongside the
+	# carrier; we win by destroying every enemy capital.
+	#
+	# Heavy capitals (cruiser / support carrier / carrier) must be present on
+	# both sides — frigate+destroyer-only contested sectors fall through so
+	# SWEEP / INTERCEPT / STRIKE handle the lower-tier composition instead of
+	# a 12-frigate slugfest. Score weights heavy capitals × 100 over total ship
+	# count, so capital-rich battles dominate selection.
 	var dists := _bfs_from_friendly(sectors)
 	var best_idx := -1
 	var best_score := 0
@@ -266,12 +271,13 @@ func _try_battle(sectors: Array, _hq_idx: int) -> MissionData:
 		# Reachable by carrier — adjacent to friendly space.
 		if dists[i] != 0 and dists[i] != 1:
 			continue
+		var f_heavy := _heavy_capital_count(s.friendly_fleet)
+		var e_heavy := _heavy_capital_count(s.enemy_fleet)
+		if f_heavy < 1 or e_heavy < 1:
+			continue
 		var f_total := _fleet_count(s.friendly_fleet)
 		var e_total := _fleet_count(s.enemy_fleet)
-		# Both sides need at least 2 capitals for the battle to be meaningful.
-		if f_total < 2 or e_total < 2:
-			continue
-		var score: int = mini(f_total, e_total)
+		var score: int = mini(f_heavy, e_heavy) * 100 + mini(f_total, e_total)
 		if score > best_score:
 			best_score = score
 			best_idx = i
@@ -405,6 +411,16 @@ func _try_logistic_strike(sectors: Array, _hq_idx: int) -> MissionData:
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Bombers", "Heavy Fighters", "Fighters"]
 	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
+	# Convoy archetype scales with sector value:
+	#   SV2     → 0  (3× plain transports)
+	#   SV3-4   → 1  (HEAVY + PLAIN + FAST mix)
+	#   SV5+    → 2  (HEAVY + ARMED + DECOY mix)
+	if s.strategic_value >= 5:
+		m.archetype = 2
+	elif s.strategic_value >= 3:
+		m.archetype = 1
+	else:
+		m.archetype = 0
 	return m
 
 
@@ -593,6 +609,16 @@ func _find_hq(sectors: Array) -> int:
 func _fleet_count(fleet: Dictionary) -> int:
 	var n := 0
 	for k in ["frigates", "destroyers", "cruisers", "support_carriers", "carriers"]:
+		n += int(fleet.get(k, 0))
+	return n
+
+
+# Heavy capitals = cruiser / support carrier / carrier. Used by BATTLE to
+# require a meaningful capital clash; frigates and destroyers don't qualify
+# (those compositions route to SWEEP / INTERCEPT instead).
+func _heavy_capital_count(fleet: Dictionary) -> int:
+	var n := 0
+	for k in ["cruisers", "support_carriers", "carriers"]:
 		n += int(fleet.get(k, 0))
 	return n
 

@@ -13,6 +13,17 @@ var war_tick_count: int = 0
 var campaign_seed: int = 0
 var campaign_size: int = 30      # number of sectors
 
+# Logistics nudge — accumulated by ESCORT_RESUPPLY success via
+# apply_resupply_credit(N). Decays by SUPPLY_CREDIT_DECAY each war tick (clamped
+# to >= 0) and lifts the supply tier by one bracket while > 0. Persisted in saves.
+var supply_credit: float = 0.0
+const SUPPLY_CREDIT_PER_DELIVERY := 0.5
+const SUPPLY_CREDIT_DECAY := 1.0
+
+# Per-sector intel reveal counter — sector_idx -> remaining war ticks. Set by
+# apply_intel_reveal(); decremented at the end of each war tick. Persisted.
+var intel_reveal: Dictionary = {}
+
 # Thresholds for sector control flip
 const FLIP_RATIO := 1.8          # attacker needs this multiple of strength to flip
 
@@ -34,6 +45,8 @@ func start_campaign(size: int, seed_val: int) -> void:
 	campaign_size = size
 	campaign_seed = seed_val
 	sectors = SectorMapGenerator.generate(size, seed_val)
+	supply_credit = 0.0
+	intel_reveal.clear()
 	_recompute_supply_tier()
 	print("[WarState] Campaign started — %d sectors, seed %d, supply tier %d"
 		  % [sectors.size(), seed_val, supply_tier])
@@ -45,8 +58,12 @@ func tick(times: int = 1) -> void:
 		_produce_fleets()
 		_migrate_to_front()
 		_resolve_pressure()
+		# Decay supply_credit once per tick before re-deriving the tier so the
+		# nudge ages out cleanly (clamped to >= 0).
+		supply_credit = maxf(0.0, supply_credit - SUPPLY_CREDIT_DECAY)
 		_recompute_supply_tier()
 		_check_hq()
+		_decay_intel_reveal()
 		emit_signal("war_tick_completed", war_tick_count)
 		print("[WarState] Tick %d — supply tier %d — friendly: %d / contested: %d / enemy: %d"
 			  % [war_tick_count, supply_tier,
@@ -107,6 +124,62 @@ func apply_production_debit(sector_idx: int, ticks: int) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
 		return
 	sectors[sector_idx].production_debit += ticks
+
+
+# Apply friendly NPC reinforcement to a sector — used by missions that bring
+# allied capitals onto the war state (e.g. follow-up agent's RELIEVE survivor
+# return). Mirrors apply_mission_kills / apply_friendly_losses so all war-state
+# edits flow through the same flip-eval funnel.
+func apply_friendly_reinforcement(sector_idx: int, by_class: Dictionary) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size():
+		return
+	var s: SectorData = sectors[sector_idx]
+	for k: String in by_class:
+		var have: int = int(s.friendly_fleet.get(k, 0))
+		var add: int = int(by_class[k])
+		if add <= 0:
+			continue
+		s.friendly_fleet[k] = have + add
+	s.recompute_strength()
+	_evaluate_flip(sector_idx)
+
+
+# Boost the supply nudge after a successful ESCORT_RESUPPLY. Each delivered
+# transport adds SUPPLY_CREDIT_PER_DELIVERY to supply_credit; the credit decays
+# by SUPPLY_CREDIT_DECAY per war tick. While > 0, _recompute_supply_tier lifts
+# the tier by one bracket.
+func apply_resupply_credit(delivered_count: int) -> void:
+	if delivered_count <= 0:
+		return
+	supply_credit += float(delivered_count) * SUPPLY_CREDIT_PER_DELIVERY
+
+
+# Mark a sector as intel-revealed for the next `ticks` war ticks. Each tick at
+# its end decrements the counter; entries hitting 0 are removed.
+func apply_intel_reveal(sector_idx: int, ticks: int = 2) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
+		return
+	var existing: int = int(intel_reveal.get(sector_idx, 0))
+	intel_reveal[sector_idx] = maxi(existing, ticks)
+
+
+# True if the sector has a live intel-reveal entry.
+func is_sector_intel_revealed(sector_idx: int) -> bool:
+	return int(intel_reveal.get(sector_idx, 0)) > 0
+
+
+# Decrement every intel_reveal entry by 1; remove entries that hit 0. Called at
+# the end of each war tick.
+func _decay_intel_reveal() -> void:
+	var expired: Array = []
+	for k in intel_reveal:
+		var remaining: int = int(intel_reveal[k]) - 1
+		if remaining <= 0:
+			expired.append(k)
+		else:
+			intel_reveal[k] = remaining
+	for k in expired:
+		intel_reveal.erase(k)
 
 
 func sector_summary(idx: int) -> String:
@@ -221,10 +294,12 @@ const MIGRATION_OVERFLOW_FACTOR := 2
 func _migrate_to_front() -> void:
 	# Donor-centric pass: each donor sector transfers at most one frigate per
 	# tick to its highest-priority adjacent same-side target, and (independently)
-	# at most one capital ship if any neighbour meets the relief threshold.
+	# at most one capital ship to its highest-priority capital target.
 	#
 	# Frigate priority: contested target > friendly border under heavy push >
-	# friendly border. Capital relief only fires on the 2× outmatch threshold.
+	# friendly border. Capital priority: contested target (always) >
+	# same-side neighbour under heavy push (relief). Carriers and support
+	# carriers stay anchored at production sectors.
 	for i in sectors.size():
 		var donor: SectorData = sectors[i]
 		var friendly_side: bool
@@ -238,9 +313,9 @@ func _migrate_to_front() -> void:
 		var target_idx: int = _pick_frigate_target(donor, friendly_side)
 		if target_idx >= 0:
 			_transfer_frigate(donor, sectors[target_idx], friendly_side)
-		var relief_idx: int = _pick_relief_target(donor, friendly_side)
-		if relief_idx >= 0:
-			_transfer_capital(donor, sectors[relief_idx], friendly_side)
+		var capital_idx: int = _pick_capital_target(donor, friendly_side)
+		if capital_idx >= 0:
+			_transfer_capital(donor, sectors[capital_idx], friendly_side)
 
 
 # Pick the highest-priority frigate-flow target adjacent to donor.
@@ -269,21 +344,29 @@ func _pick_frigate_target(donor: SectorData, friendly_side: bool) -> int:
 	return best_idx
 
 
-# Pick the highest-priority capital-relief target adjacent to donor — any
-# same-side or contested neighbour where the opposing side outmatches by
-# CAPITAL_RELIEF_RATIO. Returns -1 if no neighbour qualifies.
-func _pick_relief_target(donor: SectorData, friendly_side: bool) -> int:
+# Pick the highest-priority capital target adjacent to donor.
+# Priority tiers:
+#   2 — contested neighbour (capitals flow to the front unconditionally so
+#       BATTLE-eligible sectors actually accumulate cruisers/destroyers
+#       instead of stalling at frigate swarms)
+#   1 — same-side neighbour under heavy push (relief threshold)
+# Returns -1 if no qualifying neighbour.
+func _pick_capital_target(donor: SectorData, friendly_side: bool) -> int:
 	var same_side: int = (SectorData.SectorControl.FRIENDLY if friendly_side
 						  else SectorData.SectorControl.ENEMY)
+	var best_idx: int = -1
+	var best_pri: int = 0
 	for nb_idx in donor.adjacent_indices:
 		var t: SectorData = sectors[nb_idx]
-		# Only relieve same-side or contested sectors — never reinforce into
-		# enemy territory.
-		if t.control != same_side and t.control != SectorData.SectorControl.CONTESTED:
-			continue
-		if _is_under_heavy_push(t, friendly_side):
-			return nb_idx
-	return -1
+		var pri: int = 0
+		if t.control == SectorData.SectorControl.CONTESTED:
+			pri = 2
+		elif t.control == same_side and _is_under_heavy_push(t, friendly_side):
+			pri = 1
+		if pri > best_pri:
+			best_pri = pri
+			best_idx = nb_idx
+	return best_idx
 
 
 # Border sector = same-side sector with at least one enemy or contested
@@ -397,6 +480,11 @@ func _recompute_supply_tier() -> void:
 	elif ratio > 0.4: new_tier = 3
 	elif ratio > 0.2: new_tier = 2
 	else:             new_tier = 1
+
+	# ESCORT_RESUPPLY logistics nudge — while supply_credit > 0, lift the tier
+	# by one bracket (capped at 4). Decay happens once per tick before this call.
+	if supply_credit > 0.0:
+		new_tier = mini(4, new_tier + 1)
 
 	if new_tier != supply_tier:
 		supply_tier = new_tier

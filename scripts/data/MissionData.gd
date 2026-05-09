@@ -27,6 +27,12 @@ enum MissionType {
 @export var enemy_fleet_snapshot: Dictionary = {}  # what intel shows in the sector
 @export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
+# Shared mission hooks — populated by MissionGenerator / TacticalView for
+# Phase-2 per-mission tweaks. Default values keep legacy behaviour untouched.
+@export var is_critical: bool = false             # set by MissionGenerator._try_critical_defend
+@export var archetype: int = 0                    # generic per-mission subtype slot (each mission interprets locally; 0 = default)
+@export var outcome_tier: int = 0                 # set by mission resolution: 0=fail, 1=partial, 2=success, 3=full/perfect
+
 
 func type_label() -> String:
 	match mission_type:

@@ -21,7 +21,10 @@ const SAVE_PATH    := "user://save.json"
 # globally-unlocked weapon variants. Missing in v1–v5 → empty dict.
 # v8: adds SectorData.production_debit (LOGISTIC_STRIKE production penalty).
 # Missing in v1–v7 → 0 (no debt). v7 reserved.
-const SAVE_VERSION := 8
+# v9: adds WarStateManager.supply_credit (ESCORT_RESUPPLY logistics nudge,
+# decay 1/tick) and intel_reveal (sector_idx -> remaining ticks). Missing in
+# v1–v8 → 0.0 / {} respectively.
+const SAVE_VERSION := 9
 
 
 func has_save() -> bool:
@@ -67,6 +70,8 @@ func save_game() -> void:
 			"war_tick_count": WarStateManager.war_tick_count,
 			"campaign_seed":  WarStateManager.campaign_seed,
 			"campaign_size":  WarStateManager.campaign_size,
+			"supply_credit":  WarStateManager.supply_credit,
+			"intel_reveal":   _ser_intel_reveal(WarStateManager.intel_reveal),
 			"sectors":        sectors_data,
 		},
 	}
@@ -107,7 +112,7 @@ func load_game() -> bool:
 	var data: Dictionary = parsed
 	var ver: int = int(data.get("version", 0))
 	if ver != SAVE_VERSION and ver != 1 and ver != 2 and ver != 3 and ver != 4 \
-			and ver != 5 and ver != 6:
+			and ver != 5 and ver != 6 and ver != 8:
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
 			ver, SAVE_VERSION])
 		return false
@@ -136,6 +141,9 @@ func load_game() -> bool:
 	WarStateManager.war_tick_count = w.get("war_tick_count", 0)
 	WarStateManager.campaign_seed  = w.get("campaign_seed",  0)
 	WarStateManager.campaign_size  = w.get("campaign_size",  30)
+	# v9 fields — lenient defaults for v1–v8.
+	WarStateManager.supply_credit  = float(w.get("supply_credit", 0.0))
+	WarStateManager.intel_reveal   = _des_intel_reveal(w.get("intel_reveal", {}))
 
 	WarStateManager.sectors.clear()
 	for sd in w.get("sectors", []):
@@ -160,6 +168,21 @@ func _ser_owned_variants(d: Dictionary) -> Dictionary:
 	var out: Dictionary = {}
 	for k in d:
 		out[String(k)] = (d[k] as Array).duplicate()
+	return out
+
+
+func _ser_intel_reveal(d: Dictionary) -> Dictionary:
+	# JSON object keys must be strings — stringify sector indices.
+	var out: Dictionary = {}
+	for k in d:
+		out[str(k)] = int(d[k])
+	return out
+
+
+func _des_intel_reveal(d: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k in d:
+		out[int(k)] = int(d[k])
 	return out
 
 
