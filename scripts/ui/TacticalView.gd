@@ -532,6 +532,19 @@ const CAP_SIEGE_CD_MUL     := 0.6
 # 8s anchored bombardment window.
 const CRUISER_SIEGE_TARGET_THRESHOLD := 2
 
+# Frigate passive Point-Defense Surge auto-trigger thresholds.
+#   Trigger A — enemy missile saturation: FRIGATE_SURGE_MISSILE_THRESHOLD
+#     enemy missiles tracking any friendly capital sit within
+#     FRIGATE_SURGE_MISSILE_RADIUS px of the frigate.
+#   Trigger B — fighter swarm: FRIGATE_SURGE_FIGHTER_THRESHOLD enemy
+#     fighters/HFs sit within FRIGATE_SURGE_FIGHTER_RADIUS px.
+const FRIGATE_SURGE_MISSILE_THRESHOLD := 3
+const FRIGATE_SURGE_MISSILE_RADIUS    := 700.0
+const FRIGATE_SURGE_FIGHTER_THRESHOLD := 2
+const FRIGATE_SURGE_FIGHTER_RADIUS    := 500.0
+# Frigate picket — distance ahead of the carrier on the threat-vector slot.
+const FRIGATE_PICKET_DISTANCE         := 280.0
+
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
 # (impassable to capitals, traversable by small craft). Mission-only state.
 # Schema:
@@ -2428,6 +2441,81 @@ func _try_passive_long_lance(destroyer: TUnit, target: TUnit) -> void:
 	_try_fire_torpedo_salvo_for(destroyer)
 
 
+# Frigate passive Point-Defense Surge trigger. Two saturation conditions, OR'd:
+#   A. enemy missile saturation — at least FRIGATE_SURGE_MISSILE_THRESHOLD enemy
+#      missiles tracking any friendly capital sit within
+#      FRIGATE_SURGE_MISSILE_RADIUS px of the frigate (interceptable distance).
+#   B. fighter swarm — at least FRIGATE_SURGE_FIGHTER_THRESHOLD enemy fighters
+#      or HFs sit within FRIGATE_SURGE_FIGHTER_RADIUS px.
+# AUTO-SURGE stance gates the auto-fire (default ON; flip via [V] to hold).
+func _try_passive_pd_surge(frigate: TUnit) -> void:
+	if frigate == null or frigate.team != 0 or not frigate.is_wing:
+		return
+	if frigate.unit_type != "FRIGATE" or frigate.hull <= 0.0:
+		return
+	if frigate.surge_charges <= 0 or frigate.surge_until > _mission_time:
+		return
+	if not _stance_on(frigate, "AUTO-SURGE"):
+		return
+	# Trigger A — count inbound missiles on friendly capitals near this frigate.
+	var mr2: float = FRIGATE_SURGE_MISSILE_RADIUS * FRIGATE_SURGE_MISSILE_RADIUS
+	var inbound: int = 0
+	for p: Dictionary in _projectiles:
+		if String(p.get("kind", "")) != "missile":
+			continue
+		if int(p.get("team", -1)) == frigate.team:
+			continue
+		var pos: Vector2 = p["pos"]
+		if frigate.position.distance_squared_to(pos) > mr2:
+			continue
+		var tid: int = int(p.get("target_id", -1))
+		if not (tid in _units):
+			continue
+		var tgt: TUnit = _units[tid]
+		if tgt.team != frigate.team:
+			continue
+		var is_cap: bool = tgt.is_carrier or tgt.is_npc_capital \
+			or tgt.unit_type == "FRIGATE" \
+			or tgt.unit_type == "DESTROYER" \
+			or tgt.unit_type == "CRUISER"
+		if not is_cap:
+			continue
+		inbound += 1
+		if inbound >= FRIGATE_SURGE_MISSILE_THRESHOLD:
+			_try_fire_pd_surge_for(frigate)
+			return
+	# Trigger B — fighter pack inside intercept radius.
+	var fr2: float = FRIGATE_SURGE_FIGHTER_RADIUS * FRIGATE_SURGE_FIGHTER_RADIUS
+	var n_fighters: int = 0
+	for eid: int in _visible_enemy_ids:
+		if not (eid in _units):
+			continue
+		var u: TUnit = _units[eid]
+		if u.hull <= 0.0 or u.docked:
+			continue
+		if u.unit_type != "FIGHTER" and u.unit_type != "HEAVY_FIGHTER":
+			continue
+		if frigate.position.distance_squared_to(u.position) <= fr2:
+			n_fighters += 1
+			if n_fighters >= FRIGATE_SURGE_FIGHTER_THRESHOLD:
+				_try_fire_pd_surge_for(frigate)
+				return
+
+
+# Frigate picket destination — slot FRIGATE_PICKET_DISTANCE px ahead of the
+# carrier along the nearest-visible-enemy vector. Falls back to carrier facing
+# when nothing is visible. Used by the FRIGATE ESCORT branch in place of the
+# default trail offset.
+func _frigate_picket_dest(carrier: TUnit) -> Vector2:
+	var pick: TUnit = _nearest_visible_enemy(carrier.position, [])
+	var dir: Vector2
+	if pick != null:
+		dir = (pick.position - carrier.position).normalized()
+	else:
+		dir = Vector2.RIGHT.rotated(carrier.facing)
+	return carrier.position + dir * FRIGATE_PICKET_DISTANCE
+
+
 func _try_delete_waypoint(screen_pos: Vector2) -> bool:
 	var hit_r: float = 14.0 / cam_zoom
 	# Check selected wing waypoints first
@@ -3200,6 +3288,17 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 				var threat: TUnit = _nearest_enemy_to_carrier(carrier, ESCORT_THREAT_RANGE)
 				if threat != null:
 					_engage_target(wing, threat, delta)
+				elif wing.unit_type == "FRIGATE":
+					# Picket — slot ahead of the carrier on the threat vector
+					# instead of trailing behind. AA screen meets the threat
+					# before it reaches the slow strikers / carrier.
+					var dest_p: Vector2 = _frigate_picket_dest(carrier)
+					if wing.position.distance_to(dest_p) > 15.0:
+						_steer_toward(wing, dest_p, delta)
+					else:
+						wing.facing = _rotate_toward(wing.facing,
+							(dest_p - carrier.position).angle(),
+							wing.turn_rate * delta)
 				else:
 					var slot_offset := Vector2(
 						-90.0 - wing.wing_idx * 30.0,
@@ -3796,6 +3895,10 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	# consume the move; the kite profile drives positioning.
 	if wing.unit_type == "DESTROYER":
 		_try_passive_long_lance(wing, target)
+	# Frigate passive Point-Defense Surge — saturation/swarm trigger; checks
+	# global state (projectiles + visible enemies), not the engagement target.
+	if wing.unit_type == "FRIGATE":
+		_try_passive_pd_surge(wing)
 	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.

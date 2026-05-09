@@ -77,8 +77,12 @@ Capital abilities (Surge / Long Lance / Siege) — capitals stay single-craft so
   - Port AA sponson (range 560, 45° beam)
   - Omni AA missile rack (range 660)
 - Starboard remains a deliberate weak hole; flank from the right and you can hurt it. The same hole exists on enemy frigates, so player wings can exploit it symmetrically.
-- **Point-Defense Surge [G]** — sets `surge_until = _mission_time + CAP_SURGE_DURATION (5.0 s)`. While active every weapon cooldown is multiplied by `CAP_SURGE_CD_MUL = 0.4` (≈2.5× RPM); the omni missile rack also force-fires at any in-range target on activation. Standard 75% cannon hit chance still applies — Surge accelerates fire rate, doesn't bypass accuracy. Tooltip shows `SURGE N [G]` or `SURGE ACTIVE [G]`.
-- Strategic role: anti-fighter screen for the carrier and slow strikers (Bomber, HF on cruise). Pop Surge when an enemy fighter wing closes on your bombers, or to swat an inbound missile salvo. Pair with Destroyer for full anti-wing/anti-capital coverage; the Frigate clears interceptors, the Destroyer kills capital escorts.
+- **Picket lane (ESCORT)** — when escorting the carrier with no immediate threat in `ESCORT_THREAT_RANGE`, the Frigate slots `FRIGATE_PICKET_DISTANCE = 280 px` ahead of the carrier on the nearest-visible-enemy vector (falls back to carrier facing if nothing is visible) instead of trailing behind. The AA screen meets the threat before it reaches the slow strikers and the carrier.
+- **Passive Point-Defense Surge** — replaces the [G] hotkey. Two saturation triggers, OR'd:
+  - Missile saturation — at least `FRIGATE_SURGE_MISSILE_THRESHOLD = 3` enemy missiles tracking *any* friendly capital sit within `FRIGATE_SURGE_MISSILE_RADIUS = 700 px` of the frigate (interceptable distance).
+  - Fighter swarm — at least `FRIGATE_SURGE_FIGHTER_THRESHOLD = 2` enemy fighters or HFs sit within `FRIGATE_SURGE_FIGHTER_RADIUS = 500 px`.
+  On trigger, the AI fires `_try_fire_pd_surge_for(frigate)` (sets `surge_until = _mission_time + CAP_SURGE_DURATION (5.0 s)`). While active, every weapon cooldown is multiplied by `CAP_SURGE_CD_MUL = 0.4` (≈2.5× RPM); the omni missile rack force-fires at any in-range target on activation. Standard 75% cannon hit chance still applies — Surge accelerates fire rate, doesn't bypass accuracy. Charge is once-per-mission; +1 with the Crash Reload captain perk. Toggle AUTO-SURGE off via `[V]` to hold the charge for a hand-picked moment.
+- Strategic role: anti-fighter screen for the carrier and slow strikers (Bomber, HF on cruise). The picket lane positions the Frigate ahead of the carrier, the AI surges automatically when missiles or fighters saturate the screen. Pair with Destroyer for full anti-wing/anti-capital coverage.
 
 ## Destroyer Wing (Player Capital)
 
