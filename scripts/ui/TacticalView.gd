@@ -178,6 +178,10 @@ class TUnit:
 	var turn_rate: float = 3.0 # rad/s
 
 	var hull: float = 1.0
+	# Per-unit incoming damage multiplier. Set <1.0 to act as effective extra
+	# hull (Critical-DEFEND station fortification: 1.0 / 1.3 ≈ 0.77 → +30%
+	# effective hull). Default 1.0 leaves existing units untouched.
+	var hull_damage_mul: float = 1.0
 	var speed: float = 60.0
 	var attack_power: float = 0.5
 	var defense: float = 0.30
@@ -3565,6 +3569,8 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 	if defender.perk_veteran_crew and not defender.perk_veteran_crew_used:
 		defender.perk_veteran_crew_used = true
 		dmg = 0.0
+	# Per-defender incoming damage scalar (e.g. fortified DEFEND station).
+	dmg *= defender.hull_damage_mul
 	defender.hull -= dmg
 	_flashes.append({"pos": defender.position, "ttl": 0.28})
 	if defender.is_carrier and defender.team == 0:
@@ -5733,6 +5739,16 @@ func _setup_jump_points() -> void:
 	for i in count:
 		var y := WORLD_H * (float(i + 1) / float(count + 1))
 		_jump_points.append(Vector2(WORLD_W - 80.0, y))
+	# Critical-DEFEND: add flanking jump points on the top and bottom edges so
+	# `_spawn_next_wave` can pull asymmetric origins for wave 2 (opposite edge)
+	# and wave 3 (pincer from both edges). Standard-DEFEND keeps the legacy
+	# right-edge-only setup; flank points only matter when critical waves
+	# explicitly query them.
+	if _mission != null and _mission.is_critical \
+			and _mission.mission_type == MissionData.MissionType.DEFEND:
+		var flank_x := WORLD_W * 0.55
+		_jump_points.append(Vector2(flank_x, 80.0))                # top edge
+		_jump_points.append(Vector2(flank_x, WORLD_H - 80.0))      # bottom edge
 
 
 # ---------------------------------------------------------------------------
@@ -6051,8 +6067,14 @@ func _spawn_defend() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
 	var center := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	# Critical-DEFEND (HQ-adjacent under heavy push) is a fortified, four-wave
+	# stand. Standard-DEFEND (any friendly sector losing ground) is the
+	# baseline three-wave fight with thinner garrison.
+	var is_critical: bool = _mission != null and _mission.is_critical
 
-	# Stationary space station at sector centre
+	# Stationary space station at sector centre. Critical-DEFEND adds 30%
+	# to the station's effective hull pool — HQ approach is a fortified
+	# bastion, not just a depot cluster.
 	var st := TUnit.new()
 	st.id = _next_id; _next_id += 1
 	st.team = 0
@@ -6061,6 +6083,10 @@ func _spawn_defend() -> void:
 	st.position = center
 	st.hull = 1.0
 	st.initial_hull = 1.0
+	if is_critical:
+		# Effective +30% hull. Hull is capped at 1.0 in repair logic, so we
+		# scale incoming damage instead of raising the ceiling.
+		st.hull_damage_mul = 1.0 / 1.3
 	st.speed = 0.0
 	st.accel = 0.0
 	st.turn_rate = 0.0
@@ -6072,10 +6098,11 @@ func _spawn_defend() -> void:
 	_units[st.id] = st
 	_station_id = st.id
 
-	# Supply depots — 2-3 transports scattered around the station. Worth
-	# defending: more than half lost = mission fail.
+	# Supply depots scattered around the station. Worth defending: more than
+	# half lost = mission fail. Critical-DEFEND uses a tighter 2-depot ring
+	# (HQ approach is fortified, not sprawling); standard uses 2-3.
 	_depot_ids.clear()
-	var depot_count := rng.randi_range(2, 3)
+	var depot_count: int = 2 if is_critical else rng.randi_range(2, 3)
 	_depot_initial_count = depot_count
 	for i in depot_count:
 		var theta: float = rng.randf_range(0.0, TAU) + float(i) * TAU / float(depot_count)
@@ -6101,12 +6128,16 @@ func _spawn_defend() -> void:
 		_depot_ids.append(d.id)
 
 	# NPC garrison — sector's friendly fleet stages around the station.
+	# Standard-DEFEND thins garrison ~30% (sector is being lost — fewer
+	# survivors are still able to fight). Critical-DEFEND keeps full strength.
 	var ffleet := _mission.friendly_fleet_snapshot if _mission else {}
+	var garrison_thin: float = 1.0 if is_critical else 0.7
 	var garrison_idx := 0
 	for entry in [["cruisers", "cruiser"], ["destroyers", "destroyer"], ["frigates", "frigate"]]:
 		var key: String = entry[0]
 		var ftype: String = entry[1]
-		var count: int = int(ffleet.get(key, 0))
+		var raw: int = int(ffleet.get(key, 0))
+		var count: int = raw if is_critical else roundi(float(raw) * garrison_thin)
 		for i in count:
 			var theta: float = float(garrison_idx) * 0.9 + rng.randf_range(-0.2, 0.2)
 			var dist: float = rng.randf_range(220.0, 360.0)
@@ -6116,26 +6147,53 @@ func _spawn_defend() -> void:
 			garrison_idx += 1
 
 	# Wave composition — derived from the sector's enemy fleet snapshot.
-	# Split the sector's capital count across 3 escalating waves; the third
-	# wave always carries a "command cruiser" boss-target.
-	_wave_data = _build_defend_waves(rng)
+	# Critical-DEFEND distributes the same enemy count across 4 waves with a
+	# heavier boss (cruiser + previous content); standard-DEFEND uses 3.
+	_wave_data = _build_defend_waves(rng, is_critical)
 	_wave_num = 0
 	_wave_timer = 6.0   # First wave after 6 s
 	_command_target_id = -1
 
 
-func _build_defend_waves(rng: RandomNumberGenerator) -> Array:
+func _build_defend_waves(_rng: RandomNumberGenerator, is_critical: bool = false) -> Array:
 	# Pulls totals from the mission's enemy_fleet_snapshot, then distributes
-	# them across three waves. Wave 3 inherits any remainder so the climax is
-	# always the heaviest. If the sector has no cruisers, a boss cruiser is
-	# still spawned in wave 3 as the command target (sector intel guesses
-	# wrong — the enemy concentrated capitals for this assault).
+	# them across waves. The final wave inherits any remainder so the climax
+	# is always the heaviest. If the sector has no cruisers, a boss cruiser
+	# is still spawned in the final wave as the command target (sector intel
+	# guesses wrong — the enemy concentrated capitals for this assault).
+	# Critical-DEFEND uses 4 waves (probe / push / pincer / boss) and bumps
+	# the boss wave with an extra cruiser; standard-DEFEND uses 3.
 	var efleet := _mission.enemy_fleet_snapshot if _mission else {}
 	var f_total: int = maxi(int(efleet.get("frigates", 0)), 4)
 	var d_total: int = maxi(int(efleet.get("destroyers", 0)), 2)
 	var c_total: int = int(efleet.get("cruisers", 0))
 
-	var waves: Array = [
+	var waves: Array = []
+	if is_critical:
+		# 4-wave critical: probe / push / pincer / boss. Frigate split
+		# 25/25/25/25, destroyers 0/0/50/50, cruisers all in boss + extra.
+		waves = [
+			{"frigates": 0, "destroyers": 0, "cruisers": 0},
+			{"frigates": 0, "destroyers": 0, "cruisers": 0},
+			{"frigates": 0, "destroyers": 0, "cruisers": 0},
+			{"frigates": 0, "destroyers": 0, "cruisers": 0, "command": true},
+		]
+		var f0: int = maxi(f_total / 4, 1)
+		var f1: int = maxi(f_total / 4, 1)
+		var f2: int = maxi(f_total / 4, 1)
+		waves[0]["frigates"] = f0
+		waves[1]["frigates"] = f1
+		waves[2]["frigates"] = f2
+		waves[3]["frigates"] = maxi(f_total - f0 - f1 - f2, 1)
+		var d2: int = maxi(d_total / 2, 1)
+		waves[2]["destroyers"] = d2
+		waves[3]["destroyers"] = maxi(d_total - d2, 1)
+		# Boss wave: previous content + 1 extra cruiser (Phase-2 spec).
+		waves[3]["cruisers"] = maxi(c_total, 1) + 1
+		return waves
+
+	# Standard 3-wave path (legacy behaviour preserved).
+	waves = [
 		{"frigates": 0, "destroyers": 0, "cruisers": 0},
 		{"frigates": 0, "destroyers": 0, "cruisers": 0},
 		{"frigates": 0, "destroyers": 0, "cruisers": 0, "command": true},
@@ -6537,13 +6595,47 @@ func _spawn_next_wave() -> void:
 
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	var origin: Vector2
-	if _jump_points.size() > 0:
-		origin = _jump_points[randi() % _jump_points.size()]
-	else:
-		origin = Vector2(WORLD_W - 80.0, randf_range(WORLD_H * 0.2, WORLD_H * 0.8))
 
+	# Critical-DEFEND uses asymmetric origins to pressure the player from
+	# multiple flanks: wave 1 right-edge (legacy), wave 2 opposite edge,
+	# wave 3 pincer (two simultaneous origins), wave 4 boss single origin.
+	# Standard-DEFEND keeps the single-origin-per-wave pattern.
+	var is_critical_defend: bool = _mission != null \
+			and _mission.is_critical \
+			and _mission.mission_type == MissionData.MissionType.DEFEND
 	var is_boss_wave: bool = bool(wave.get("command", false))
+
+	if is_critical_defend and _wave_num == 3 and not is_boss_wave:
+		# Pincer wave — split composition in half across two opposite origins.
+		var pair := _critical_defend_pincer_origins()
+		var p0: Vector2 = pair[0]
+		var p1: Vector2 = pair[1]
+		_spawn_defend_wave_at(_split_wave(wave, 0), p0, rng, is_boss_wave)
+		_spawn_defend_wave_at(_split_wave(wave, 1), p1, rng, is_boss_wave)
+	else:
+		var origin: Vector2
+		if is_critical_defend and _wave_num == 2:
+			# Opposite edge from the right-edge wave 1 origin.
+			origin = _critical_defend_flank_origin()
+		elif is_critical_defend:
+			# Critical-DEFEND wave 1 / wave 4 (boss): jump in from the right
+			# (enemy) edge only — exclude flank jump points the critical setup
+			# registered for waves 2 / 3.
+			origin = _critical_defend_right_edge_origin()
+		elif _jump_points.size() > 0:
+			origin = _jump_points[randi() % _jump_points.size()]
+		else:
+			origin = Vector2(WORLD_W - 80.0, randf_range(WORLD_H * 0.2, WORLD_H * 0.8))
+		_spawn_defend_wave_at(wave, origin, rng, is_boss_wave)
+
+	if _wave_num >= _wave_data.size():
+		_all_waves_spawned = true
+
+
+func _spawn_defend_wave_at(wave: Dictionary, origin: Vector2,
+		rng: RandomNumberGenerator, is_boss_wave: bool) -> void:
+	# Spawn one half-or-whole wave's units at a single origin. Extracted from
+	# _spawn_next_wave so the pincer path can call it twice.
 	var command_assigned := false
 	for entry in [["cruisers", "cruiser"], ["destroyers", "destroyer"], ["frigates", "frigate"]]:
 		var count: int = wave.get(entry[0], 0)
@@ -6566,8 +6658,64 @@ func _spawn_next_wave() -> void:
 				command_assigned = true
 				_notif("COMMAND CRUISER DETECTED", 4.0)
 
-	if _wave_num >= _wave_data.size():
-		_all_waves_spawned = true
+
+func _split_wave(wave: Dictionary, half_idx: int) -> Dictionary:
+	# Returns half of the wave composition. half_idx 0 takes ceil-half of
+	# every class (so an odd count goes to the first origin); half_idx 1
+	# takes the remainder. Drops the "command" flag — pincer waves are not
+	# boss waves in the critical-DEFEND timeline.
+	var out: Dictionary = {}
+	for key in ["frigates", "destroyers", "cruisers"]:
+		var total: int = int(wave.get(key, 0))
+		var first_half: int = (total + 1) / 2
+		out[key] = first_half if half_idx == 0 else total - first_half
+	return out
+
+
+func _critical_defend_right_edge_origin() -> Vector2:
+	# Pick a right-edge jump point only (filtering out the top/bottom flank
+	# points that critical-DEFEND adds for waves 2 / 3).
+	var right_edge: Array = []
+	for jp in _jump_points:
+		var jpv: Vector2 = jp
+		if jpv.x >= WORLD_W - 200.0:
+			right_edge.append(jpv)
+	if right_edge.size() > 0:
+		var pick: Vector2 = right_edge[randi() % right_edge.size()]
+		return pick
+	return Vector2(WORLD_W - 80.0, randf_range(WORLD_H * 0.2, WORLD_H * 0.8))
+
+
+func _critical_defend_flank_origin() -> Vector2:
+	# Return a top- or bottom-edge jump point (opposite of the right-edge
+	# wave-1 origin). Falls back to a random top/bottom y at flank x if no
+	# flank jump point is registered (defensive — _setup_jump_points adds
+	# them when the mission is critical-DEFEND).
+	var flanks: Array = []
+	for jp in _jump_points:
+		var jpv: Vector2 = jp
+		if jpv.y <= 200.0 or jpv.y >= WORLD_H - 200.0:
+			flanks.append(jpv)
+	if flanks.size() > 0:
+		var pick: Vector2 = flanks[randi() % flanks.size()]
+		return pick
+	var y: float = 80.0 if randi() % 2 == 0 else WORLD_H - 80.0
+	return Vector2(WORLD_W * 0.55, y)
+
+
+func _critical_defend_pincer_origins() -> Array:
+	# Pick two opposite-edge origins for the pincer wave. Prefers the top
+	# and bottom flank jump points; falls back to right-edge + opposite
+	# flank if only one flank is registered.
+	var top_origin: Vector2 = Vector2(WORLD_W * 0.55, 80.0)
+	var bot_origin: Vector2 = Vector2(WORLD_W * 0.55, WORLD_H - 80.0)
+	for jp in _jump_points:
+		var jpv: Vector2 = jp
+		if jpv.y <= 200.0:
+			top_origin = jpv
+		elif jpv.y >= WORLD_H - 200.0:
+			bot_origin = jpv
+	return [top_origin, bot_origin]
 
 
 func _maybe_stealth_encounter() -> void:

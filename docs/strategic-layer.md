@@ -82,7 +82,7 @@ The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScree
 `MissionGenerator.generate_mission_set(count=3)` produces three candidates per briefing — the top 3 by priority order from the list below, with **distinct mission types AND distinct target sectors**. The player picks one in `BriefingScreen`. If the war state can't yield three distinct types (small/quiet maps), the briefing surfaces fewer than 3 rather than repeating a type.
 
 1. `CARRIER_STRIKE` — enemy carrier in adjacent enemy sector
-2. `DEFEND` (critical) — HQ-adjacent sector under heavy push
+2. `DEFEND` (critical) — HQ-adjacent sector under heavy push. Tagged `MissionData.is_critical = true` by `MissionGenerator._try_critical_defend`. **Spawn deltas vs standard DEFEND**: 4 waves instead of 3, station hull effectively +30% (incoming damage scaled by `1/1.3` via `TUnit.hull_damage_mul` since hull is capped at 1.0 in repair logic), 2 fixed depots (HQ approach is fortified, not sprawling), full-strength NPC garrison. The boss wave (wave 4) carries the command cruiser plus 1 extra cruiser. Wave origins are asymmetric: wave 1 jumps in from the right (enemy) edge, wave 2 from the opposite (top or bottom) flank, wave 3 is a pincer split simultaneously between the top and bottom flanks, wave 4 is single-origin. `TacticalView._setup_jump_points` registers the flank jump points only when the mission is critical-DEFEND.
 3. `RELIEVE` — friendly/contested sector where allied fleet (≥ 2 capitals) is outnumbered ≥ 1.5×. **Fail condition**: every NPC capital dies. Surfaced in the briefing and on the debrief screen.
 4. `BATTLE` — adjacent contested sector with ≥ 2 capitals on each side; both fleets engage. **Win condition**: all enemy capitals destroyed. Friendly NPC casualties feed the war sim but don't decide the mission. **Per-side spawn cap** — `TacticalView._cap_battle_fleet()` limits each side to `BATTLE_FLEET_CAP = 40` ships, preserving capitals (heaviest first) and trimming frigates to fit; sectors that have stockpiled past the cap send only their spearhead. Survivors not in the engagement stay in the sector, untouched by mission casualties.
 5. `STRIKE` — enemy cruiser/support carrier in adjacent enemy sector
@@ -90,7 +90,7 @@ The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScree
 7. `LOGISTIC_STRIKE` — escorted enemy supply convoy in an adjacent enemy sector (`strategic_value ≥ 2`, no active production debit). Three transports run for the jump-out point under destroyer + frigate escort. **Win**: every transport destroyed before any escapes. **Effect on success**: `WarStateManager.apply_production_debit(sector_idx, 1)` stalls the sector's production for the next war tick.
 8. `ESCORT_RESUPPLY` — `supply_tier < 3`, corridor contested
 9. `INTERCEPT` — enemy frigates probing friendly border (defensive — swat the probe before it reaches HQ)
-10. `DEFEND` — any friendly sector losing ground
+10. `DEFEND` (standard) — any friendly sector losing ground. `is_critical = false`. Three waves from the right edge (legacy behaviour), 2–3 randomised depots, station at stock hull, NPC garrison thinned to ~70% of the sector's friendly fleet snapshot (sector is being lost — fewer survivors are still fighting). Wave 3 carries the command cruiser boss target.
 11. `RECON` — three-node sensor sweep with hunter frigates (low-intel sector)
 12. Fallback `RECON` — nearest non-friendly sector
 
