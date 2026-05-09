@@ -354,6 +354,18 @@ class TUnit:
 	# drains normally.
 	var flak_charges: int = 0
 
+	# Fighter passive Split-S — one charge per sortie. AI auto-fires when a
+	# missile-lock or sustained tail-chase trips the trigger. While active
+	# (splits_until > _mission_time) turn_rate × FIGHTER_SPLITS_TURN_MUL,
+	# speed_mul × FIGHTER_SPLITS_SPEED_MUL, and any missile homing on the craft
+	# drops its lock (handled in _advance_projectiles via cloak path).
+	var splits_charges: int = 0
+	var splits_until:   float = -1.0
+	# Tail-chase debounce — accumulates seconds an enemy small craft has been
+	# in the rear arc inside FIGHTER_SPLITS_TAIL_RANGE. Ticked in the FIGHTER
+	# AI hook; reset to 0 when the chaser breaks off.
+	var fighter_tail_timer: float = 0.0
+
 	# Stealth Fighter Cloak — one charge per sortie. Spent via KEY_C; sets
 	# cloak_until = _mission_time + CLOAK_DURATION. While cloaked the wing is
 	# skipped by enemy target acquisition and in-flight missiles stop homing
@@ -567,6 +579,21 @@ const GUNSHIP_FLAK_MISSILE_RADIUS  := 250.0
 # instead of pursuing distant threats. Omni cannons project regardless.
 const GUNSHIP_SCREEN_RADIUS        := 400.0
 const GUNSHIP_SCREEN_ORBIT_RADIUS  := 180.0
+
+# Fighter passive Split-S — reflex evasion. Two trigger gates:
+#   A. missile threat — an enemy missile homing on this craft sits within
+#      FIGHTER_SPLITS_MISSILE_RADIUS px.
+#   B. tail-chase — an enemy small craft has held the craft inside its rear
+#      arc and inside FIGHTER_SPLITS_TAIL_RANGE px for >= FIGHTER_SPLITS_TAIL_S.
+# While active the craft gets turn_rate × _TURN_MUL, speed_mul × _SPEED_MUL,
+# and any missile tracking the craft drops its lock (cloak_until reuse).
+const FIGHTER_SPLITS_DURATION       := 2.5
+const FIGHTER_SPLITS_TURN_MUL       := 2.5
+const FIGHTER_SPLITS_SPEED_MUL      := 1.25
+const FIGHTER_SPLITS_MISSILE_RADIUS := 250.0
+const FIGHTER_SPLITS_TAIL_RANGE     := 300.0
+const FIGHTER_SPLITS_TAIL_S         := 1.5
+const FIGHTER_REAR_ARC_HALF         := PI / 2.0   # 90° rear cone
 
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
 # (impassable to capitals, traversable by small craft). Mission-only state.
@@ -819,6 +846,12 @@ func _process(delta: float) -> void:
 		if unit.speed_mul > 1.0 and unit.dive_until > 0.0 and _mission_time >= unit.dive_until:
 			unit.speed_mul = 1.0
 			unit.dive_until = -1.0
+		# Fighter Split-S decay — restore baseline speed and turn_rate when the
+		# 2.5 s window expires. Stamped by _try_passive_split_s.
+		if unit.splits_until > 0.0 and _mission_time >= unit.splits_until:
+			unit.splits_until = -1.0
+			unit.speed_mul = 1.0
+			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
 
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
@@ -2612,6 +2645,104 @@ func _try_passive_flak_cloud(gunship: TUnit) -> void:
 			return
 
 
+# Fighter passive Split-S evasion trigger. Two trigger gates, OR'd. Runs on
+# the wing leader (charges live there); the leader scans every live craft of
+# the wing for threats, and on fire stamps the speed/turn boost on every
+# craft. AUTO-SPLITS stance gates auto-fire (default ON; flip via [V] to hold).
+func _try_passive_split_s(wing: TUnit, delta: float) -> void:
+	if wing == null or wing.team != 0 or not wing.is_wing:
+		return
+	if wing.unit_type != "FIGHTER" or wing.hull <= 0.0 or wing.docked:
+		return
+	var leader: TUnit = _wing_leader(wing.wing_idx, wing.team)
+	if leader == null or leader.splits_charges <= 0:
+		return
+	if leader.splits_until > _mission_time:
+		return
+	if not _stance_on(wing, "AUTO-SPLITS"):
+		return
+	var craft: Array = _wing_craft(wing.wing_idx, wing.team)
+	# Trigger A — inbound missile homing on any craft inside trip radius.
+	var mr2: float = FIGHTER_SPLITS_MISSILE_RADIUS * FIGHTER_SPLITS_MISSILE_RADIUS
+	for p: Dictionary in _projectiles:
+		if String(p.get("kind", "")) != "missile":
+			continue
+		if int(p.get("team", -1)) == wing.team:
+			continue
+		var tid: int = int(p.get("target_id", -1))
+		var hit: bool = false
+		for c: TUnit in craft:
+			if c.hull <= 0.0 or c.docked:
+				continue
+			if tid != c.id:
+				continue
+			if c.position.distance_squared_to(p["pos"]) <= mr2:
+				hit = true
+				break
+		if hit:
+			_fire_split_s(leader)
+			return
+	# Trigger B — sustained tail-chase. Any craft of the wing with an enemy
+	# small craft inside its rear arc and FIGHTER_SPLITS_TAIL_RANGE px ticks
+	# the wing-level fighter_tail_timer (stored on the leader). Once the
+	# accumulated time crosses FIGHTER_SPLITS_TAIL_S, the whole wing reflexes.
+	var tr2: float = FIGHTER_SPLITS_TAIL_RANGE * FIGHTER_SPLITS_TAIL_RANGE
+	var any_chaser: bool = false
+	for c2: TUnit in craft:
+		if c2.hull <= 0.0 or c2.docked:
+			continue
+		var rear_facing: float = wrapf(c2.facing + PI, -PI, PI)
+		for eid: int in _visible_enemy_ids:
+			if not (eid in _units):
+				continue
+			var u: TUnit = _units[eid]
+			if u.hull <= 0.0 or u.docked or not u.is_wing:
+				continue
+			if c2.position.distance_squared_to(u.position) > tr2:
+				continue
+			var to_chaser: float = (u.position - c2.position).angle()
+			var arc_d: float = absf(wrapf(to_chaser - rear_facing, -PI, PI))
+			if arc_d <= FIGHTER_REAR_ARC_HALF:
+				any_chaser = true
+				break
+		if any_chaser:
+			break
+	if any_chaser:
+		leader.fighter_tail_timer += delta
+		if leader.fighter_tail_timer >= FIGHTER_SPLITS_TAIL_S:
+			_fire_split_s(leader)
+			return
+	else:
+		leader.fighter_tail_timer = maxf(0.0, leader.fighter_tail_timer - delta)
+
+
+# Stamp Split-S state on every live craft of the FIGHTER wing. Decrements the
+# leader's charge; resets the tail timer. Decay back to baseline runs in the
+# global tick loop (speed_mul + turn_rate restored when splits_until expires).
+func _fire_split_s(leader: TUnit) -> void:
+	leader.splits_charges -= 1
+	leader.fighter_tail_timer = 0.0
+	for c: TUnit in _wing_craft(leader.wing_idx, leader.team):
+		if c.hull <= 0.0:
+			continue
+		c.splits_until = _mission_time + FIGHTER_SPLITS_DURATION
+		c.speed_mul = FIGHTER_SPLITS_SPEED_MUL
+		c.turn_rate = c.turn_rate * FIGHTER_SPLITS_TURN_MUL
+	if SoundManager:
+		SoundManager.wave_alarm()
+	queue_redraw()
+
+
+# True when an in-flight missile/torpedo should drop its lock on this unit:
+# active cloak (not in the post-shot decloak window) OR active Fighter Split-S.
+func _missile_lock_broken(u: TUnit) -> bool:
+	if u.cloak_until > _mission_time and u.cloak_decloak_until <= _mission_time:
+		return true
+	if u.splits_until > _mission_time:
+		return true
+	return false
+
+
 # Gunship protectee picker. Returns the nearest valid friendly inside
 # GUNSHIP_SCREEN_RADIUS. Eligible: player carrier, NPC capital, Bomber wing,
 # Heavy Fighter wing. Returns null when no protectee is in range — the gunship
@@ -2958,6 +3089,15 @@ func _launch_wing(wing: TUnit) -> void:
 		c.hf_dive_armed = false
 		c.extend_until  = -1.0
 		c.extend_dir    = Vector2.ZERO
+		# Fighter Split-S state — drop any active boost / lingering charge stamp
+		# from the previous sortie. turn_rate is restored from the WING_STATS
+		# baseline below (already happens implicitly because c.turn_rate is set
+		# to the type's stats earlier in the spawn path; this clears the latch).
+		if c.splits_until > 0.0:
+			c.splits_until = -1.0
+			c.speed_mul = 1.0
+			c.turn_rate = c.turn_rate / FIGHTER_SPLITS_TURN_MUL
+		c.fighter_tail_timer = 0.0
 		_reset_weapon_cooldowns(c)
 	print("[Tactical] Wing %s launched from hangar (%d craft)." % [wing.unit_type, craft.size()])
 
@@ -3404,6 +3544,11 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 	# threat is being engaged. Ticking here covers ESCORT idle and PATROL.
 	if wing.unit_type == "GUNSHIP":
 		_try_passive_flak_cloud(wing)
+	# Fighter passive Split-S — wing-level reflex. Trigger evaluates on the
+	# leader (charges live there); on fire, the speed/turn boost and the
+	# missile-lock break stamp on every craft so the flight breaks together.
+	if wing.unit_type == "FIGHTER":
+		_try_passive_split_s(wing, delta)
 	match wing.order:
 		WingOrder.ESCORT:
 			if _carrier_id in _units:
@@ -3726,6 +3871,13 @@ func _launch_enemy_wing(wing: TUnit) -> void:
 		c.hf_dive_armed = false
 		c.extend_until  = -1.0
 		c.extend_dir    = Vector2.ZERO
+		# Fighter Split-S — drop any active boost from the prior sortie so the
+		# relaunched flight starts at baseline turn_rate / speed_mul.
+		if c.splits_until > 0.0:
+			c.splits_until = -1.0
+			c.speed_mul = 1.0
+			c.turn_rate = c.turn_rate / FIGHTER_SPLITS_TURN_MUL
+		c.fighter_tail_timer = 0.0
 		_reset_weapon_cooldowns(c)
 
 
@@ -3815,6 +3967,25 @@ func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
 			if candidate.hull < 0.6:
 				w *= 0.5
 			return base_d2 * w
+		"FIGHTER":
+			# Wingman Cover — bias toward enemies whose current target is a
+			# friendly Bomber, Heavy Fighter, Scout, or capital (the slow /
+			# fragile ships that need cover). The Hellcat peels off to whoever
+			# is shooting their wingmate.
+			if candidate.is_wing:
+				var weight: float = 0.5
+				var ctid: int = candidate.target_id
+				if ctid in _units:
+					var ct: TUnit = _units[ctid]
+					if ct.team == wing.team and ct.hull > 0.0:
+						var protectee: bool = ct.is_carrier or ct.is_npc_capital \
+							or (ct.is_wing and (ct.unit_type == "BOMBER" \
+								or ct.unit_type == "HEAVY_FIGHTER" \
+								or ct.unit_type == "SCOUT"))
+						if protectee:
+							weight *= 0.45
+				return base_d2 * weight
+			return base_d2
 		_:
 			# Default: prefer wings (small craft), fall through to capitals.
 			if candidate.is_wing:
@@ -4716,9 +4887,7 @@ func _advance_projectiles(delta: float) -> void:
 			var tid: int = int(p["target_id"])
 			if tid in _units:
 				var t: TUnit = _units[tid]
-				var t_cloaked: bool = t.cloak_until > _mission_time \
-					and t.cloak_decloak_until <= _mission_time
-				if t.hull > 0.0 and not t.docked and not t_cloaked:
+				if t.hull > 0.0 and not t.docked and not _missile_lock_broken(t):
 					# Lead-correcting homing — chase the predicted impact point,
 					# not the current position, so the curve stays tight and
 					# wide shots converge instead of trailing.
@@ -4744,9 +4913,7 @@ func _advance_projectiles(delta: float) -> void:
 				# Torpedoes' effective hit radius scales with the target's
 				# physical size — capitals are easy targets, small craft aren't.
 				hit_r = _torpedo_hit_radius(tgt)
-			var tgt_cloaked: bool = tgt.cloak_until > _mission_time \
-				and tgt.cloak_decloak_until <= _mission_time
-			if tgt.hull > 0.0 and not tgt.docked and not tgt_cloaked \
+			if tgt.hull > 0.0 and not tgt.docked and not _missile_lock_broken(tgt) \
 					and pos.distance_to(tgt.position) <= hit_r:
 				# Evasion roll — defense subtracts from the impact chance.
 				# Small / agile craft (high defense) often jink the warhead;
@@ -7316,6 +7483,7 @@ func _init_ability_charges(u: TUnit, type_key: String) -> void:
 		return
 	match type_key:
 		"SCOUT":          u.ping_charges  = 1
+		"FIGHTER":        u.splits_charges = 1
 		"HEAVY_FIGHTER":  u.dive_charges  = 1
 		"BOMBER":         u.salvo_charges = 1
 		"GUNSHIP":        u.flak_charges  = 1
