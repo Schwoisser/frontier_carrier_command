@@ -315,6 +315,15 @@ class TUnit:
 	# frigate's hull crosses below PHANTOM_VEIL_THRESHOLD. Mission-only state.
 	var phantom_veil_used:    bool  = false
 
+	# CARRIER_STRIKE — primary enemy carrier "jumping out" timer. The first
+	# time the primary carrier's hull crosses CARRIER_JUMP_THRESHOLD, a
+	# CARRIER_JUMP_DURATION countdown begins; if it expires before the carrier
+	# is killed, the mission resolves as partial success (carrier escapes).
+	# Both fields live on the carrier TUnit only — set in the carrier-strike
+	# spawn path. jump_out_until > 0.0 once the timer is armed.
+	var jump_out_threshold_triggered: bool  = false
+	var jump_out_until:               float = -1.0
+
 	# Frigate Point-Defense Surge — capital ability. Spent via KEY_G; sets
 	# surge_until = _mission_time + CAP_SURGE_DURATION. While active every
 	# hardpoint cooldown is multiplied by CAP_SURGE_CD_MUL (faster RPM) and
@@ -404,6 +413,21 @@ const CLOAK_DECLOAK_DURATION := 1.0
 const PHANTOM_VEIL_THRESHOLD := 0.40
 const PHANTOM_VEIL_DURATION  := 5.0
 const PHANTOM_VEIL_SPEED_MUL := 1.4
+
+# CARRIER_STRIKE primary-carrier jump-out timer. When the primary enemy
+# carrier first drops below CARRIER_JUMP_THRESHOLD hull, it begins charging
+# its hyperspace drive — if not destroyed within CARRIER_JUMP_DURATION
+# seconds the mission resolves as partial success (carrier escapes). The
+# timer is visualised as an expanding cyan ring around the carrier hull
+# plus a top-bar countdown chip — see _draw_world / _draw_hud.
+const CARRIER_JUMP_THRESHOLD := 0.40
+const CARRIER_JUMP_DURATION  := 50.0
+
+# CARRIER_STRIKE reinforcement-wave schedule — at each mission_time entry,
+# spawn a small enemy reinforcement (1 destroyer + 2 frigates) at a
+# flanking jump point on the right edge of the arena. Skipped silently
+# when the mission target sector has no enemy-controlled adjacency.
+const CARRIER_STRIKE_REINFORCEMENT_TIMES: Array[float] = [60.0, 150.0]
 
 # Frigate Point-Defense Surge — duration and CD multiplier. While active every
 # hardpoint cycles at CAP_SURGE_CD_MUL of base cd_max (lower = faster) and the
@@ -522,6 +546,11 @@ const SEARCH_REPATH_INTERVAL := 8.0  # hunter ai_state repath cadence
 # Encounter / jump points
 var _jump_points: Array = []   # Array[Vector2]
 var _encounter_timer: float = 0.0
+
+# CARRIER_STRIKE reinforcement progress — index into
+# CARRIER_STRIKE_REINFORCEMENT_TIMES; advances each time a wave fires.
+# Mission-only; not persisted.
+var _carrier_strike_reinforce_idx: int = 0
 
 # General notification (wave incoming, encounter, etc.)
 var _notif_msg: String = ""
@@ -740,6 +769,7 @@ func _process(delta: float) -> void:
 		_carrier_prev_hull = ch
 
 	if _mission_state == "active":
+		_tick_carrier_strike_reinforcements()
 		_check_mission()
 	elif _mission_state in ["success", "failure"]:
 		_end_timer -= delta
@@ -881,6 +911,28 @@ func _draw_world() -> void:
 			var disk_r: float = PING_RADIUS * cam_zoom
 			draw_arc(sp, disk_r, 0.0, TAU, 56,
 				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.10 * (1.0 - t)), 1.0)
+
+	# CARRIER_STRIKE — jump-out charge ring around the primary enemy carrier
+	# while its hyperspace drive is spooling. Pulsing accent ring scales with
+	# remaining time (large at start of timer, contracts as the carrier
+	# nears jump-out). Reuses C_ACCENT (cyan-green) — see rendering.md palette.
+	if _mission != null \
+			and _mission.mission_type == MissionData.MissionType.CARRIER_STRIKE \
+			and _primary_id in _units:
+		var pcar: TUnit = _units[_primary_id] as TUnit
+		if pcar.jump_out_threshold_triggered and pcar.jump_out_until > 0.0:
+			var remaining: float = maxf(0.0, pcar.jump_out_until - _mission_time)
+			var frac: float = clampf(remaining / CARRIER_JUMP_DURATION, 0.0, 1.0)
+			var sp_c: Vector2 = w2s(pcar.position)
+			# Outer ring contracts from ~180 px world space → ~60 px as the
+			# timer expires; alpha pulses with _pulse for a "charging" feel.
+			var r_outer: float = (60.0 + 120.0 * frac) * cam_zoom
+			var pulse_a: float = 0.55 + absf(sin(_pulse * 1.6)) * 0.35
+			draw_arc(sp_c, r_outer, 0.0, TAU, 48,
+				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, pulse_a), 1.6)
+			# Inner ring at half radius — steady but slightly dimmer.
+			draw_arc(sp_c, r_outer * 0.55, 0.0, TAU, 36,
+				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.35), 1.0)
 
 	# Scan zone(s)
 	if not _scan_nodes.is_empty():
@@ -1296,6 +1348,32 @@ func _draw_hud() -> void:
 		draw_string(font, Vector2(640 - _resupply_msg.length() * 4, 66),
 			_resupply_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
 			Color(msg_col.r, msg_col.g, msg_col.b, alpha))
+
+	# CARRIER_STRIKE — jump-out countdown chip. Sits just below the top-bar
+	# while the primary enemy carrier is charging its hyperspace drive. Uses
+	# C_PRIMARY (orange) to read against the radar palette and match the
+	# "primary target" theme. Shows seconds remaining, ticking each frame.
+	if _mission != null \
+			and _mission.mission_type == MissionData.MissionType.CARRIER_STRIKE \
+			and _primary_id in _units:
+		var pcar2: TUnit = _units[_primary_id] as TUnit
+		if pcar2.jump_out_threshold_triggered and pcar2.jump_out_until > 0.0:
+			var remaining_s: float = maxf(0.0, pcar2.jump_out_until - _mission_time)
+			var chip_msg := "ENEMY CARRIER JUMPING — %ds" % int(ceil(remaining_s))
+			var chip_size := font.get_string_size(chip_msg,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+			var chip_w := chip_size.x + 36.0
+			var chip_x := 640.0 - chip_w * 0.5
+			var pulse_a := 0.78 + absf(sin(_pulse * 2.4)) * 0.20
+			draw_rect(Rect2(chip_x, 50, chip_w, 22),
+				Color(0.10, 0.06, 0.02, 0.85))
+			draw_rect(Rect2(chip_x, 50, chip_w, 22),
+				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a), false, 1.0)
+			draw_line(Vector2(chip_x, 50), Vector2(chip_x, 72),
+				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a), 2.0)
+			draw_string(font, Vector2(chip_x + 18, 66),
+				chip_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
+				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a))
 
 	# General notification (wave incoming, stealth encounter, etc.) — §11 chip:
 	# accent-bordered chrome slab with left-stripe and centered warn text.
@@ -4134,6 +4212,106 @@ func _end_mission(label: String, success: bool) -> void:
 		SoundManager.failure()
 
 
+# CARRIER_STRIKE — primary-carrier jump-out timer. Called every frame from
+# _check_mission while the primary enemy carrier is alive. Arms the timer
+# the first time the carrier's hull crosses CARRIER_JUMP_THRESHOLD; on
+# expiry, resolves the mission as partial success (escaped) — the existing
+# damage tally still feeds apply_mission_kills minus the carrier itself.
+func _tick_carrier_strike_jump_out(carrier: TUnit) -> void:
+	if not carrier.jump_out_threshold_triggered \
+			and carrier.hull > 0.0 \
+			and carrier.hull < CARRIER_JUMP_THRESHOLD:
+		carrier.jump_out_threshold_triggered = true
+		carrier.jump_out_until = _mission_time + CARRIER_JUMP_DURATION
+		_notif("ENEMY CARRIER CHARGING JUMP DRIVE", 3.0)
+		SoundManager.wave_alarm()
+	if carrier.jump_out_threshold_triggered \
+			and carrier.jump_out_until > 0.0 \
+			and _mission_time >= carrier.jump_out_until:
+		# Carrier escapes — partial success path.
+		# Subtract the carrier from the kill tally before the mission ends —
+		# the strike score is for what was actually destroyed, and the
+		# carrier escaped. Belt-and-braces: the carrier is a primary target
+		# with hull > 0.0 here, so it can't have been counted in
+		# _enemy_killed_by_class via the _apply_damage death path.
+		if carrier.is_primary_target and _ENEMY_TYPE_TO_CLASS.has(carrier.unit_type):
+			var k: String = _ENEMY_TYPE_TO_CLASS[carrier.unit_type]
+			var cur: int = int(_enemy_killed_by_class.get(k, 0))
+			if cur > 0:
+				_enemy_killed_by_class[k] = cur - 1
+		# Clear the carrier from _units so it doesn't keep firing /
+		# rendering during the end-of-mission overlay; spawn a jump flash
+		# at its last position to read the escape on screen.
+		_jump_flashes.append({"pos": carrier.position, "ttl": 1.4, "life": 1.4})
+		SoundManager.jump_tone()
+		_units.erase(carrier.id)
+		if _mission:
+			_mission.outcome_tier = 1
+		_notif("ENEMY CARRIER ESCAPED", 3.0)
+		_end_mission("ENEMY CARRIER ESCAPED", true)
+
+
+# CARRIER_STRIKE — reinforcement-wave scheduler. Called once per frame
+# from _process while the mission is active. Walks the schedule list once
+# (via _carrier_strike_reinforce_idx) and spawns 1 destroyer + 2 frigates
+# at a flanking jump point on the right edge of the arena. Skipped
+# silently when the mission target sector has no enemy-controlled
+# adjacency.
+func _tick_carrier_strike_reinforcements() -> void:
+	if _mission == null:
+		return
+	if _mission.mission_type != MissionData.MissionType.CARRIER_STRIKE:
+		return
+	if _carrier_strike_reinforce_idx >= CARRIER_STRIKE_REINFORCEMENT_TIMES.size():
+		return
+	var next_t: float = CARRIER_STRIKE_REINFORCEMENT_TIMES[_carrier_strike_reinforce_idx]
+	if _mission_time < next_t:
+		return
+	# Time hit — try to spawn. Whether or not a wave actually spawns,
+	# advance the index so we don't retest every frame.
+	_carrier_strike_reinforce_idx += 1
+	# Adjacency gate — skip silently if the target sector has no
+	# enemy-controlled neighbour to mint reinforcements from.
+	var sector_idx: int = _mission.target_sector_idx
+	if sector_idx < 0 or sector_idx >= WarStateManager.sectors.size():
+		return
+	var target: SectorData = WarStateManager.sectors[sector_idx]
+	var src_sector: SectorData = null
+	for nb_idx: int in target.adjacent_indices:
+		var nb: SectorData = WarStateManager.sectors[nb_idx]
+		if nb.control == SectorData.SectorControl.ENEMY:
+			src_sector = nb
+			break
+	if src_sector == null:
+		return
+	_spawn_carrier_strike_reinforcement(src_sector.sector_name)
+
+
+# Spawn 1 destroyer + 2 frigates on the right-edge flanking corridor.
+# Uses _new_enemy + _make_aggressive — same path the initial
+# CARRIER_STRIKE fleet uses, so units close on the player automatically.
+func _spawn_carrier_strike_reinforcement(src_name: String) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	# Flank corridor: right edge, randomised y. Kept clear of the
+	# player-spawn corridor (x < 1300) by anchoring at WORLD_W - 600.
+	var spawn_x: float = WORLD_W - 600.0 + rng.randf_range(-80.0, 80.0)
+	var spawn_y: float = rng.randf_range(400.0, WORLD_H - 400.0)
+	var anchor := Vector2(spawn_x, spawn_y)
+	# Jump-in flash for visual punch (matches stealth-encounter spawns).
+	_jump_flashes.append({"pos": anchor, "ttl": 1.4, "life": 1.4})
+	var d := _new_enemy("destroyer", anchor, rng)
+	_make_aggressive(d)
+	var f1 := _new_enemy("frigate", anchor + Vector2(rng.randf_range(120.0, 220.0),
+		rng.randf_range(-120.0, 120.0)), rng)
+	_make_aggressive(f1)
+	var f2 := _new_enemy("frigate", anchor + Vector2(rng.randf_range(-220.0, -120.0),
+		rng.randf_range(-120.0, 120.0)), rng)
+	_make_aggressive(f2)
+	SoundManager.wave_alarm()
+	_notif("REINFORCEMENTS DETECTED — %s" % src_name.to_upper(), 4.0)
+
+
 func _check_mission() -> void:
 	# Universal failure: carrier destroyed
 	if _carrier_id in _units and _units[_carrier_id].hull <= 0.0:
@@ -4145,7 +4323,12 @@ func _check_mission() -> void:
 
 		MissionData.MissionType.STRIKE, MissionData.MissionType.CARRIER_STRIKE:
 			if _primary_id in _units and _units[_primary_id].hull <= 0.0:
+				if _mission and _mission.mission_type == MissionData.MissionType.CARRIER_STRIKE:
+					_mission.outcome_tier = 2
 				_end_mission("PRIMARY TARGET DESTROYED", true)
+			elif mtype == MissionData.MissionType.CARRIER_STRIKE \
+					and _primary_id in _units:
+				_tick_carrier_strike_jump_out(_units[_primary_id] as TUnit)
 
 		MissionData.MissionType.INTERCEPT:
 			if _all_enemies_dead():
@@ -4283,20 +4466,29 @@ func _finish() -> void:
 			pilot_kia, pilot_wounded, wing_kills, xp)
 
 	# ── 3. Score ──────────────────────────────────────────────────────────
+	# Outcome tier gates score and missions_succeeded:
+	#   2 = full success (default for non-CARRIER_STRIKE successes — set by
+	#       CARRIER_STRIKE branch when carrier dies before timer expires).
+	#   1 = partial success (CARRIER_STRIKE: enemy carrier escaped) — half
+	#       score, missions_succeeded NOT incremented.
+	#   0 = failure / unset.
 	var score_gained := 0
 	var is_logistic_strike: bool = _mission != null \
 		and _mission.mission_type == MissionData.MissionType.LOGISTIC_STRIKE
 	if _mission_state == "success":
+		var tier: int = _mission.outcome_tier if _mission else 2
 		var base_score: int = 100 * (_mission.difficulty if _mission else 1)
-		# LOGISTIC_STRIKE tier 3 (every real transport killed) earns +20%
-		# bonus; tier 2 lands the standard reward. Lower tiers route through
-		# the failure branch below for a partial / zero payout.
-		if is_logistic_strike and _mission.outcome_tier == 3:
+		# tier 1 = partial success (CARRIER_STRIKE: escort smashed, carrier escaped).
+		# tier 3 = LOGISTIC_STRIKE full convoy wipe (+20%). tier 2 = standard.
+		if tier == 1:
+			score_gained = base_score / 2
+		elif is_logistic_strike and tier == 3:
 			score_gained = int(round(float(base_score) * 1.20))
 		else:
 			score_gained = base_score
 		GameManager.add_score(score_gained)
-		GameManager.missions_succeeded += 1
+		if tier != 1:
+			GameManager.missions_succeeded += 1
 	elif is_logistic_strike and _mission.outcome_tier == 1:
 		# Partial LOGISTIC_STRIKE — one transport killed but the rest got
 		# through. Half score, no mission-completion credit, no debit.

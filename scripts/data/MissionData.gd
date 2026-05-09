@@ -29,9 +29,14 @@ enum MissionType {
 
 # Shared mission hooks — populated by MissionGenerator / TacticalView for
 # Phase-2 per-mission tweaks. Default values keep legacy behaviour untouched.
-@export var is_critical: bool = false             # set by MissionGenerator._try_critical_defend
-@export var archetype: int = 0                    # generic per-mission subtype slot (each mission interprets locally; 0 = default)
-@export var outcome_tier: int = 0                 # set by mission resolution: 0=fail, 1=partial, 2=success, 3=full/perfect
+#   is_critical: set by MissionGenerator._try_critical_defend
+#   archetype: generic per-mission subtype slot (each mission interprets locally; 0 = default)
+#   outcome_tier: written by TacticalView before _finish — 0=fail, 1=partial, 2=full success.
+#     CARRIER_STRIKE uses 1 when the enemy carrier escaped but the escort was crushed
+#     (half score, missions_succeeded NOT incremented).
+@export var is_critical: bool = false
+@export var archetype: int = 0
+@export var outcome_tier: int = 0
 
 
 func type_label() -> String:
