@@ -42,9 +42,13 @@ Capital abilities (Surge / Long Lance / Siege) — capitals stay single-craft so
 ## Heavy Fighter Wing
 
 - `HEAVY_FIGHTER` — speed 145, defense 0.40 (less evasive than a Fighter — bigger silhouette), turn 3.0. Thunderbolt lineage (P-47 / WC Thunderbolt VII). Massive forward battery: 4× wing M-cannon (range 300) + 2× nose H-cannon (range 350, `bias_capital 1.4`), belly missile (range 720), opportunity torpedo (range 780, `damage_mul 1.8`, `bias_capital 1.6`), twin rear L-cannon turret (range 240, 180° rear arc).
-- The single torpedo is **opportunity ordnance** — fires under normal weapon AI whenever the HF holds an in-arc capital target with the bay loaded. No dedicated player button; Dive Boost is the signature.
-- **Dive Boost [B]** — sets `speed_mul = DIVE_MULT (1.6)` for `DIVE_DURATION = 4.0 s`; expiry checked at the top of `_process` once `_mission_time` crosses `dive_until`. Visual: trail thickens by ×1.7 and brightens (R/G channels lifted). Tooltip shows `DIVE N [B]` or `DIVE ACTIVE [B]`.
-- Strategic role: boom-and-zoom committed strike. Cruise to engagement, dive in, dump alpha-strike + torpedo, dive out. Pair with Bomber for capital hunt or with Fighters for fleet cover.
+- The single torpedo is **opportunity ordnance** — fires under normal weapon AI whenever the HF holds an in-arc capital target with the bay loaded. No dedicated player button; the passive Dive Strike is the signature.
+- **Passive Dive Strike** — replaces the [B] hotkey. Three-phase per-craft state machine driven from `_engage_target`:
+  1. **APPROACH** — when the HF is engaging a visible capital outside `HF_DIVE_TRIGGER_RANGE = 700 px` and the leader holds a dive charge, the AI auto-fires `_try_fire_dive_boost_for(leader)` (stamps `speed_mul = DIVE_MULT (1.6)` and `dive_until = _mission_time + DIVE_DURATION (4.0 s)` on every craft) and latches `hf_dive_armed = true` per craft. Inside trigger range, the dive is suppressed and the HF falls through to standard pursuit — no dive piles on a target the wing can already reach.
+  2. **DIVE** — `speed_mul > 1.0`. The HF flies a straight line at the target; weapons fire under normal arc rules and the H_CANNON / opportunity torpedo land during the run. Visual: trail thickens by ×1.7 and brightens (R/G channels lifted).
+  3. **EXTEND** — the frame `dive_until` expires while still engaged, the latched `hf_dive_armed` rolls into `extend_until = _mission_time + HF_EXTEND_DURATION (2.0 s)` with `extend_dir` banked perpendicular off the engagement vector (split by `wing_idx` parity so a 5-craft flight peels onto opposite climb-out sides). The HF flies the perpendicular climb-out and *suppresses targeting* — separating the alpha-strike from the messy follow-on. After EXTEND, the cycle returns to APPROACH (no fresh charge — the HF won't dive again this sortie).
+- Charge is wing-level (1 / sortie); resets on launch and on enemy hangar relaunch.
+- Strategic role: boom-and-zoom committed strike. Cruise to engagement, the AI dives in, dumps alpha-strike + torpedo, banks out into the climb-out, then re-engages with cannons. Pair with Bomber for capital hunt or with Fighters for fleet cover.
 
 ## Bomber Wing
 

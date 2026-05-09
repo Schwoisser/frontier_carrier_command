@@ -315,6 +315,15 @@ class TUnit:
 	var dive_until:   float = -1.0
 	var speed_mul:    float = 1.0
 
+	# Heavy Fighter Dive Strike — climb-out extend after the dive expires.
+	# hf_dive_armed latches when a dive starts (per-craft) and is consumed when
+	# the dive ends to spawn an HF_EXTEND_DURATION extend, banking perpendicular
+	# to the engagement vector before re-acquiring. extend_dir is the world-space
+	# unit vector to fly during the climb-out window.
+	var hf_dive_armed: bool    = false
+	var extend_until:  float   = -1.0
+	var extend_dir:    Vector2 = Vector2.ZERO
+
 	# Bomber Torpedo Salvo — one charge per sortie. Spent via KEY_T; force-fires
 	# every torpedo hardpoint at the bomber's current target, bypassing per-hp
 	# cooldowns. Each fired torpedo still consumes one from u.torpedoes.
@@ -444,6 +453,15 @@ const PING_DURATION := 4.0
 # Heavy Fighter Dive Boost — speed multiplier and burn duration.
 const DIVE_MULT     := 1.6
 const DIVE_DURATION := 4.0
+
+# Heavy Fighter passive Dive Strike (replaces [B] hotkey). When the HF is
+# engaged with a visible capital outside HF_DIVE_TRIGGER_RANGE and a dive
+# charge is loaded, the AI auto-fires DIVE_BOOST and commits a straight run.
+# When the dive expires while still engaged, hf_dive_armed flips into a
+# HF_EXTEND_DURATION-second perpendicular extend (climb-out) before
+# reacquiring — separating the alpha-strike from the messy follow-on.
+const HF_DIVE_TRIGGER_RANGE := 700.0
+const HF_EXTEND_DURATION    := 2.0
 
 # Stealth Fighter Cloak — duration in seconds. While active the wing is
 # untargetable by enemy fire and missiles already in flight lose their lock.
@@ -2634,6 +2652,11 @@ func _launch_wing(wing: TUnit) -> void:
 		c.bomber_run_phase    = 0
 		c.bomber_egress_until = -1.0
 		c.bomber_egress_dir   = Vector2.ZERO
+		# HF Dive Strike state — clear extend / armed flags so the next sortie
+		# can commit its dive cleanly.
+		c.hf_dive_armed = false
+		c.extend_until  = -1.0
+		c.extend_dir    = Vector2.ZERO
 		_reset_weapon_cooldowns(c)
 	print("[Tactical] Wing %s launched from hangar (%d craft)." % [wing.unit_type, craft.size()])
 
@@ -3365,6 +3388,9 @@ func _launch_enemy_wing(wing: TUnit) -> void:
 		c.bomber_run_phase    = 0
 		c.bomber_egress_until = -1.0
 		c.bomber_egress_dir   = Vector2.ZERO
+		c.hf_dive_armed = false
+		c.extend_until  = -1.0
+		c.extend_dir    = Vector2.ZERO
 		_reset_weapon_cooldowns(c)
 
 
@@ -3659,6 +3685,12 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	# torpedoes dry, or charge spent — bomber reverts to standard pursuit).
 	if wing.unit_type == "BOMBER" and _try_bombing_run(wing, target, delta):
 		return
+	# Heavy Fighter passive Dive Strike. _try_hf_dive_strike returns true if it
+	# consumed the move (commit dive, mid-dive run, or post-dive extend); false
+	# falls through to standard pursuit (no dive charge, non-capital target,
+	# inside trigger range, or extend already done).
+	if wing.unit_type == "HEAVY_FIGHTER" and _try_hf_dive_strike(wing, target, delta):
+		return
 	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.
@@ -3745,6 +3777,63 @@ func _bomber_torpedo_range(wing: TUnit) -> float:
 			continue
 		r = maxf(r, float(w.get("range", 0.0)))
 	return r if r > 0.0 else 780.0
+
+
+# Heavy Fighter passive Dive Strike state machine.
+#   Phase EXTEND (extend_until > _mission_time): fly extend_dir; suppresses
+#     normal pursuit so the HF separates from the target before reacquiring.
+#   Phase DIVE (speed_mul > 1.0): fly straight at target; weapons fire under
+#     normal arc rules. On expiry the per-craft hf_dive_armed flag rolls into
+#     EXTEND with extend_dir banked perpendicular off the engagement vector.
+#   Phase APPROACH (default): if leader has a dive charge, target is capital,
+#     and distance > HF_DIVE_TRIGGER_RANGE, fire DIVE_BOOST and arm extend.
+# Returns true if it consumed the move; false to fall through to standard
+# pursuit (no charge available and no active phase).
+func _try_hf_dive_strike(wing: TUnit, target: TUnit, delta: float) -> bool:
+	# EXTEND phase — suppress targeting and bank away.
+	if _mission_time < wing.extend_until:
+		var dest_e: Vector2 = wing.position + wing.extend_dir * 480.0
+		_steer_toward(wing, dest_e, delta)
+		return true
+	# Dive just expired this frame — arm extend with a perpendicular bank off
+	# the engagement vector. wing_idx parity splits the wing onto opposite
+	# climb-out sides so a 5-craft flight doesn't stack on one curve.
+	if wing.hf_dive_armed and wing.speed_mul <= 1.0:
+		var to_t: Vector2 = target.position - wing.position
+		var d_t: float = to_t.length()
+		var fwd: Vector2 = (to_t / d_t) if d_t > 0.5 else Vector2.RIGHT.rotated(wing.facing)
+		var sgn: float = 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+		var perp: Vector2 = Vector2(-fwd.y, fwd.x) * sgn
+		wing.extend_dir   = perp
+		wing.extend_until = _mission_time + HF_EXTEND_DURATION
+		wing.hf_dive_armed = false
+		var dest_x: Vector2 = wing.position + perp * 480.0
+		_steer_toward(wing, dest_x, delta)
+		return true
+	# Mid-dive: straight run at the target.
+	if wing.speed_mul > 1.0:
+		_steer_toward(wing, target.position, delta)
+		return true
+	# APPROACH: try to commit a dive on capital targets at stand-off range.
+	if not _is_capital(target):
+		return false
+	var leader: TUnit = _wing_leader(wing.wing_idx, wing.team)
+	if leader == null or leader.dive_charges <= 0:
+		return false
+	var d: float = wing.position.distance_to(target.position)
+	if d <= HF_DIVE_TRIGGER_RANGE:
+		return false
+	_try_fire_dive_boost_for(leader)
+	if leader.dive_charges > 0:
+		# Dive failed to commit (e.g. already boosted). Fall through.
+		return false
+	# Latch extend-armed on every craft so each one schedules its own climb-out
+	# when ITS dive expires (per-craft, since followers may peel off the leader
+	# in formation).
+	for c: TUnit in _wing_craft(wing.wing_idx, wing.team):
+		c.hf_dive_armed = true
+	_steer_toward(wing, target.position, delta)
+	return true
 
 
 func _engage_pursuit(wing: TUnit, target: TUnit, delta: float) -> void:
