@@ -27,6 +27,12 @@ enum MissionType {
 @export var enemy_fleet_snapshot: Dictionary = {}  # what intel shows in the sector
 @export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
+# Granularity of mission success — set by TacticalView at mission end. Used by
+# RECON's tiered intel reward (3 = all 3 nodes scanned, 2 = two, 1 = one, 0 =
+# none/fail). Other mission types currently leave this at the default 0; only
+# RECON reads it to scale score and gate war-state effects.
+@export var outcome_tier: int = 0
+
 
 func type_label() -> String:
 	match mission_type:

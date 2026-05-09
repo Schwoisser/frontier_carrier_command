@@ -91,8 +91,12 @@ The carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScree
 8. `ESCORT_RESUPPLY` — `supply_tier < 3`, corridor contested
 9. `INTERCEPT` — enemy frigates probing friendly border (defensive — swat the probe before it reaches HQ)
 10. `DEFEND` — any friendly sector losing ground
-11. `RECON` — three-node sensor sweep with hunter frigates (low-intel sector)
-12. Fallback `RECON` — nearest non-friendly sector
+11. `RECON` — three-node sensor sweep with hunter frigates (low-intel sector). Nodes spawn **hidden** — only the node closest to the carrier is revealed at mission start; the other two surface only when (a) a friendly sensor lead with `detect_range > 700` (Scout 1000 / Stealth Fighter 800) crosses within its detect arc of the node, or (b) an Active Ping ring [P] catches the node within `PING_RADIUS = 1500`. Reveal is permanent. Once revealed, scanning still requires the existing 4 s hold of a friendly wing inside the 200 px scan radius. Outcome is **tiered** by node count (`MissionData.outcome_tier`): mission auto-ends at tier 3, tiers 1/2 resolve when the player RTBs at the friendly exit jump point and presses RETREAT.
+    - **tier 3 (3/3 nodes)** — full success, score `100 × difficulty × 1.2`, `missions_succeeded += 1`, `WarStateManager.mark_scanned(sector)` AND `apply_intel_reveal(sector, 3)` (3 war ticks of live fleet-composition intel).
+    - **tier 2 (2/3 nodes)** — success, score `100 × difficulty`, `missions_succeeded += 1`, `mark_scanned` only (no live intel reveal).
+    - **tier 1 (1/3 nodes)** — partial credit, score `(100 × difficulty) / 2`, no `missions_succeeded` increment, `apply_intel_reveal(sector, 1)` (1 war tick of live intel) but no permanent unlock.
+    - **tier 0 (0/3)** — fail, no score.
+12. Fallback `RECON` — nearest non-friendly sector. Same hidden-node and tiered-reward rules as #11.
 
 `MissionData.MissionType` is the canonical enum for this list.
 
