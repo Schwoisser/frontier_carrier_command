@@ -87,8 +87,14 @@ Capital abilities (Surge / Long Lance / Siege) — capitals stay single-craft so
   - Port + starboard light AA cannon (range 580, 45° arc, `bias_fighter 1.4`)
   - 4× forward torpedo tube (range 1280 — longest reach in the fleet, 30° arc, `damage_mul 1.6`, `bias_capital 1.6`, `cd 6.0`)
 - Torpedoes fire on a 6 s base cooldown — the Long Lance Salvo is what makes the alpha land at once.
-- **Long Lance Salvo [L]** — routes through the shared `_try_fire_torpedo_salvo()` (same handler the Bomber uses). Force-fires every torpedo tube at the destroyer's current target, bypassing per-tube cooldowns. Capitals' torpedo hardpoints have `ordnance: "none"` so the salvo doesn't deplete a stores counter; it's purely cooldown-skipping. Tooltip shows `SALVO N [L]`.
-- Strategic role: long-range capital killer. Cruise just beyond an enemy cruiser's gun range, salvo the torpedoes for one shattering alpha, then let the medium battery finish the wreck. Pair with Frigate (Frigate screens the destroyer from enemy fighter wings while it sets up the torpedo run); pair with Cruiser (Cruiser tanks while the destroyer flanks). Vulnerable to small craft from the front-quarter blind spots — keep your fighters near it on contested approaches.
+- **Torpedo lane standoff** — passive engagement profile. The destroyer kites at 1100 px (just inside its 1280 px torpedo range), breaks out perpendicular under 600 px to escape cannon brawl distance, and closes back in over 1.1× kite range. Keeps the torpedo bays in the firing envelope without giving up stand-off.
+- **Passive Long Lance Salvo** — replaces the [L] hotkey. Routes through the shared `_try_fire_torpedo_salvo_for(leader)` handler (same one Bomber uses). The AI auto-fires when:
+  - Target is a heavy capital (cruiser / carrier / support_carrier — frigates and destroyers don't deserve a 4-tube salvo).
+  - All 4 tubes are off cooldown (the alpha lands on one frame, not as a drip across 24 s).
+  - At least one tube has the target in arc + range.
+  - Salvo charge is available; AUTO-SALVO stance is on (default ON; flip via `[V]` to hold the charge for an ambush).
+  Capitals' torpedo hardpoints have `ordnance: "none"` so the salvo doesn't deplete a stores counter; the auto-fire is purely cooldown-skipping. Charge is once-per-mission; +1 with the Crash Reload captain perk.
+- Strategic role: long-range capital killer. Cruise just beyond an enemy cruiser's gun range; the AI commits the salvo when a heavy capital lands inside arc + range, then the medium battery finishes the wreck. Pair with Frigate (screens the destroyer from enemy fighter wings while it sets up the torpedo run); pair with Cruiser (Cruiser tanks while the destroyer flanks). Vulnerable to small craft from the front-quarter blind spots — keep your fighters near it on contested approaches.
 
 ## Cruiser Wing (Player Capital)
 

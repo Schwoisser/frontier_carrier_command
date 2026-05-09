@@ -113,6 +113,10 @@ const ENGAGE_PROFILE: Dictionary = {
 	# it backs off perpendicular. Held the cruiser inside siege envelope reach
 	# (1.4× = 1232 px) so the auto-siege trigger can find capital density.
 	"CRUISER": {"kind": "kite", "kite_range": 836.0, "break_dist": 460.0},
+	# Destroyer torpedo lane — kite at 1100 px (just inside its 1280 px torpedo
+	# range), break out perpendicular under 600 px so the destroyer doesn't
+	# slip into cannon brawl distance where its long-lance salvo is wasted.
+	"DESTROYER": {"kind": "kite", "kite_range": 1100.0, "break_dist": 600.0},
 }
 
 # Formation slots for small-craft wings flying as a flight of N. Slot 0 is the
@@ -2380,6 +2384,50 @@ func _try_passive_siege(cruiser: TUnit) -> void:
 		_try_fire_siege_mode_for(cruiser)
 
 
+# Destroyer passive Long Lance Salvo trigger. Auto-fires the 4-tube alpha when:
+#   - target is a heavy capital (cruiser / carrier / support_carrier — frigates
+#     and destroyers don't deserve a 4-tube salvo).
+#   - all torpedo tubes are off cooldown (the alpha lands on one frame).
+#   - at least one tube has the target in arc + range.
+#   - salvo charge available; AUTO-SALVO stance on (default ON).
+# _try_fire_torpedo_salvo_for handles the per-tube fan-out and charge spend.
+func _try_passive_long_lance(destroyer: TUnit, target: TUnit) -> void:
+	if destroyer == null or destroyer.team != 0 or not destroyer.is_wing:
+		return
+	if destroyer.unit_type != "DESTROYER" or destroyer.hull <= 0.0:
+		return
+	if destroyer.salvo_charges <= 0:
+		return
+	if not _stance_on(destroyer, "AUTO-SALVO"):
+		return
+	if target == null or target.hull <= 0.0:
+		return
+	# Heavy capital only — cruiser-or-heavier on either team-0 NPC or team-1 enemy.
+	var heavy: bool = target.is_carrier \
+		or target.unit_type == "cruiser" or target.unit_type == "CRUISER"
+	if not heavy:
+		return
+	var any_in_arc := false
+	var to_t: float = (target.position - destroyer.position).angle()
+	var rel: float = wrapf(to_t - destroyer.facing, -PI, PI)
+	var d: float = destroyer.position.distance_to(target.position)
+	for w: Dictionary in destroyer.weapons:
+		if String(w.get("kind", "")) != "torpedo":
+			continue
+		# All tubes must be off cooldown — the alpha is one frame, not a drip.
+		if float(w.get("cd", 0.0)) > 0.0:
+			return
+		if d > float(w.get("range", 0.0)):
+			continue
+		var arc_c: float = float(w.get("arc_center", 0.0))
+		var arc_h: float = float(w.get("arc_half", PI))
+		if absf(wrapf(rel - arc_c, -PI, PI)) <= arc_h:
+			any_in_arc = true
+	if not any_in_arc:
+		return
+	_try_fire_torpedo_salvo_for(destroyer)
+
+
 func _try_delete_waypoint(screen_pos: Vector2) -> bool:
 	var hit_r: float = 14.0 / cam_zoom
 	# Check selected wing waypoints first
@@ -3743,6 +3791,11 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	# kite profile still drives positioning.
 	if wing.unit_type == "CRUISER":
 		_try_passive_siege(wing)
+	# Destroyer passive Long Lance Salvo — opportunistic auto-trigger on heavy
+	# capital targets in arc + range with all 4 tubes off cooldown. Doesn't
+	# consume the move; the kite profile drives positioning.
+	if wing.unit_type == "DESTROYER":
+		_try_passive_long_lance(wing, target)
 	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.
