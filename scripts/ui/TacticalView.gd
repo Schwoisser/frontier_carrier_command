@@ -747,9 +747,16 @@ func _process(delta: float) -> void:
 
 	# RECON scan progress (multi-node)
 	if not _scan_nodes.is_empty() and not _scan_done:
+		_update_scan_node_reveals()
 		var all_done := true
 		for node in _scan_nodes:
 			if node["done"]:
+				continue
+			# Hidden nodes can't be scanned — the 200 px scan radius is small
+			# enough that a player would never accidentally roll into one
+			# without first surfacing it (Scout sweep / Active Ping).
+			if not bool(node.get("revealed", false)):
+				all_done = false
 				continue
 			var in_zone := false
 			for u in _units.values():
@@ -1446,7 +1453,10 @@ func _draw_hud() -> void:
 			_notif_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
 			Color(C_WARN.r, C_WARN.g, C_WARN.b, n_alpha))
 
-	# RECON — three node bars below top bar (only during RECON missions)
+	# RECON — three node bars below top bar (only during RECON missions).
+	# Hidden nodes draw a faint dashed placeholder slot rather than a progress
+	# bar — the player can see the slot exists ("3 nodes total") but has no
+	# position cue until the node is surfaced.
 	if not _scan_nodes.is_empty():
 		var nd := _nodes_done()
 		var total: int = _scan_nodes.size()
@@ -1455,6 +1465,12 @@ func _draw_hud() -> void:
 		var bx := 70
 		for i in total:
 			var node: Dictionary = _scan_nodes[i]
+			if not bool(node.get("revealed", false)):
+				draw_rect(Rect2(bx + i * 36, 52, 32, 8),
+					Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.35), false, 1.0)
+				draw_string(font, Vector2(bx + i * 36 + 12, 60),
+					"?", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+				continue
 			var pct: float = node["progress"] / SCAN_NODE_DURATION
 			var col: Color = C_ACCENT if node["done"] else C_ACCENT
 			_draw_hull_bar(bx + i * 36, 52, 32, 8, pct, col)
@@ -4583,7 +4599,13 @@ func _check_mission() -> void:
 				_end_mission("STATION DEFENDED", true)
 
 		MissionData.MissionType.RECON:
+			# Auto-end only on full success — all 3 nodes scanned. Partial
+			# clears (1 / 2 nodes) resolve when the player RTBs at the exit
+			# jump point with the RETREAT button; _finish reads outcome_tier
+			# to apply the tier-scaled reward.
 			if _scan_done:
+				if _mission != null:
+					_mission.outcome_tier = 3
 				_end_mission("SCAN COMPLETE", true)
 
 		MissionData.MissionType.BATTLE:
@@ -4735,6 +4757,14 @@ func _finish() -> void:
 		GameManager.apply_wing_result(unit.wing_idx, craft_lost,
 			pilot_kia, pilot_wounded, wing_kills, xp)
 
+	# RECON tier — for retreats on a RECON mission, count whatever was
+	# scanned. _check_mission stamps tier 3 on full success; tier 1/2 only get
+	# stamped here when the player resolved the mission via RETREAT.
+	var is_recon: bool = _mission != null \
+		and _mission.mission_type == MissionData.MissionType.RECON
+	if is_recon and _mission.outcome_tier == 0:
+		_mission.outcome_tier = _nodes_done()
+
 	# ── 3. Score ──────────────────────────────────────────────────────────
 	# Outcome tier gates score and missions_succeeded:
 	#   2 = full success (default).
@@ -4748,7 +4778,32 @@ func _finish() -> void:
 		and _mission.mission_type == MissionData.MissionType.LOGISTIC_STRIKE
 	var is_resupply: bool = _mission != null \
 		and _mission.mission_type == MissionData.MissionType.ESCORT_RESUPPLY
-	if is_resupply:
+	if is_recon:
+		# RECON uses a tiered reward independent of _mission_state. Tier 3 is
+		# the only path that flips the run to a "true success" (full +20%
+		# score and missions_succeeded ticked). Tier 2 grants full base score
+		# and ticks missions_succeeded but no bonus. Tier 1 grants half score
+		# and no completion credit. Tier 0 is a fail (no score).
+		var base_recon: int = 100 * (_mission.difficulty if _mission else 1)
+		match _mission.outcome_tier:
+			3:
+				score_gained = int(round(float(base_recon) * 1.2))
+				GameManager.add_score(score_gained)
+				GameManager.missions_succeeded += 1
+				_mission_state = "success"
+			2:
+				score_gained = base_recon
+				GameManager.add_score(score_gained)
+				GameManager.missions_succeeded += 1
+				_mission_state = "success"
+			1:
+				score_gained = base_recon / 2
+				GameManager.add_score(score_gained)
+				_mission_state = "failure"
+			_:
+				score_gained = 0
+				_mission_state = "failure"
+	elif is_resupply:
 		# Tiered ESCORT_RESUPPLY scoring keyed on outcome_tier (delivered count).
 		# tier 3 → 1.20× full score + missions_succeeded++
 		# tier 2 → full score + missions_succeeded++
@@ -4806,10 +4861,22 @@ func _finish() -> void:
 		0.05, 1.0
 	)
 	var sector_idx: int = _mission.target_sector_idx if _mission else -1
-	# RECON success unlocks the sector's enemy roster on the strategic overview.
-	if sector_idx >= 0 and _mission_state == "success" \
-			and _mission and _mission.mission_type == MissionData.MissionType.RECON:
-		WarStateManager.mark_scanned(sector_idx)
+	# RECON tiered reward — all three branches feed the strategic layer:
+	#   tier 3 (full clear): unlock roster (mark_scanned) AND reveal current
+	#       fleet composition for the next 3 war ticks.
+	#   tier 2: unlock the roster only.
+	#   tier 1: short live-intel reveal (1 tick) but no permanent unlock.
+	if sector_idx >= 0 and is_recon:
+		match _mission.outcome_tier:
+			3:
+				WarStateManager.mark_scanned(sector_idx)
+				WarStateManager.apply_intel_reveal(sector_idx, 3)
+			2:
+				WarStateManager.mark_scanned(sector_idx)
+			1:
+				WarStateManager.apply_intel_reveal(sector_idx, 1)
+			_:
+				pass
 	# LOGISTIC_STRIKE — stall the sector's production for the next war tick(s).
 	# Tier 3 (full convoy wipe) doubles the debit; tier 2 lands the standard
 	# 1-tick stall; tiers 0–1 grant none. Applied *before* return_to_base
@@ -6230,6 +6297,45 @@ func _nodes_done() -> int:
 	return n
 
 
+# RECON node reveal pass — runs every frame while scan is active. Hidden nodes
+# are surfaced by either:
+#   1. A friendly sensor lead (detect_range > 700 — Scout 1000 / Stealth Fighter
+#      800) crossing within its detect_range of the node, or
+#   2. An Active Ping ring whose centre is within PING_RADIUS of the node.
+# Reveal is permanent; once revealed, the small "?" cleared and the standard
+# scan-zone overlay draws.
+const SCAN_REVEAL_DETECT_THRESHOLD := 700.0
+
+
+func _update_scan_node_reveals() -> void:
+	for node in _scan_nodes:
+		if bool(node.get("revealed", false)):
+			continue
+		var npos: Vector2 = node["center"]
+		var found := false
+		# Sensor-lead detection — only Scout-class detect ranges qualify (>700).
+		for u: TUnit in _units.values():
+			if u.team != 0 or u.hull <= 0.0 or u.docked:
+				continue
+			if u.detect_range <= SCAN_REVEAL_DETECT_THRESHOLD:
+				continue
+			if u.position.distance_to(npos) <= u.detect_range:
+				found = true
+				break
+		# Active Ping reveal — any live ping whose centre is within PING_RADIUS
+		# of the node force-reveals it permanently.
+		if not found and not _pings.is_empty():
+			var pr2: float = PING_RADIUS * PING_RADIUS
+			for ping: Dictionary in _pings:
+				var ppos: Vector2 = ping["pos"]
+				if ppos.distance_squared_to(npos) <= pr2:
+					found = true
+					break
+		if found:
+			node["revealed"] = true
+			_notif("NODE LOCATED", 2.0)
+
+
 func _nearest_friendly_in_range(from: Vector2, max_dist: float) -> TUnit:
 	var best: TUnit = null
 	var best_d2 := max_dist * max_dist
@@ -6966,7 +7072,27 @@ func _spawn_recon(fleet: Dictionary) -> void:
 			"radius": SCAN_NODE_RADIUS,
 			"progress": 0.0,
 			"done": false,
+			# Hidden by default — players must surface nodes by Scout/Stealth
+			# Fighter detect sweep or Active Ping. Closest-to-carrier seed is
+			# revealed below so the player has a starting handle.
+			"revealed": false,
 		})
+
+	# Reveal the node closest to the player carrier so the mission has a
+	# starting beacon. Other two stay hidden until detected or pinged.
+	if _scan_nodes.size() > 0:
+		var seed_pos := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+		if _carrier_id in _units:
+			seed_pos = (_units[_carrier_id] as TUnit).position
+		var nearest_idx := 0
+		var nearest_d2: float = INF
+		for i in _scan_nodes.size():
+			var npos: Vector2 = _scan_nodes[i]["center"]
+			var d2: float = seed_pos.distance_squared_to(npos)
+			if d2 < nearest_d2:
+				nearest_d2 = d2
+				nearest_idx = i
+		_scan_nodes[nearest_idx]["revealed"] = true
 
 	# Hunters: stealth frigates spread across the sector, ai_state = "hunt".
 	# They actively vector toward the player rather than orbiting a node.
@@ -7892,6 +8018,10 @@ func _blip_station(sp: Vector2, col: Color) -> void:
 func _draw_scan_zone() -> void:
 	for i in _scan_nodes.size():
 		var node: Dictionary = _scan_nodes[i]
+		# Hidden nodes draw nothing — no marker, no halo. The player must
+		# surface them with Scout/Stealth Fighter detect or Active Ping.
+		if not bool(node.get("revealed", false)):
+			continue
 		var ssp := w2s(node["center"] as Vector2)
 		var sr: float  = float(node["radius"]) * cam_zoom
 		var done: bool = node["done"]

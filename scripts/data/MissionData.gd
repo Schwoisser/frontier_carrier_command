@@ -40,6 +40,8 @@ enum MissionType {
 #     SWEEP full-clear → 2 grants an intel reveal on the target sector.
 #     ESCORT_RESUPPLY grades on transport delivery: 0=all lost / fail,
 #     1–3=delivered transport count (partial credit at 1–2, full at 3).
+#     RECON grades on scanned nodes: 0=fail, 1–3=scanned count (1–2 partial,
+#     3 full clear) — scales score and gates intel reveal.
 @export var is_critical: bool = false
 @export var archetype: int = 0
 @export var outcome_tier: int = 0
