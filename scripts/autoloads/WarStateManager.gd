@@ -13,6 +13,13 @@ var war_tick_count: int = 0
 var campaign_seed: int = 0
 var campaign_size: int = 30      # number of sectors
 
+# Intel reveal — sector_idx → remaining war ticks of fresh intel. Set by
+# SWEEP full-clear (and any future intel-reward mission). Each war tick
+# decrements all entries by 1; entries at 0 are pruned. Runtime-only — does
+# not persist across save/load (intel staleness is a per-campaign tactical
+# bonus, not part of the strategic state machine).
+var intel_reveal: Dictionary = {}
+
 # Thresholds for sector control flip
 const FLIP_RATIO := 1.8          # attacker needs this multiple of strength to flip
 
@@ -47,6 +54,7 @@ func tick(times: int = 1) -> void:
 		_resolve_pressure()
 		_recompute_supply_tier()
 		_check_hq()
+		_decay_intel_reveal()
 		emit_signal("war_tick_completed", war_tick_count)
 		print("[WarState] Tick %d — supply tier %d — friendly: %d / contested: %d / enemy: %d"
 			  % [war_tick_count, supply_tier,
@@ -107,6 +115,40 @@ func apply_production_debit(sector_idx: int, ticks: int) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
 		return
 	sectors[sector_idx].production_debit += ticks
+
+
+# Mark a sector as having fresh intel for the next `ticks` war ticks. Called
+# by SWEEP full-clear (the destroyer screen is gone, our scouts walked the
+# corridor). While active, BriefingScreen surfaces the live enemy roster
+# instead of the stale snapshot. Decremented once per war tick in tick().
+# Stacks additively when called repeatedly on the same sector.
+func apply_intel_reveal(sector_idx: int, ticks: int) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
+		return
+	var have: int = int(intel_reveal.get(sector_idx, 0))
+	intel_reveal[sector_idx] = have + ticks
+
+
+# True if a SWEEP / future intel-reward mission has revealed this sector's
+# fleet roster and the reveal hasn't yet decayed.
+func is_sector_intel_revealed(sector_idx: int) -> bool:
+	return int(intel_reveal.get(sector_idx, 0)) > 0
+
+
+# Decrement every active intel reveal by 1 tick. Pruned at 0 so the dict
+# doesn't accumulate dead entries across a long campaign.
+func _decay_intel_reveal() -> void:
+	if intel_reveal.is_empty():
+		return
+	var to_erase: Array[int] = []
+	for k: int in intel_reveal:
+		var n: int = int(intel_reveal[k]) - 1
+		if n <= 0:
+			to_erase.append(k)
+		else:
+			intel_reveal[k] = n
+	for k: int in to_erase:
+		intel_reveal.erase(k)
 
 
 func sector_summary(idx: int) -> String:

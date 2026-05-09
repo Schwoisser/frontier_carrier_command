@@ -2700,6 +2700,24 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 				unit.ai_state = "pursue"
 				unit.target_id = tgt.id
 
+		"ambush":
+			# SWEEP nebula ambush — destroyer hides in a gas cloud and orbits
+			# its anchor (patrol_center is the nebula's centre). Detect range
+			# is already halved by NEBULA_SENSOR_MULT for any in-cloud check
+			# in _update_visibility, so the ambusher only acquires once a
+			# friendly closes inside that compressed bubble. Once acquired,
+			# flips to the standard aggressive state machine.
+			unit.patrol_angle = fmod(unit.patrol_angle + delta * (unit.speed / 4000.0), TAU)
+			var lurk_dest := unit.patrol_center + Vector2(
+				cos(unit.patrol_angle), sin(unit.patrol_angle)
+			) * unit.patrol_radius
+			_steer_toward(unit, lurk_dest, delta)
+			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			if seen:
+				_make_aggressive(unit)
+				unit.ai_state = "pursue"
+				unit.target_id = seen.id
+
 		"hunt":
 			# Repath every SEARCH_REPATH_INTERVAL toward the nearest opposing
 			# unit. Waypoint is committed between repaths so a fast wing can't
@@ -4274,6 +4292,14 @@ func _finish() -> void:
 	if sector_idx >= 0 and _mission_state == "success" \
 			and _mission and _mission.mission_type == MissionData.MissionType.LOGISTIC_STRIKE:
 		WarStateManager.apply_production_debit(sector_idx, 1)
+	# SWEEP full-clear — the destroyer screen is gone and our scouts walked
+	# the corridor. Mark the sector intel-revealed for the next 2 war ticks
+	# so BriefingScreen surfaces the live enemy roster instead of the stale
+	# snapshot. outcome_tier=2 flags the bonus tier for downstream consumers.
+	if sector_idx >= 0 and _mission_state == "success" \
+			and _mission and _mission.mission_type == MissionData.MissionType.SWEEP:
+		WarStateManager.apply_intel_reveal(sector_idx, 2)
+		_mission.outcome_tier = 2
 	GameManager.return_to_base(final_hull, sector_idx,
 		_enemy_killed_by_class.duplicate(),
 		_friendly_killed_by_class.duplicate())   # also sets hull → 1.0
@@ -6019,6 +6045,15 @@ func _spawn_intercept(fleet: Dictionary) -> void:
 
 
 func _spawn_sweep(fleet: Dictionary) -> void:
+	# Deterministic ambush roll seeded from the target sector — the same sector
+	# always rolls the same ambush variant, so the player can recognise a
+	# "this one likes to hide" picket if they re-attack it.
+	var ambush_rng := RandomNumberGenerator.new()
+	ambush_rng.seed = hash(_mission.target_sector_idx if _mission else 0)
+	var ambush_nebula: Dictionary = {}
+	if ambush_rng.randf() < 0.5:
+		ambush_nebula = _pick_central_nebula()
+
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var cx := WORLD_W * 0.65
@@ -6026,15 +6061,36 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 	var destroyers: int = maxi(int(fleet.get("destroyers", 0)), 2)
 	var frigates: int = int(fleet.get("frigates", 0))
 	for i in destroyers:
-		var spread := (float(i) - float(destroyers - 1) * 0.5) * 200.0
-		var pos := Vector2(cx + rng.randf_range(-250, 250), cy + spread + rng.randf_range(-30, 30))
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		var u := _new_enemy("destroyer", pos, rng)
-		_make_aggressive(u)
+		var u: TUnit
+		if not ambush_nebula.is_empty():
+			# Place the destroyer somewhere inside the nebula. Sample within the
+			# blob silhouette; fall back to the centre if no inside sample lands
+			# (shouldn't happen with the budget below, but keeps the spawn safe).
+			var pos := _sample_inside_nebula(ambush_nebula, rng)
+			u = _new_enemy("destroyer", pos, rng)
+			# Override the standard "advance" assignment with ambush state and
+			# re-anchor patrol_center to the nebula so the destroyer orbits its
+			# hiding spot until acquired.
+			u.ai_state = "ambush"
+			u.is_aggressive = true
+			var nc: Vector2 = ambush_nebula["center"]
+			var nr: float   = ambush_nebula["radius"]
+			u.patrol_center = nc
+			u.patrol_radius = clampf(nr * 0.45, 120.0, 320.0)
+			u.patrol_angle = rng.randf() * TAU
+		else:
+			var spread := (float(i) - float(destroyers - 1) * 0.5) * 200.0
+			var pos := Vector2(cx + rng.randf_range(-250, 250), cy + spread + rng.randf_range(-30, 30))
+			pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
+			u = _new_enemy("destroyer", pos, rng)
+			_make_aggressive(u)
 		if _primary_id == -1:
 			u.is_primary_target = true
 			_primary_id = u.id
 	for i in frigates:
+		# Frigates stay outside the nebula — they're outriders, not ambushers,
+		# so the player has a visible threat to engage while the destroyers
+		# wait for someone to wander into the cloud.
 		var spread := (float(i) - float(frigates - 1) * 0.5) * 160.0
 		var pos := Vector2(cx + rng.randf_range(-200, 200), cy + spread + rng.randf_range(-30, 30))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
@@ -6045,6 +6101,39 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 		_make_aggressive(u)
 		u.is_primary_target = true
 		_primary_id = u.id
+
+
+# Pick the nebula closest to the world centre. Returns {} if none exist.
+# Used by the SWEEP ambush variant to anchor destroyers at the most central
+# cloud — the one most likely to sit on the player's line of advance.
+func _pick_central_nebula() -> Dictionary:
+	var center := Vector2(WORLD_W, WORLD_H) * 0.5
+	var best: Dictionary = {}
+	var best_d := INF
+	for h in _hazards:
+		if String(h["kind"]) != "nebula":
+			continue
+		var hc: Vector2 = h["center"]
+		var d: float = (hc - center).length_squared()
+		if d < best_d:
+			best_d = d
+			best = h
+	return best
+
+
+# Sample a position inside the nebula silhouette by rolling within the radius
+# and confirming via _in_nebula. Caps attempts so this never spins forever;
+# returns the nebula centre on exhaustion.
+func _sample_inside_nebula(neb: Dictionary, rng: RandomNumberGenerator) -> Vector2:
+	var c: Vector2 = neb["center"]
+	var r: float   = neb["radius"]
+	for _attempt in 24:
+		var ang := rng.randf() * TAU
+		var dist: float = sqrt(rng.randf()) * r * 0.8
+		var p := c + Vector2(cos(ang), sin(ang)) * dist
+		if _in_nebula(p):
+			return p
+	return c
 
 
 func _spawn_defend() -> void:

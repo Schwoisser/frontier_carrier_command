@@ -27,6 +27,12 @@ enum MissionType {
 @export var enemy_fleet_snapshot: Dictionary = {}  # what intel shows in the sector
 @export var friendly_fleet_snapshot: Dictionary = {}  # used by BATTLE — sector's own forces fight alongside us
 
+# Outcome tier — set by TacticalView on mission completion. 0 = mission not yet
+# resolved or ordinary completion; higher values flag bonus tiers (e.g. SWEEP
+# full-clear → 2, granting an intel reveal on the target sector). Runtime-only
+# field — not persisted across the BASE/BRIEFING boundary.
+@export var outcome_tier: int = 0
+
 
 func type_label() -> String:
 	match mission_type:
