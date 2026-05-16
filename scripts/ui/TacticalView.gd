@@ -856,6 +856,7 @@ var _friendly_proj_bucket: Dictionary = {} # Vector2i → Array[Dictionary]
 const _PERF_WINDOW := 120
 var _perf_samples: Dictionary = {}  # phase_name (String) -> Array[int] (usec)
 var _perf_t0:      Dictionary = {}  # phase_name -> int (start usec)
+var _perf_hud_visible: bool = false  # F3 toggles the on-screen perf overlay
 const NEBULA_SENSOR_MULT  := 0.5     # detect range multiplier inside any nebula
 const ASTEROID_PUSH_MARGIN := 24.0   # extra repulsion buffer outside the field rim
 
@@ -1083,6 +1084,47 @@ func _perf_end(phase: String) -> void:
 	_perf_samples[phase] = arr
 
 
+func _perf_mean_us(phase: String) -> float:
+	var arr: Array = _perf_samples.get(phase, [])
+	if arr.is_empty():
+		return 0.0
+	var sum := 0
+	for v in arr:
+		sum += int(v)
+	return float(sum) / float(arr.size())
+
+
+func _draw_perf_hud(font: Font) -> void:
+	# F3 overlay — fixed bottom-left, two compact lines. Live rolling means.
+	# Drawn last in _draw_hud so the overlay's own draw cost is excluded from
+	# the draw_hud measurement.
+	if not _perf_hud_visible:
+		return
+	var compute_phases: Array = ["ai_friendly", "ai_enemy", "hazard", "weapons",
+		"projectiles", "fog", "dock_repair", "mission"]
+	var draw_phases: Array = ["draw_hazards", "draw_units", "draw_ghosts",
+		"draw_detect_arcs", "draw_trails", "draw_projectiles", "draw_effects",
+		"draw_hud", "draw_minimap"]
+	var line1 := "P "
+	for ph: String in compute_phases:
+		line1 += "%s %.1f " % [ph.substr(0, 4), _perf_mean_us(ph) / 1000.0]
+	var line2 := "D "
+	for ph: String in draw_phases:
+		var tag: String = ph.replace("draw_", "")
+		line2 += "%s %.1f " % [tag.substr(0, 4), _perf_mean_us(ph) / 1000.0]
+	var total_us: float = _perf_mean_us("process_total") + _perf_mean_us("draw_total")
+	var total_ms: float = total_us / 1000.0
+	var fps: float = (1000.0 / total_ms) if total_ms > 0.0 else 0.0
+	var line3 := "TOT %.2f ms (%.1f fps) units=%d proj=%d zoom=%.3f" \
+		% [total_ms, fps, _units.size(), _projectiles.size(), cam_zoom]
+	var bg_h: float = 44.0
+	var y0: float = 720.0 - bg_h - 6.0
+	draw_rect(Rect2(4, y0, 1100, bg_h), Color(0, 0, 0, 0.55))
+	draw_string(font, Vector2(8, y0 + 12),  line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
+	draw_string(font, Vector2(8, y0 + 24),  line2, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
+	draw_string(font, Vector2(8, y0 + 38),  line3, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
+
+
 func _perf_dump() -> void:
 	if _perf_samples.is_empty():
 		print("[PERF] no samples yet")
@@ -1090,7 +1132,8 @@ func _perf_dump() -> void:
 	# Stable phase order: roughly mirroring the per-frame call order.
 	var order: Array = [
 		"process_total",
-		"  move",
+		"  ai_friendly",
+		"  ai_enemy",
 		"  hazard",
 		"  weapons",
 		"  projectiles",
@@ -1099,7 +1142,17 @@ func _perf_dump() -> void:
 		"  fog",
 		"draw_total",
 		"  draw_world",
+		"    draw_grid",
+		"    draw_hazards",
+		"    draw_overlays",
+		"    draw_detect_arcs",
+		"    draw_trails",
+		"    draw_units",
+		"    draw_ghosts",
+		"    draw_projectiles",
+		"    draw_effects",
 		"  draw_hud",
+		"  draw_minimap",
 	]
 	var total_mean := 0.0
 	var rows: Array = []
@@ -1197,16 +1250,21 @@ func _process(delta: float) -> void:
 			unit.speed_mul = 1.0
 			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
 
-	_perf_begin("move")
+	_perf_begin("ai_friendly")
 	for unit: TUnit in _units.values():
-		if unit.hull <= 0.0 or unit.docked:
+		if unit.hull <= 0.0 or unit.docked or unit.team != 0:
 			continue
-		if unit.team == 0:
-			_move_friendly(unit, delta)
-		else:
-			_move_enemy(unit, delta)
+		_move_friendly(unit, delta)
 		unit.push_trail()
-	_perf_end("move")
+	_perf_end("ai_friendly")
+
+	_perf_begin("ai_enemy")
+	for unit: TUnit in _units.values():
+		if unit.hull <= 0.0 or unit.docked or unit.team != 1:
+			continue
+		_move_enemy(unit, delta)
+		unit.push_trail()
+	_perf_end("ai_enemy")
 
 	_perf_begin("hazard")
 	_apply_hazard_pushback(delta)
@@ -1538,15 +1596,29 @@ func _draw() -> void:
 	_draw_hud()
 	_perf_end("draw_hud")
 	_perf_end("draw_total")
+	# F3 overlay drawn AFTER all timed sections so it doesn't pollute its own
+	# numbers. Cost when toggled off: a single bool check.
+	if _perf_hud_visible:
+		_draw_perf_hud(ThemeDB.fallback_font)
 
 
 func _draw_world() -> void:
 	# Background
 	draw_rect(Rect2(0, 0, 1280, 720), C_BG)
+	_perf_begin("draw_grid")
 	_draw_grid()
+	_perf_end("draw_grid")
 
 	# Map hazards (drawn early so units render on top)
+	_perf_begin("draw_hazards")
 	_draw_hazards()
+	_perf_end("draw_hazards")
+
+	# Mixed world overlays — pings, jump-out ring, scan zones, escort marker,
+	# jump points, retreat JP, station hull bar, waypoints, range rings. Wrapped
+	# as a single section to flush out the ~15 ms previously unattributed inside
+	# draw_world; sub-split if any single overlay dominates.
+	_perf_begin("draw_overlays")
 
 	# Active sensor pings — expanding ring + faint reveal disk. Drawn early so
 	# blips sit on top.
@@ -1690,15 +1762,28 @@ func _draw_world() -> void:
 			draw_arc(psp, pt.attack_range * cam_zoom, 0.0, TAU, 48,
 				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, 0.15), 1.0)
 
+	_perf_end("draw_overlays")
+
 	# Detection radius rings for friendly units (§06 F6: outer disk + ring,
 	# inner ring at ~55% radius, all at low alpha). Skipped at strategic zoom —
 	# rings collapse to noise and the loop is the heaviest per-unit draw.
+	_perf_begin("draw_detect_arcs")
 	if cam_zoom >= LOW_ZOOM_GATE:
 		for unit: TUnit in _units.values():
 			if unit.team != 0 or unit.hull <= 0.0 or unit.docked or unit.detect_range <= 0.0:
 				continue
+			# Wing followers fly within a few px of the leader; their detect
+			# arcs visually stack into one fatter mess. Draw the leader's only.
+			if unit.is_wing and unit.craft_idx != 0:
+				continue
 			var dsp := w2s(unit.position)
 			var r_out: float = unit.detect_range * cam_zoom
+			# Bounding-box cull: skip when the entire arc bounding rect is off
+			# the viewport. Preserves rims that clip the screen edge.
+			if dsp.x + r_out < 0.0 or dsp.x - r_out > 1280.0:
+				continue
+			if dsp.y + r_out < 0.0 or dsp.y - r_out > 720.0:
+				continue
 			var r_in:  float = r_out * 0.556       # 20/36 from F6 spec
 			# Faint disk fill (8% accent), drawn as a 64-segment filled poly
 			var disk_pts := PackedVector2Array()
@@ -1713,43 +1798,51 @@ func _draw_world() -> void:
 			# Inner ring (40% alpha, thin)
 			draw_arc(dsp, r_in, 0.0, TAU, 36,
 				Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.14), 0.6)
+	_perf_end("draw_detect_arcs")
 
 	# Trails — F1 6-dot fade: nose-anchored dots sized 1.0→0.4, opacity 1→0.16,
 	# first 3 in unit colour and last 3 dimmed. Skipped at strategic zoom —
 	# six 1 px dots per unit per frame become a single pixel cluster.
+	_perf_begin("draw_trails")
 	if cam_zoom >= LOW_ZOOM_GATE:
 		for unit: TUnit in _units.values():
 			if unit.hull <= 0.0 or unit.docked:
 				continue
 			if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
 				continue
+			# Trails are nose-anchored short tails — a 40 px screen-margin cull
+			# covers the longest plausible trail span at any zoom we draw at.
+			if not _on_screen(w2s(unit.position), 40.0):
+				continue
 			if unit.trail.size() >= 2 and (unit.is_wing or unit.unit_type == "frigate"):
 				var col := C_FRIENDLY if unit.team == 0 else C_ENEMY
 				var dim := Color(col.r * 0.55, col.g * 0.55, col.b * 0.55)
 				var diving: bool = unit.speed_mul > 1.0
-				# Diving HFs spit a brighter, fatter exhaust plume.
 				var trail_scale: float = 1.7 if diving else 1.0
-				# Cloaked units (Stealth Fighter, Phantom-Veil frigate) dampen the
-				# trail to a thin ghost. Only matters in the visible decloak-on-fire
-				# window for enemies — fully cloaked enemies aren't drawn at all.
 				var cloaked: bool = unit.cloak_until > _mission_time \
 					and unit.cloak_decloak_until <= _mission_time
 				var trail_alpha_mul: float = 0.30 if cloaked else 1.0
 				if cloaked:
 					trail_scale *= 0.55
+				# Replaces a 6× draw_circle fan-out with one draw_polyline_colors:
+				# preserves the F1 newest→oldest alpha fade via per-vertex colors
+				# at the cost of the per-dot radius fade (constant width instead).
 				var n_trail: int = unit.trail.size()
+				var pts := PackedVector2Array()
+				var cols := PackedColorArray()
 				for k in 6:
-					# Sample from newest (back of array) toward older
 					var idx: int = n_trail - 1 - k * 2
 					if idx < 0:
 						break
-					var p := w2s(unit.trail[idx])
-					var r: float = (1.0 - k * 0.12) * trail_scale
-					var op: float = (1.0 - k * 0.14) * trail_alpha_mul
+					pts.append(w2s(unit.trail[idx]))
 					var c: Color = col if k < 3 else dim
 					if diving:
 						c = Color(min(1.0, c.r + 0.30), min(1.0, c.g + 0.20), c.b)
-					draw_circle(p, r, Color(c.r, c.g, c.b, op))
+					var op: float = (1.0 - k * 0.14) * trail_alpha_mul
+					cols.append(Color(c.r, c.g, c.b, op))
+				if pts.size() >= 2:
+					draw_polyline_colors(pts, cols, trail_scale)
+	_perf_end("draw_trails")
 
 	# Jump-in flashes — F8: white core line + accent flanks, ≈92 px tall
 	for j in _jump_flashes:
@@ -1766,14 +1859,17 @@ func _draw_world() -> void:
 			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.3 * t), 0.4)
 
 	# Units
+	_perf_begin("draw_units")
 	for unit: TUnit in _units.values():
 		if unit.docked:
 			continue
 		if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
 			continue
 		_draw_unit(unit)
+	_perf_end("draw_units")
 
 	# Ghost blips for enemies last seen but currently out of fog-of-war detection
+	_perf_begin("draw_ghosts")
 	for id: int in _last_known:
 		if _visible_enemy_ids.has(id):
 			continue   # currently visible — already drawn above
@@ -1808,6 +1904,7 @@ func _draw_world() -> void:
 		draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(-32, 26),
 			lk_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.55))
+	_perf_end("draw_ghosts")
 
 	# Projectiles — missiles (dot + fading trail) and torpedoes (wave-line).
 	# Variant role overlays (heavy/long/rapid) scale head size, trail length,
@@ -1816,6 +1913,7 @@ func _draw_world() -> void:
 	# At strategic zoom we still draw the head dot / line so the player can read
 	# in-flight ordnance, but skip the per-projectile trail flourish.
 	var draw_proj_flourish: bool = cam_zoom >= LOW_ZOOM_GATE
+	_perf_begin("draw_projectiles")
 	for p: Dictionary in _projectiles:
 		var psp := w2s(p["pos"] as Vector2)
 		var base_pcol: Color = C_FRIENDLY if int(p["team"]) == 0 else C_ENEMY
@@ -1857,10 +1955,12 @@ func _draw_world() -> void:
 				var wave_w: float = 1.4 * head_mul
 				draw_line(tail, mid, Color(pcol.r, pcol.g, pcol.b, wave_alpha), wave_w)
 				draw_line(mid, psp, Color(pcol.r, pcol.g, pcol.b, wave_alpha), wave_w)
+	_perf_end("draw_projectiles")
 
 	# Cannon tracers — short fading line shooter→target. Width is per-shot
 	# (cannon class × variant role); legacy tracers without a width key fall
 	# back to 1 px. Skip the entire pass at strategic zoom.
+	_perf_begin("draw_effects")
 	if cam_zoom >= LOW_ZOOM_GATE:
 		for tr: Dictionary in _tracers:
 			var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
@@ -1949,6 +2049,7 @@ func _draw_world() -> void:
 	if _carrier_hit_flash > 0.0:
 		var fa := clampf(_carrier_hit_flash * 0.55, 0.0, 0.38)
 		draw_rect(Rect2(0, 0, 1280, 720), Color(0.85, 0.04, 0.04, fa))
+	_perf_end("draw_effects")
 
 
 func _draw_hud() -> void:
@@ -2204,7 +2305,9 @@ func _draw_hud() -> void:
 		_draw_inspect_tooltip(_units[_inspect_id] as TUnit, font)
 
 	# ── Minimap ───────────────────────────────────────────────────────────
+	_perf_begin("draw_minimap")
 	_draw_minimap(font)
+	_perf_end("draw_minimap")
 
 
 func _draw_wing_panel(su: TUnit, font: Font) -> void:
@@ -2670,6 +2773,9 @@ func _input(event: InputEvent) -> void:
 					queue_redraw()
 				KEY_F11:
 					_perf_dump()
+				KEY_F3:
+					_perf_hud_visible = not _perf_hud_visible
+					queue_redraw()
 				KEY_ESCAPE:
 					if _rosette_open:
 						_rosette_open    = false
@@ -5640,36 +5746,50 @@ func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
 	# Torpedoes are anti-capital ordnance — never spend one on a small-craft
 	# target (frigate or larger only).
 	var capital_only: bool = String(w.get("kind", "")) == "torpedo"
+	# Query the opposite-team bucket grid (rebuilt per-frame in _update_visibility,
+	# pre-filtered to live + undocked). Replaces the prior _units.values() walk;
+	# at 90+ units × 6 weapons/unit this was the dominant per-frame cost.
+	var target_team: int = 1 if att_team == 0 else 0
+	var grid: Dictionary = _grid_t1 if target_team == 1 else _grid_t0
+	if grid.is_empty():
+		return null
+	var radius_buckets: int = int(ceil(rng / float(_GRID_BUCKET))) + 1
+	var cx: int = floori(ap.x / float(_GRID_BUCKET))
+	var cy: int = floori(ap.y / float(_GRID_BUCKET))
 	var best: TUnit = null
 	var best_d2: float = rng2
-	for cand: TUnit in _units.values():
-		if cand.team == att_team or cand.hull <= 0.0 or cand.docked:
-			continue
-		# Friendly attackers (carrier + wings) are restricted to fog-visible
-		# enemies; NPC capitals and enemies always "see" all opponents.
-		if fog_filter and cand.team == 1 and not _visible_enemy_ids.has(cand.id):
-			continue
-		# Cloaked targets (player Stealth Fighter, enemy Phantom-Veil frigate)
-		# drop off opposing target acquisition entirely. Firing decloaks for
-		# CLOAK_DECLOAK_DURATION (cloak_decloak_until stamp); during that
-		# window the unit is targetable again. Applied symmetrically: enemies
-		# can't see cloaked Stealth Fighters; players AND NPC capital allies
-		# can't see Phantom-Veiled frigates (NPC capitals normally bypass fog,
-		# so this is the only gate that keeps the veil meaningful for them).
-		if cand.cloak_until > _mission_time \
-				and cand.cloak_decloak_until <= _mission_time:
-			continue
-		if capital_only and not _is_capital_target(cand):
-			continue
-		var d2: float = ap.distance_squared_to(cand.position)
-		if d2 > rng2:
-			continue
-		if d2 >= best_d2:
-			continue
-		if not _in_arc(af, ap, cand.position, arc_c, arc_h):
-			continue
-		best_d2 = d2
-		best = cand
+	for dy in range(-radius_buckets, radius_buckets + 1):
+		for dx in range(-radius_buckets, radius_buckets + 1):
+			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
+			for cand: TUnit in bucket:
+				# hull/dock pre-filtered by _rebuild_unit_grid; recheck guards
+				# against same-frame deaths/docks between rebuild and query.
+				if cand.hull <= 0.0 or cand.docked:
+					continue
+				# Friendly attackers (carrier + wings) are restricted to fog-
+				# visible enemies; NPC capitals and enemies always "see" all
+				# opponents.
+				if fog_filter and cand.team == 1 \
+						and not _visible_enemy_ids.has(cand.id):
+					continue
+				# Cloaked targets (player Stealth Fighter, enemy Phantom-Veil
+				# frigate) drop off opposing target acquisition entirely.
+				# Firing decloaks for CLOAK_DECLOAK_DURATION; during that
+				# window the unit is targetable again.
+				if cand.cloak_until > _mission_time \
+						and cand.cloak_decloak_until <= _mission_time:
+					continue
+				if capital_only and not _is_capital_target(cand):
+					continue
+				var d2: float = ap.distance_squared_to(cand.position)
+				if d2 > rng2:
+					continue
+				if d2 >= best_d2:
+					continue
+				if not _in_arc(af, ap, cand.position, arc_c, arc_h):
+					continue
+				best_d2 = d2
+				best = cand
 	return best
 
 
@@ -7202,16 +7322,27 @@ func _finish() -> void:
 
 func _draw_grid() -> void:
 	const GRID_STEP := 200.0
+	# At strategic zoom the grid collapses to single-pixel noise — skip the whole
+	# pass; hazards and unit blips already convey scale.
+	if cam_zoom < LOW_ZOOM_GATE:
+		return
 	var start := s2w(Vector2.ZERO)
 	var end   := s2w(Vector2(1280, 720))
+	# Batch every dot into one draw_multiline call. Each "dot" is a 1.6 px
+	# horizontal segment with 1.2 px width — visually indistinguishable from
+	# the prior draw_circle(1.2) but ~1 canvas command instead of ~900/frame.
+	var pts := PackedVector2Array()
 	var x: float = ceil(start.x / GRID_STEP) * GRID_STEP
 	while x < end.x:
 		var y: float = ceil(start.y / GRID_STEP) * GRID_STEP
 		while y < end.y:
 			var sp := w2s(Vector2(x, y))
-			draw_circle(sp, 1.2, C_GRID)
+			pts.append(sp - Vector2(0.8, 0.0))
+			pts.append(sp + Vector2(0.8, 0.0))
 			y += GRID_STEP
 		x += GRID_STEP
+	if not pts.is_empty():
+		draw_multiline(pts, C_GRID, 1.2)
 
 
 func _draw_hazards() -> void:

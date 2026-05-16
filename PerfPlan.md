@@ -59,3 +59,73 @@ Last 4 days of commits added many per-frame, per-unit passive-AI scans on top of
 6. #3 (spatial hash) — bigger structural change
 7. #4 (projectile bucket cache) — depends on #3 grid infrastructure
 8. #8 (misc cleanups)
+
+---
+
+# Round 2 — measure-first pass (instrument, then fix)
+
+Round 1 fixes had landed (commit `2c6aecd`) but the tactical screen was still ~15 fps with 93 units at zoom 0.16. Instead of guessing the next bottleneck, the round started by **instrumenting per-section frame cost** behind an F3 toggle (overlay) and F11 dump (rolling 120-frame ring buffer). Numbers below are mean µs from the F11 dump on the same scene.
+
+## Instrumentation
+
+- Added `_perf_hud_visible` field + F3 keycode toggle (next to existing F11 dump binding).
+- Wrapped `_process` sub-sections: `ai_friendly` / `ai_enemy` (split from old `move`), `hazard`, `weapons`, `projectiles`, `dock_repair`, `mission`, `fog`.
+- Wrapped `_draw_world` sub-sections: `draw_grid`, `draw_hazards`, `draw_overlays`, `draw_detect_arcs`, `draw_trails`, `draw_units`, `draw_ghosts`, `draw_projectiles`, `draw_effects`. Plus `draw_hud`, `draw_minimap` at outer level.
+- `_draw_perf_hud` drawn AFTER `draw_total` ends so the overlay's own cost doesn't pollute its own measurement. Cost when disabled: a single bool check.
+
+## Baseline → final (93 units, zoom 0.16, BATTLE-ish scene)
+
+| Section          | Round 1 final | Round 2 final | Δ        |
+|------------------|--------------:|--------------:|---------:|
+| weapons          | 26.6 ms       | 8.4 ms        | **–18.2** |
+| draw_grid        | (16.9 of 17 ms untimed) | 0.6 ms | **–16.3** |
+| draw_detect_arcs | 4.7           | 1.3           | –3.4     |
+| draw_trails      | 3.7           | 0.9           | –2.8     |
+| draw_units       | 3.2           | 2.5           | –0.7     |
+| ai_friendly      | 4.2           | 3.7           | –0.5     |
+| ai_enemy         | 1.6           | 1.3           | –0.3     |
+| fog              | 1.2           | 1.4           | +0.2     |
+| draw_hud         | 5.0           | 3.8           | –1.2     |
+| draw_minimap     | 1.3           | 1.1           | –0.2     |
+| **TOTAL**        | **67.4 ms (15 fps)** | **25.0 ms (40 fps)** | **–42.4 ms** |
+
+## What shipped
+
+### R2-1 — Route `_find_target_for_weapon` through the bucket grid (C1)
+
+**Problem.** Every weapon, every frame, walked `_units.values()` to find a target. With 93 units × ~6 weapons/unit = ~52k comparisons/frame. Dominated the compute side at 26.6 ms.
+
+**Fix.** Replaced the inner `for cand in _units.values()` walk with a bucket-ring scan of the opposite-team grid (`_grid_t0` / `_grid_t1`) already rebuilt every frame in `_update_visibility`. Same `radius_buckets` math as the existing `_bucket_nearest` helper, but applies the weapon's full filter set (arc, capital-only, cloak, fog) per-candidate. Sees ≤1-frame-stale positions — same staleness contract every other bucket caller accepts. Result: 26.6 → 8.8 ms.
+
+### R2-2 — Batch `_draw_grid` into one `draw_multiline`
+
+**Problem.** ~880 individual `draw_circle(sp, 1.2)` calls per frame at zoom 0.16, one per 200 px world cell. At zoom 0.045 (full map) ~7000 calls. Each circle is a separate canvas command — ~17 ms/frame just for the grid background.
+
+**Fix.** Build a single `PackedVector2Array` of 2-point segments (one segment per cell, 1.6 px long), then `draw_multiline(pts, C_GRID, 1.2)` once. Visually identical (the segment reads as a dot at all zooms). Skip entirely below `LOW_ZOOM_GATE` where dots collapse to single-pixel haze. Result: 16.9 → 0.6 ms.
+
+### R2-3 — Trails: `draw_polyline_colors` instead of 6× `draw_circle` per unit
+
+**Problem.** Each unit's 6-dot fade trail = 6 `draw_circle` calls/frame. 93 units × 6 = 558 canvas commands just for trails.
+
+**Fix.** Build a single `PackedVector2Array` (newest→oldest) plus a `PackedColorArray` for the alpha fade, then one `draw_polyline_colors(pts, cols, trail_scale)` per unit. Preserves the F1 newest→oldest alpha gradient; gives up the per-dot radius fade (constant-width line instead). 558 → 93 calls. Result: 5.3 → 0.9 ms.
+
+### R2-4 — Detect arcs: skip wing followers (`craft_idx != 0`)
+
+**Problem.** Each friendly wing draws 5 nearly-identical detect arcs (one per craft), all overlapping within a few px. Visually a single fatter arc; perf-wise 5× the work.
+
+**Fix.** Added `if unit.is_wing and unit.craft_idx != 0: continue` to the detect-arc loop. Capitals and the carrier (non-wing) still draw normally. Result: 5.2 → 1.3 ms.
+
+### R2-5 — D1/D2 on-screen culls (low-impact at mid-zoom, kept for high-zoom benefit)
+
+Added bounding-box cull on detect arcs and 40 px screen-margin cull on trails. At zoom 0.16 the fleet fits on screen so nothing got culled — the culls cost ~0 and saved ~0 in this scene. Kept anyway: at zoom 1.0+ (close-in tactical view) most units sit off-screen and the culls do real work.
+
+## Not shipped (next pass)
+
+- **C2** — `attacker_count` field on TUnit, increment/decrement on `target_id` change; collapses `_count_visible_attackers(wing)` from O(N) to O(1).
+- **C3** — Route `_nearest_visible_enemy`, `_nearest_team_unit`, `_gunship_protectee` through `_bucket_nearest`.
+- **C4** — Bucket-narrow the `_carrier_broadside_threat` cache-miss path.
+- **C5** — `_capital_ids: Array[int]` instead of walking all units in `_apply_hazard_pushback`.
+- **C6** — Cache `_in_nebula` per-unit per-frame during the visibility pass.
+- **draw_hud p95** — 26 ms outlier worth investigating (rosette / inspect tooltip).
+
+Together C2+C3 should chip ~3-4 ms off `weapons` + `ai_friendly`; that's the path to 60 fps if it matters.
