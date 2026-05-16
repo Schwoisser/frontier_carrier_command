@@ -122,10 +122,63 @@ Added bounding-box cull on detect arcs and 40 px screen-margin cull on trails. A
 ## Not shipped (next pass)
 
 - **C2** — `attacker_count` field on TUnit, increment/decrement on `target_id` change; collapses `_count_visible_attackers(wing)` from O(N) to O(1).
-- **C3** — Route `_nearest_visible_enemy`, `_nearest_team_unit`, `_gunship_protectee` through `_bucket_nearest`.
-- **C4** — Bucket-narrow the `_carrier_broadside_threat` cache-miss path.
-- **C5** — `_capital_ids: Array[int]` instead of walking all units in `_apply_hazard_pushback`.
+- **C3** (remainder) — Route `_nearest_visible_enemy`, `_nearest_team_unit` through `_bucket_nearest`. Kept unbounded today — the "hunt" fallback callers want full reach when nothing is nearby.
 - **C6** — Cache `_in_nebula` per-unit per-frame during the visibility pass.
 - **draw_hud p95** — 26 ms outlier worth investigating (rosette / inspect tooltip).
 
 Together C2+C3 should chip ~3-4 ms off `weapons` + `ai_friendly`; that's the path to 60 fps if it matters.
+
+---
+
+# Round 3 — finish Round 1 #3 / #5 / #7 / #8
+
+Round 2 picked off the two dominant fires (weapons targeting, grid draw) and Round 1 had already shipped #1 / #2 / #6. This pass closes the remaining Round 1 punch list. Numbers below are mean µs from a 93-unit BATTLE-ish scene at zoom 0.16, same scene Round 2 measured.
+
+## What shipped
+
+### R3-1 — `_bucket_unit_candidates` helper + three callers (folds R1#3 + R2-C4 + R2-C3)
+
+**Problem.** Three per-frame hot paths still walked `_units.values()`:
+- `_player_cluster_centroid(from, radius)` — called from `_carrier_standoff_drift` every frame the carrier is in trigger range.
+- `_gunship_protectee(gunship)` — every airborne gunship every frame.
+- `_carrier_broadside_threat(carrier)` — every frame the cache misses (0.2s memoization, but full walk on the cold tick).
+
+**Fix.** New helper `_bucket_unit_candidates(from, team, max_dist) -> Array` queries the existing per-team grid (`_grid_t0` / `_grid_t1`, rebuilt every frame in `_update_visibility`) with the same `radius_buckets = ceil(max_dist / _GRID_BUCKET) + 1` ring math as `_bucket_nearest`. Returns the list of live, undocked units within `max_dist`; callers apply their own per-unit filters (eligibility, fog, capital-class, hull weighting).
+
+- `_player_cluster_centroid` — bucket the team-0 candidates inside `radius`, then hull-weight the centroid as before.
+- `_gunship_protectee` — bucket the same-team candidates inside `GUNSHIP_SCREEN_RADIUS`, then filter eligible (carrier / NPC capital / Bomber / HF wing).
+- `_carrier_broadside_threat` cache-miss path — bucket the team-1 candidates inside `BROADSIDE_TRIGGER_RANGE`, then capital + fog filter; heaviest-then-nearest scoring preserved.
+
+Stale-by-≤1-frame contract is the same one `_bucket_nearest` already accepts. No behavioral change visible to the player.
+
+The two unbounded fallbacks (`_nearest_visible_enemy`, `_nearest_team_unit`) were intentionally NOT routed — their callers (hunt AI, no-target fallback picks) want full-map reach when nothing is nearby and the bounded bucket query can't service that without an expanding-radius retry. Kept unbounded; tagged C3-remainder above.
+
+### R3-2 — Lazy `_capital_ids` cache for `_apply_hazard_pushback` (R1#7)
+
+**Problem.** `_apply_hazard_pushback` ran every frame and walked all `_units.values()` to filter capitals (player carrier excluded). Inside that walk: `_is_capital` (string match) + `is_carrier` + hull/dock/speed gates per unit. At 93 units this scales linearly even when only a handful actually take pushback.
+
+**Fix.** Maintain `_capital_ids: Array[int]` rebuilt lazily — `_capital_ids_built_until` is a deadline; when `_mission_time` crosses it, rebuild and bump 1.0s forward. Per-frame iteration is then `for id in _capital_ids: ... a = _units[id]`. Robust to mid-mission spawn waves (DEFEND reinforcements, CARRIER_STRIKE jump-ins) without instrumenting every spawn site — the 1s rebuild catches new capitals within a frame's pushback grace period. Dead/erased ids filtered by `id in _units` guard.
+
+### R3-3 — `_update_scan_node_reveals` early-out (R1#8)
+
+**Problem.** Cosmetic; the call site already gates on `not _scan_nodes.is_empty()`. The inner early-out is defense-in-depth — cheap belt-and-suspenders against future callers that might skip the gate.
+
+**Fix.** `if _scan_nodes.is_empty(): return` at the top of the function.
+
+## Found pre-shipped
+
+- **R1#4** — `_enemy_proj_bucket` / `_friendly_proj_bucket` are rebuilt in `_advance_projectiles` and consumed by the passive-trigger sites. Already in.
+- **R1#5** — `bs_threat_cache_until` (0.2s) and `pcc_cache_until` (0.2s) per-carrier caches are already in place; the cache-miss bucketing (R2-C4) is what folded into R3-1.
+
+## Status of the Round 1 punch list
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Wing index dict | shipped (Round 1 / 2c6aecd) |
+| 2 | Leader-only passive gating | shipped (Round 1) |
+| 3 | Spatial hash for nearest queries | shipped (Round 1 partial + Round 3 finish — 3 callers) |
+| 4 | Bucketed projectile scan cache | shipped (Round 1) |
+| 5 | Memoize carrier scans (0.2s) | shipped (Round 1 caches + Round 3 cache-miss bucketing) |
+| 6 | In-place projectile pruning | shipped (Round 1) |
+| 7 | Capital list cache for hazard pushback | shipped (Round 3) |
+| 8 | Misc cleanups | shipped (Round 3) |

@@ -848,6 +848,14 @@ var _enemy_proj_bucket: Dictionary = {}   # Vector2i → Array[Dictionary]
 # _enemy_proj_bucket.
 var _friendly_proj_bucket: Dictionary = {} # Vector2i → Array[Dictionary]
 
+# Lazy capital-ID cache for _apply_hazard_pushback. Capitals (player carrier
+# excluded) are the only units that take asteroid pushback. Rebuilding once per
+# second is robust against mid-mission spawn waves (DEFEND reinforcements,
+# CARRIER_STRIKE jump-ins) without instrumenting every _units[u.id] = u site.
+# Dead/erased IDs are filtered at iteration time by the `id in _units` guard.
+var _capital_ids: Array[int] = []
+var _capital_ids_built_until: float = -1.0
+
 # ---------------------------------------------------------------------------
 # Performance profiler — F11 dumps a phase report. Lightweight, always on.
 # Each phase keeps a rolling _PERF_WINDOW-frame ring of usec timings and a
@@ -1581,6 +1589,31 @@ func _bucket_nearest(from: Vector2, team: int, max_dist: float, fog_visible: boo
 					best_d2 = d2
 					best = u
 	return best
+
+
+# Bucket-ring candidate sweep — returns every live, undocked team unit inside
+# `max_dist` of `from`. Same staleness contract as _bucket_nearest (≤1-frame
+# stale positions). Callers do their own per-unit scoring; the bucket walk
+# only narrows the candidate set so the scoring loop runs on ~K hits instead
+# of all N units.
+func _bucket_unit_candidates(from: Vector2, team: int, max_dist: float) -> Array:
+	var out: Array = []
+	var grid: Dictionary = _grid_t1 if team == 1 else _grid_t0
+	if grid.is_empty():
+		return out
+	var radius_buckets := int(ceil(max_dist / float(_GRID_BUCKET))) + 1
+	var cx := floori(from.x / float(_GRID_BUCKET))
+	var cy := floori(from.y / float(_GRID_BUCKET))
+	var r2 := max_dist * max_dist
+	for dy in range(-radius_buckets, radius_buckets + 1):
+		for dx in range(-radius_buckets, radius_buckets + 1):
+			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
+			for u: TUnit in bucket:
+				if u.hull <= 0.0 or u.docked:
+					continue
+				if from.distance_squared_to(u.position) <= r2:
+					out.append(u)
+	return out
 
 
 # ---------------------------------------------------------------------------
@@ -3460,18 +3493,20 @@ func _missile_lock_broken(u: TUnit) -> bool:
 # Heavy Fighter wing. Returns null when no protectee is in range — the gunship
 # falls through to standard escort/engage behaviour.
 func _gunship_protectee(gunship: TUnit) -> TUnit:
-	var sr2: float = GUNSHIP_SCREEN_RADIUS * GUNSHIP_SCREEN_RADIUS
+	# Bucket-narrow to same-team candidates inside GUNSHIP_SCREEN_RADIUS. The
+	# helper applies hull/dock + radius checks; we keep the eligibility filter
+	# (carrier / NPC capital / Bomber / Heavy Fighter) and closest-pick logic.
 	var best: TUnit = null
 	var best_d2: float = INF
-	for u: TUnit in _units.values():
-		if u == gunship or u.team != gunship.team or u.hull <= 0.0 or u.docked:
+	for u: TUnit in _bucket_unit_candidates(gunship.position, gunship.team, GUNSHIP_SCREEN_RADIUS):
+		if u == gunship:
 			continue
 		var eligible: bool = u.is_carrier or u.is_npc_capital \
 			or (u.is_wing and (u.unit_type == "BOMBER" or u.unit_type == "HEAVY_FIGHTER"))
 		if not eligible:
 			continue
 		var d2: float = gunship.position.distance_squared_to(u.position)
-		if d2 <= sr2 and d2 < best_d2:
+		if d2 < best_d2:
 			best = u
 			best_d2 = d2
 	return best
@@ -4109,14 +4144,11 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 # Standoff Drift so its drift vector reflects the densest threat mass, not
 # just the nearest single blip.
 func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
-	var r2 := radius * radius
+	# Bucket-narrow to team-0 candidates inside `radius`; the helper already
+	# applies hull/dock filters and the radius distance check.
 	var sum := Vector2.ZERO
 	var weight := 0.0
-	for u: TUnit in _units.values():
-		if u.team != 0 or u.hull <= 0.0 or u.docked:
-			continue
-		if u.position.distance_squared_to(from) > r2:
-			continue
+	for u: TUnit in _bucket_unit_candidates(from, 0, radius):
 		var w := maxf(0.05, u.hull)
 		sum += u.position * w
 		weight += w
@@ -4341,19 +4373,17 @@ func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
 				and _visible_enemy_ids.has(cached_id):
 			return cached
 		# stale — fall through and rescan
-	var r2 := BROADSIDE_TRIGGER_RANGE * BROADSIDE_TRIGGER_RANGE
+	# Bucket-narrow on cache miss — team-1 candidates inside
+	# BROADSIDE_TRIGGER_RANGE. The helper applies hull/dock + radius checks; we
+	# keep the capital-class + fog (`_visible_enemy_ids`) filters here.
 	var best: TUnit = null
 	var best_score := INF
-	for u: TUnit in _units.values():
-		if u.team != 1 or u.hull <= 0.0 or u.docked:
-			continue
+	for u: TUnit in _bucket_unit_candidates(carrier.position, 1, BROADSIDE_TRIGGER_RANGE):
 		if not _is_capital(u):
 			continue
 		if not _visible_enemy_ids.has(u.id):
 			continue
 		var d2 := carrier.position.distance_squared_to(u.position)
-		if d2 > r2:
-			continue
 		# Heaviest first, then nearest. Class weights mirror the bomber's
 		# capital-preference table: carrier 1 (best target), frigate 5.
 		var w_class := 5
@@ -5656,14 +5686,25 @@ func _apply_hazard_pushback(delta: float) -> void:
 	# Asteroid fields repel capitals only; small craft fly through freely.
 	if _asteroid_hazards.is_empty():
 		return
-	for a: TUnit in _units.values():
+	# Lazy 1s rebuild of capital-ID list. Robust against mid-mission spawn waves
+	# (DEFEND reinforcements, CARRIER_STRIKE jump-ins) without instrumenting every
+	# _units[u.id] = u site. Dead/erased ids are filtered at iteration time.
+	if _capital_ids_built_until <= _mission_time:
+		_capital_ids.clear()
+		for u: TUnit in _units.values():
+			if u.is_carrier:
+				continue
+			if not _is_capital(u):
+				continue
+			_capital_ids.append(u.id)
+		_capital_ids_built_until = _mission_time + 1.0
+	for id in _capital_ids:
+		if not (id in _units):
+			continue
+		var a: TUnit = _units[id]
 		if a.hull <= 0.0 or a.docked:
 			continue
 		if a.speed <= 0.0:
-			continue
-		if a.is_carrier:
-			continue
-		if not _is_capital(a):
 			continue
 		var nudge := Vector2.ZERO
 		for h in _asteroid_hazards:
@@ -8675,6 +8716,8 @@ const SCAN_REVEAL_DETECT_THRESHOLD := 700.0
 
 
 func _update_scan_node_reveals() -> void:
+	if _scan_nodes.is_empty():
+		return
 	for node in _scan_nodes:
 		if bool(node.get("revealed", false)):
 			continue
