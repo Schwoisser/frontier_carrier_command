@@ -253,6 +253,11 @@ const ENEMY_HANGAR_COMPOSITION: Dictionary = {
 const ENEMY_LAUNCH_INTERVAL := 3.0
 # Hull threshold below which an enemy wing breaks off and RTBs to its parent.
 const ENEMY_WING_RTB_HULL := 0.30
+# Mean wing hull at or below this triggers an auto-RECALL for player wings —
+# mirrors WINCHESTER as the only other auto-RECALL path. Threshold matches
+# the wings-panel HP bar so the player can predict the trigger from on-screen
+# state. Small-craft only; capitals are gated out at the trigger site.
+const PLAYER_WING_RTB_HULL := 0.25
 # Lost-contact timeout (seconds). When an enemy wing's target falls out of
 # _visible_friendly_ids, stamp lost_contact_until = _mission_time + this. On
 # expiry the wing clears its strike anchor and returns to patrol-around-parent.
@@ -4375,6 +4380,22 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 	# triggers gate on order inside the helper.
 	if wing.unit_type == "SCOUT":
 		_try_passive_scout_ping(wing)
+	# Hull-based RTB (player small craft only — capitals don't dock, enemies
+	# have their own RTB ladder in _move_enemy_wing). Mean-hull read across
+	# living craft matches the wings-panel HP bar, so the trigger fires when
+	# the player can see the bar dip into red.
+	if wing.craft_idx == 0 \
+			and wing.team == 0 \
+			and not _is_capital(wing) \
+			and wing.order != WingOrder.RECALL:
+		var crew := _wing_craft(wing.wing_idx, 0)
+		if not crew.is_empty():
+			var hull_sum := 0.0
+			for c: TUnit in crew:
+				hull_sum += c.hull
+			if hull_sum / float(crew.size()) <= PLAYER_WING_RTB_HULL:
+				_assign_order(wing, WingOrder.RECALL)
+				_notif("%s — DAMAGED, RTB" % wing.unit_type.to_upper(), 3.0)
 	match wing.order:
 		WingOrder.ESCORT:
 			if _carrier_id in _units:
@@ -4468,11 +4489,13 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 							lk_pos + Vector2(cos(wing.patrol_angle), sin(wing.patrol_angle)) * 140.0,
 							delta)
 				else:
-					# Never seen — hold escort
-					wing.order = WingOrder.ESCORT
+					# Never seen — hold position where the order was issued.
+					wing.order = WingOrder.PATROL
+					wing.patrol_center = wing.position
 			else:
 				wing.strike_target_id = -1
-				wing.order = WingOrder.ESCORT
+				wing.order = WingOrder.PATROL
+				wing.patrol_center = wing.position
 
 		WingOrder.PATROL:
 			# Lazy orbit around current patrol center (set at order assignment)
@@ -4503,13 +4526,15 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 
 		WingOrder.WAYPOINT:
 			if wing.waypoints.is_empty():
-				wing.order = WingOrder.ESCORT
+				wing.order = WingOrder.PATROL
+				wing.patrol_center = wing.position
 			else:
 				var wp_target: Vector2 = wing.waypoints[0]
 				if wing.position.distance_to(wp_target) < 18.0:
 					wing.waypoints.pop_front()
 					if wing.waypoints.is_empty():
-						wing.order = WingOrder.ESCORT
+						wing.order = WingOrder.PATROL
+						wing.patrol_center = wing.position
 				else:
 					_steer_toward(wing, wp_target, delta)
 
