@@ -60,3 +60,4 @@ Domain references are split into focused files under `docs/`. Read whichever mat
 - @docs/tactical-ui.md — pause, world dimensions, top-bar HUD, camera controls, selection, minimap, audio
 - @docs/rendering.md — procedural draw rules, SVG-to-world mapping (`_svg_pt`), blip palette
 - @docs/conventions.md — Godot 4.6 / GDScript gotchas
+- @docs/personas.md — project-specific personas for `/persona` (RTS designer, combat/balance, AI, Godot engineer, radar HUD)

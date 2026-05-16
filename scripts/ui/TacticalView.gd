@@ -20,6 +20,10 @@ const WORLD_H := 14140.0
 # ---------------------------------------------------------------------------
 const ZOOM_MIN  := 0.045
 const ZOOM_MAX  := 2.8
+# Below this zoom, per-unit ornamental draws (detection rings, trails, tracers,
+# hit flashes, missile trails, asteroid rocks) are skipped — they collapse to
+# pixel noise at strategic zoom and dominate the draw cost on big BATTLE maps.
+const LOW_ZOOM_GATE := 0.10
 const PAN_SPEED := 480.0
 const HALF_W    := 640.0
 const HALF_H    := 360.0
@@ -51,6 +55,68 @@ const C_HUD_BDR  := Color(0.14, 0.26, 0.20)
 const C_PRIMARY  := Color(1.00, 0.70, 0.10)    # primary target accent
 const C_FLASH     := Color(1.00, 0.55, 0.10, 0.75)
 const C_TRANSPORT := Color(0.38, 0.72, 1.00)
+
+# ---------------------------------------------------------------------------
+# Weapon FX (variant differentiation)
+# Visual data lives here, NOT in Weapons.gd — combat designer's source of truth
+# stays free of color/width concerns. Three roles cluster the 30 variants:
+#   HEAVY — slow, hard-hitting. Warm tint (blend toward C_FLASH), bigger head,
+#           shorter brighter trail, thicker tracer.
+#   LONG  — long-range / precision. Same team hue brighter, longer thinner
+#           trail, thinner sharper tracer.
+#   RAPID — high RPM / agile. Lifted toward white, smaller head, shorter trail,
+#           wider tracer (spread-burst feel).
+# Stock variants get no entry — fall through to team-coloured defaults.
+# ---------------------------------------------------------------------------
+const _VARIANT_ROLE: Dictionary = {
+	# Small-craft cannons / ordnance
+	"AP_LASER":    "heavy",
+	"GATLING":     "rapid",
+	"RAILGUN":     "long",
+	"PLASMA":      "heavy",
+	"MASS_DRIVER": "long",
+	"FUSION":      "heavy",
+	"LR_MISSILE":  "long",
+	"CLUSTER":     "heavy",
+	"PLASMA_TORP": "heavy",
+	"RAPID_TORP":  "rapid",
+	# Capital classes
+	"LB_DUAL":      "long",
+	"FLAK_BURST":   "rapid",
+	"LR_RAILGUN":   "long",
+	"PLASMA_BAT":   "heavy",
+	"SPINAL_MOUNT": "long",
+	"HVY_PLASMA":   "heavy",
+	"CAP_LR":       "long",
+	"CAP_CLUSTER":  "heavy",
+	"CAP_TORP_LR":  "long",
+	"CAP_PLASMA_T": "rapid",
+}
+
+# Role overlays — applied on top of team color + base sizes.
+const _FX_HEAVY: Dictionary = {
+	"head_mul": 1.45, "trail_mul": 0.65, "trail_alpha_mul": 1.35,
+	"width_mul": 1.45, "tint_blend": 0.40,   # blend toward C_FLASH
+}
+const _FX_LONG: Dictionary = {
+	"head_mul": 0.90, "trail_mul": 1.50, "trail_alpha_mul": 0.80,
+	"width_mul": 0.80, "tint_blend": 0.00,   # team hue, just brighter (handled in helper)
+}
+const _FX_RAPID: Dictionary = {
+	"head_mul": 0.85, "trail_mul": 0.70, "trail_alpha_mul": 1.10,
+	"width_mul": 1.30, "tint_blend": 0.30,   # blend toward white
+}
+
+# Cannon base tracer width by slot class. Heavier mounts read thicker without
+# needing a variant lookup; the variant role overlay layers on top.
+const _CANNON_BASE_WIDTH: Dictionary = {
+	"L_CANNON":          1.0,
+	"M_CANNON":          1.3,
+	"H_CANNON":          1.6,
+	"CAP_CANNON_LIGHT":  1.4,
+	"CAP_CANNON_MEDIUM": 1.8,
+	"CAP_CANNON_HEAVY":  2.2,
+}
 
 const DOCK_RANGE := 45.0
 
@@ -187,6 +253,35 @@ const ENEMY_HANGAR_COMPOSITION: Dictionary = {
 const ENEMY_LAUNCH_INTERVAL := 3.0
 # Hull threshold below which an enemy wing breaks off and RTBs to its parent.
 const ENEMY_WING_RTB_HULL := 0.30
+# Lost-contact timeout (seconds). When an enemy wing's target falls out of
+# _visible_friendly_ids, stamp lost_contact_until = _mission_time + this. On
+# expiry the wing clears its strike anchor and returns to patrol-around-parent.
+const LOST_CONTACT_TIMEOUT := 5.0
+# Focus broker — the enemy carrier picks one wounded friendly wing every
+# FOCUS_BROKER_INTERVAL seconds and soft-biases its airborne wings toward it
+# via _target_score. FOCUS_BROKER_LOCK is the minimum gap before another flip
+# (hysteresis — without it the broker would thrash on frame-to-frame attacker
+# counts).
+const FOCUS_BROKER_INTERVAL  := 1.5
+const FOCUS_BROKER_LOCK      := 4.0
+# Eligibility gates for focus picks. Need both — too few attackers and the
+# focus is noise; too healthy and there's nothing to finish.
+const FOCUS_BROKER_MIN_ATTACKERS := 2
+const FOCUS_BROKER_HULL_MAX      := 0.7
+# Soft weight applied to candidates whose id matches the parent carrier's
+# focus_target_id. < 1.0 makes the focus target more attractive; > 1.0 less.
+const FOCUS_BROKER_WEIGHT    := 0.7
+# How long the new focus target's blip pulses on a flip — one short frame's
+# worth of "the broker just picked you". Read by the unit-draw path.
+const FOCUS_PULSE_DURATION   := 0.6
+
+# Panic Break — reflex separate from RTB. When missile saturation puts a
+# fighter below half hull and no Split-S charge is available, the wing
+# breaks perpendicular-ish away from the projectile centroid for a short
+# window. Explicit exit by timer; the wing then reacquires normally.
+const PANIC_SCAN_RADIUS       := 220.0
+const PANIC_MISSILE_THRESHOLD := 3
+const PANIC_DURATION          := 2.0
 
 # Fleet Carrier standoff drift — the carrier slides away from the densest
 # (hull-weighted) cluster of player units inside CARRIER_DRIFT_TRIGGER_RANGE,
@@ -430,6 +525,11 @@ class TUnit:
 	# drops its lock (handled in _advance_projectiles via cloak path).
 	var splits_charges: int = 0
 	var splits_until:   float = -1.0
+	# Hysteresis: minimum gap between consecutive Split-S fires on the same
+	# wing. Without this, a fighter under sustained missile fire would strobe
+	# Split-S every frame the missile gate trips after the previous boost
+	# decays.
+	var splits_cooldown_until: float = -1.0
 	# Tail-chase debounce — accumulates seconds an enemy small craft has been
 	# in the rear arc inside FIGHTER_SPLITS_TAIL_RANGE. Ticked in the FIGHTER
 	# AI hook; reset to 0 when the chaser breaks off.
@@ -450,6 +550,37 @@ class TUnit:
 	# Enemy Frigate Phantom Veil — set true the first (and only) time the
 	# frigate's hull crosses below PHANTOM_VEIL_THRESHOLD. Mission-only state.
 	var phantom_veil_used:    bool  = false
+
+	# Enemy wing lost-contact reflex. Stamped the first frame an enemy wing's
+	# target_id (or strike_target_id) falls out of _visible_friendly_ids. On
+	# expiry the wing clears its strike anchor and returns to patrol-around-
+	# parent. Reset on reacquire. Mission-only.
+	var lost_contact_until:     float = -1.0
+	# Formation compression timer. While in the future, follower slot offsets
+	# scale down (tighter wedge) — visual tell that the wing has lost contact
+	# and is consolidating. Mission-only.
+	var formation_compress_until: float = -1.0
+	# Once-per-parent latch so the "Enemy strike lost contact" chip fires at
+	# most once per wave (per parent carrier). Set on the parent TUnit.
+	var lost_contact_chip_seen: bool  = false
+	# Focus broker (set on the parent enemy carrier). The most-shot-at wounded
+	# friendly wing — airborne enemy wings of this carrier soft-prefer this
+	# target in _target_score. Refreshed at FOCUS_BROKER_INTERVAL cadence with
+	# FOCUS_BROKER_LOCK seconds of hysteresis so the broker doesn't thrash.
+	var focus_target_id:    int   = -1
+	var focus_locked_until: float = -1.0
+	var focus_broker_cd:    float = 0.0
+	# Frame-level pulse stamp for the focus target — when the broker flips its
+	# pick this is set on the NEW target so the renderer can pulse-ring it for
+	# one frame as a visual tell of the coordination decision.
+	var focus_pulse_until:  float = -1.0
+	# Panic Break — short reflex when missile saturation pushes a fighter under
+	# half hull with no Split-S to spend. While panic_until > _mission_time the
+	# wing steers along panic_away_dir instead of pursuing.
+	var panic_until:           float   = -1.0
+	var panic_away_dir:        Vector2 = Vector2.ZERO
+	# Once-per-wing latch for the "Enemy wing broken" chip (sole-survivor RTB).
+	var wing_broken_chip_seen: bool    = false
 
 	# CARRIER_STRIKE — primary enemy carrier "jumping out" timer.
 	var jump_out_threshold_triggered: bool  = false
@@ -677,6 +808,10 @@ const FIGHTER_SPLITS_SPEED_MUL      := 1.25
 const FIGHTER_SPLITS_MISSILE_RADIUS := 250.0
 const FIGHTER_SPLITS_TAIL_RANGE     := 300.0
 const FIGHTER_SPLITS_TAIL_S         := 1.5
+# Hysteresis: minimum seconds between Split-S fires on the same wing. Without
+# this an enemy fighter under sustained missile fire would strobe Split-S after
+# each boost decays.
+const FIGHTER_SPLITS_COOLDOWN       := 5.0
 const FIGHTER_REAR_ARC_HALF         := PI / 2.0   # 90° rear cone
 
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
@@ -702,6 +837,20 @@ var _grid_t1: Dictionary = {}   # team 1  — Vector2i bucket → Array[TUnit]
 # _try_carrier_pd_curtain, _try_passive_split_s. Rebuilt at the tail of
 # _advance_projectiles each frame.
 var _enemy_proj_bucket: Dictionary = {}   # Vector2i → Array[Dictionary]
+# Mirror bucket for team-0 (player) missiles + torpedoes. Lets enemy reactive
+# passives (Split-S on enemy fighters) scan inbound friendly fire symmetrically
+# without walking the full _projectiles list. Rebuilt in the same loop as
+# _enemy_proj_bucket.
+var _friendly_proj_bucket: Dictionary = {} # Vector2i → Array[Dictionary]
+
+# ---------------------------------------------------------------------------
+# Performance profiler — F11 dumps a phase report. Lightweight, always on.
+# Each phase keeps a rolling _PERF_WINDOW-frame ring of usec timings and a
+# percentile/share summary is printed to the Output panel on dump.
+# ---------------------------------------------------------------------------
+const _PERF_WINDOW := 120
+var _perf_samples: Dictionary = {}  # phase_name (String) -> Array[int] (usec)
+var _perf_t0:      Dictionary = {}  # phase_name -> int (start usec)
 const NEBULA_SENSOR_MULT  := 0.5     # detect range multiplier inside any nebula
 const ASTEROID_PUSH_MARGIN := 24.0   # extra repulsion buffer outside the field rim
 
@@ -886,6 +1035,18 @@ var _rosette_cursor  := Vector2.ZERO   # last cursor position (screen)
 
 # Fog of war — enemy IDs currently detected by a friendly unit
 var _visible_enemy_ids: Dictionary = {}
+# Symmetric fog: friendly IDs currently detected by an enemy unit. Built in the
+# same pass as _visible_enemy_ids — see _update_visibility. Cloaked friendlies
+# (Stealth Fighter) are excluded mirroring the enemy-cloak gate.
+var _visible_friendly_ids: Dictionary = {}
+
+# Enemy-AI tuning dictionary, frozen at mission start from the war state's
+# supply_tier. Single read site for tier-varying knobs so a future balance
+# pass can dial without touching behavior code. Keys today are charge-grant
+# counts (the only tier-varying number); RTB thresholds, focus cadence, and
+# Split-S cooldown stay as named global consts since they don't currently
+# vary by tier. Add keys here when a future knob needs the tier ladder.
+var _ai_tuning: Dictionary = {}
 
 # Hangar panel — docked wing rows and launch button for selected docked wing
 var _hangar_row_rects: Dictionary = {}   # unit_id → Rect2
@@ -900,6 +1061,82 @@ const MM_W :=  162.0
 const MM_H :=  122.0
 
 # ---------------------------------------------------------------------------
+# Performance profiler helpers (see _PERF_WINDOW above for ring size).
+# ---------------------------------------------------------------------------
+
+func _perf_begin(phase: String) -> void:
+	_perf_t0[phase] = Time.get_ticks_usec()
+
+
+func _perf_end(phase: String) -> void:
+	var t1: int = Time.get_ticks_usec()
+	var dt: int = t1 - int(_perf_t0.get(phase, t1))
+	var arr: Array = _perf_samples.get(phase, [])
+	arr.append(dt)
+	if arr.size() > _PERF_WINDOW:
+		arr.pop_front()
+	_perf_samples[phase] = arr
+
+
+func _perf_dump() -> void:
+	if _perf_samples.is_empty():
+		print("[PERF] no samples yet")
+		return
+	# Stable phase order: roughly mirroring the per-frame call order.
+	var order: Array = [
+		"process_total",
+		"  move",
+		"  hazard",
+		"  weapons",
+		"  projectiles",
+		"  dock_repair",
+		"  mission",
+		"  fog",
+		"draw_total",
+		"  draw_world",
+		"  draw_hud",
+	]
+	var total_mean := 0.0
+	var rows: Array = []
+	for ph: String in order:
+		var key: String = ph.strip_edges()
+		if not _perf_samples.has(key):
+			continue
+		var arr: Array = _perf_samples[key]
+		if arr.is_empty():
+			continue
+		var s: Array = arr.duplicate()
+		s.sort()
+		var n := s.size()
+		var sum := 0
+		for v in s:
+			sum += int(v)
+		var mean := float(sum) / float(n)
+		var p50 := int(s[n / 2])
+		var p95 := int(s[mini(n - 1, int(n * 0.95))])
+		var mx  := int(s[n - 1])
+		rows.append([ph, mean, p50, p95, mx])
+		# Only top-level rows (no leading spaces) feed the share total — sub-
+		# phases nest inside process_total / draw_total and would double-count.
+		if not ph.begins_with("  "):
+			total_mean += mean
+	var n_units: int = _units.size()
+	var n_proj: int = _projectiles.size()
+	print("\n[PERF] window=%d frames units=%d projectiles=%d zoom=%.3f" \
+		% [_PERF_WINDOW, n_units, n_proj, cam_zoom])
+	print("  PHASE                  mean    p50    p95    max      %")
+	for row in rows:
+		var pct: float = 0.0
+		if total_mean > 0.0 and not String(row[0]).begins_with("  "):
+			pct = (float(row[1]) / total_mean) * 100.0
+		var pct_s: String = "%5.1f" % pct if pct > 0.0 else "    -"
+		print("  %-22s %5.0f  %5d  %5d  %5d   %s" \
+			% [String(row[0]), float(row[1]), int(row[2]), int(row[3]), int(row[4]), pct_s])
+	print("  TOTAL mean (process+draw): %.0f us  (60 fps budget = 16667 us)" \
+		% total_mean)
+
+
+# ---------------------------------------------------------------------------
 # _ready
 # ---------------------------------------------------------------------------
 
@@ -907,6 +1144,7 @@ func _ready() -> void:
 	_mission = GameManager.current_mission
 	if _mission == null:
 		_mission = MissionGenerator.generate_mission()
+	_ai_tuning = _enemy_ai_tuning(WarStateManager.supply_tier)
 	_spawn_all()
 	# Center camera on carrier
 	if _carrier_id in _units:
@@ -924,6 +1162,7 @@ func _ready() -> void:
 # ---------------------------------------------------------------------------
 
 func _process(delta: float) -> void:
+	_perf_begin("process_total")
 	_pulse = fmod(_pulse + delta * 2.0, TAU)
 
 	# Camera pan from held keys (allowed while paused)
@@ -933,6 +1172,7 @@ func _process(delta: float) -> void:
 
 	if _paused:
 		queue_redraw()
+		_perf_end("process_total")
 		return
 
 	if _mission_state == "active":
@@ -952,6 +1192,7 @@ func _process(delta: float) -> void:
 			unit.speed_mul = 1.0
 			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
 
+	_perf_begin("move")
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
 			continue
@@ -960,11 +1201,18 @@ func _process(delta: float) -> void:
 		else:
 			_move_enemy(unit, delta)
 		unit.push_trail()
+	_perf_end("move")
 
+	_perf_begin("hazard")
 	_apply_hazard_pushback(delta)
+	_perf_end("hazard")
 
+	_perf_begin("weapons")
 	_update_weapons(delta)
+	_perf_end("weapons")
+	_perf_begin("projectiles")
 	_advance_projectiles(delta)
+	_perf_end("projectiles")
 
 	# Decay timed visual effects — single backwards pass per list,
 	# decrement-then-remove to avoid the per-frame .filter() allocation.
@@ -1044,6 +1292,7 @@ func _process(delta: float) -> void:
 	if _resupply_msg_ttl > 0.0:
 		_resupply_msg_ttl -= delta
 
+	_perf_begin("dock_repair")
 	# Tick rearm timers and repair hull for docked wings
 	for unit: TUnit in _units.values():
 		if unit.is_wing and unit.docked and unit.hull > 0.0 and unit.dock_timer > 0.0:
@@ -1058,6 +1307,7 @@ func _process(delta: float) -> void:
 		if unit.docked:
 			continue
 		unit.hull = minf(1.0, unit.hull + Weapons.CAP_REPAIR_RATE * delta)
+	_perf_end("dock_repair")
 
 	# Auto-scramble: if the carrier just took damage, launch every ready wing
 	if _scramble_cooldown > 0.0:
@@ -1068,6 +1318,7 @@ func _process(delta: float) -> void:
 			_scramble_ready_wings()
 		_carrier_prev_hull = ch
 
+	_perf_begin("mission")
 	if _mission_state == "active":
 		_tick_carrier_strike_reinforcements()
 		_check_mission()
@@ -1075,9 +1326,13 @@ func _process(delta: float) -> void:
 		_end_timer -= delta
 		if _end_timer <= 0.0:
 			_finish()
+	_perf_end("mission")
 
+	_perf_begin("fog")
 	_update_visibility()
+	_perf_end("fog")
 	queue_redraw()
+	_perf_end("process_total")
 
 
 # ---------------------------------------------------------------------------
@@ -1086,53 +1341,93 @@ func _process(delta: float) -> void:
 
 func _update_visibility() -> void:
 	_visible_enemy_ids.clear()
+	_visible_friendly_ids.clear()
 	# Primary target is NOT auto-revealed — players must scout to it like any
 	# other enemy. Removes a free-information shortcut and rewards Scout /
 	# Stealth Fighter use. See docs/combat.md § Fog of War.
 
-	# Snapshot friendlies once with their per-unit constants precomputed:
-	# (position, detect_range², detect_range²·NEBULA_SENSOR_MULT², in_nebula).
-	# This collapses the previous E× F .values() allocation into a single
-	# friendly-side scan and lifts _in_nebula(friendly) out of the inner loop.
-	var f_pos:    PackedVector2Array = PackedVector2Array()
-	var f_dr2:    PackedFloat32Array = PackedFloat32Array()
-	var f_eff2:   PackedFloat32Array = PackedFloat32Array()
-	var f_in_neb: Array[bool]        = []
+	# Snapshot both teams in one pass and resolve both directions of visibility
+	# in a single nested loop — one d² compute per (friendly, enemy) pair feeds
+	# both _visible_enemy_ids (friendly sees enemy) and _visible_friendly_ids
+	# (enemy sees friendly). Cloaked units on either side are excluded; nebula
+	# obscures symmetrically.
 	var neb_mult2 := NEBULA_SENSOR_MULT * NEBULA_SENSOR_MULT
-	for friendly: TUnit in _units.values():
-		if friendly.team != 0 or friendly.hull <= 0.0 or friendly.docked:
-			continue
-		if friendly.detect_range <= 0.0:
-			continue
-		var dr2 := friendly.detect_range * friendly.detect_range
-		f_pos.append(friendly.position)
-		f_dr2.append(dr2)
-		f_eff2.append(dr2 * neb_mult2)
-		f_in_neb.append(_in_nebula(friendly.position))
-	var nf := f_pos.size()
 
-	for enemy: TUnit in _units.values():
-		if enemy.team != 1 or enemy.hull <= 0.0:
+	var f_id:      PackedInt32Array  = PackedInt32Array()
+	var f_pos:     PackedVector2Array = PackedVector2Array()
+	var f_dr2:     PackedFloat32Array = PackedFloat32Array()
+	var f_eff2:    PackedFloat32Array = PackedFloat32Array()
+	var f_in_neb:  Array[bool]        = []
+	var f_cloaked: Array[bool]        = []
+
+	var e_id:      PackedInt32Array  = PackedInt32Array()
+	var e_pos:     PackedVector2Array = PackedVector2Array()
+	var e_dr2:     PackedFloat32Array = PackedFloat32Array()
+	var e_eff2:    PackedFloat32Array = PackedFloat32Array()
+	var e_in_neb:  Array[bool]        = []
+	var e_cloaked: Array[bool]        = []
+
+	for u: TUnit in _units.values():
+		if u.hull <= 0.0:
 			continue
-		if _visible_enemy_ids.has(enemy.id):
-			continue
-		# Cloaked enemies (currently only Phantom-Veil frigates) drop off fog
-		# entirely — every fog-filtered draw / target / minimap / inspect site
-		# already gates on _visible_enemy_ids. Firing stamps cloak_decloak_until
-		# forward and exposes the unit during that window.
-		if enemy.cloak_until > _mission_time \
-				and enemy.cloak_decloak_until <= _mission_time:
-			continue
-		var enemy_in_neb := _in_nebula(enemy.position)
-		var ep := enemy.position
-		for i in nf:
-			var d2 := ep.distance_squared_to(f_pos[i])
-			# Nebulas obscure both ways: half sensor range if either party is
-			# inside the cloud. eff² is the squared, nebula-applied range.
-			var lim2: float = f_eff2[i] if (enemy_in_neb or f_in_neb[i]) else f_dr2[i]
-			if d2 <= lim2:
-				_visible_enemy_ids[enemy.id] = true
-				break
+		var is_cloaked: bool = u.cloak_until > _mission_time \
+				and u.cloak_decloak_until <= _mission_time
+		# Units with no detect range (stations, escort targets) contribute 0 —
+		# they're seen but don't see. Docked units also contribute 0 sensor
+		# (they're inside the parent hull) but can still be "seen" if they
+		# weren't already filtered out elsewhere; docked friendlies skip the
+		# snapshot entirely since they're inside the carrier.
+		var dr2: float = 0.0
+		if u.detect_range > 0.0 and not u.docked:
+			dr2 = u.detect_range * u.detect_range
+		var in_neb: bool = _in_nebula(u.position)
+		if u.team == 0:
+			if u.docked:
+				continue
+			f_id.append(u.id)
+			f_pos.append(u.position)
+			f_dr2.append(dr2)
+			f_eff2.append(dr2 * neb_mult2)
+			f_in_neb.append(in_neb)
+			f_cloaked.append(is_cloaked)
+		elif u.team == 1:
+			if u.docked:
+				continue
+			e_id.append(u.id)
+			e_pos.append(u.position)
+			e_dr2.append(dr2)
+			e_eff2.append(dr2 * neb_mult2)
+			e_in_neb.append(in_neb)
+			e_cloaked.append(is_cloaked)
+
+	var nf := f_id.size()
+	var ne := e_id.size()
+
+	for ei in ne:
+		var ep:        Vector2 = e_pos[ei]
+		var e_neb:     bool    = e_in_neb[ei]
+		var e_dr2v:    float   = e_dr2[ei]
+		var e_eff2v:   float   = e_eff2[ei]
+		var e_cloak:   bool    = e_cloaked[ei]
+		var e_id_v:    int     = e_id[ei]
+		for fi in nf:
+			var d2 := ep.distance_squared_to(f_pos[fi])
+			var nebbed: bool = e_neb or f_in_neb[fi]
+
+			# Friendly sees enemy? (gate enemy cloak)
+			if not e_cloak and not _visible_enemy_ids.has(e_id_v):
+				var f_dr2v: float = f_dr2[fi]
+				if f_dr2v > 0.0:
+					var lim2_f: float = f_eff2[fi] if nebbed else f_dr2v
+					if d2 <= lim2_f:
+						_visible_enemy_ids[e_id_v] = true
+
+			# Enemy sees friendly? (gate friendly cloak)
+			if not f_cloaked[fi] and not _visible_friendly_ids.has(f_id[fi]):
+				if e_dr2v > 0.0:
+					var lim2_e: float = e_eff2v if nebbed else e_dr2v
+					if d2 <= lim2_e:
+						_visible_friendly_ids[f_id[fi]] = true
 
 	# Active sensor pings (Scout ability) force-reveal every enemy inside their
 	# radius for the duration of the pulse — bypasses fog and nebulas.
@@ -1230,8 +1525,14 @@ func _bucket_nearest(from: Vector2, team: int, max_dist: float, fog_visible: boo
 # ---------------------------------------------------------------------------
 
 func _draw() -> void:
+	_perf_begin("draw_total")
+	_perf_begin("draw_world")
 	_draw_world()
+	_perf_end("draw_world")
+	_perf_begin("draw_hud")
 	_draw_hud()
+	_perf_end("draw_hud")
+	_perf_end("draw_total")
 
 
 func _draw_world() -> void:
@@ -1385,61 +1686,65 @@ func _draw_world() -> void:
 				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, 0.15), 1.0)
 
 	# Detection radius rings for friendly units (§06 F6: outer disk + ring,
-	# inner ring at ~55% radius, all at low alpha)
-	for unit: TUnit in _units.values():
-		if unit.team != 0 or unit.hull <= 0.0 or unit.docked or unit.detect_range <= 0.0:
-			continue
-		var dsp := w2s(unit.position)
-		var r_out: float = unit.detect_range * cam_zoom
-		var r_in:  float = r_out * 0.556       # 20/36 from F6 spec
-		# Faint disk fill (8% accent), drawn as a 64-segment filled poly
-		var disk_pts := PackedVector2Array()
-		for i in 64:
-			var a: float = (TAU * float(i)) / 64.0
-			disk_pts.append(dsp + Vector2(cos(a), sin(a)) * r_out)
-		draw_colored_polygon(disk_pts,
-			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.05))
-		# Outer rim (40% alpha)
-		draw_arc(dsp, r_out, 0.0, TAU, 48,
-			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.18), 0.8)
-		# Inner ring (40% alpha, thin)
-		draw_arc(dsp, r_in, 0.0, TAU, 36,
-			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.14), 0.6)
+	# inner ring at ~55% radius, all at low alpha). Skipped at strategic zoom —
+	# rings collapse to noise and the loop is the heaviest per-unit draw.
+	if cam_zoom >= LOW_ZOOM_GATE:
+		for unit: TUnit in _units.values():
+			if unit.team != 0 or unit.hull <= 0.0 or unit.docked or unit.detect_range <= 0.0:
+				continue
+			var dsp := w2s(unit.position)
+			var r_out: float = unit.detect_range * cam_zoom
+			var r_in:  float = r_out * 0.556       # 20/36 from F6 spec
+			# Faint disk fill (8% accent), drawn as a 64-segment filled poly
+			var disk_pts := PackedVector2Array()
+			for i in 64:
+				var a: float = (TAU * float(i)) / 64.0
+				disk_pts.append(dsp + Vector2(cos(a), sin(a)) * r_out)
+			draw_colored_polygon(disk_pts,
+				Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.05))
+			# Outer rim (40% alpha)
+			draw_arc(dsp, r_out, 0.0, TAU, 48,
+				Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.18), 0.8)
+			# Inner ring (40% alpha, thin)
+			draw_arc(dsp, r_in, 0.0, TAU, 36,
+				Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.14), 0.6)
 
 	# Trails — F1 6-dot fade: nose-anchored dots sized 1.0→0.4, opacity 1→0.16,
-	# first 3 in unit colour and last 3 dimmed.
-	for unit: TUnit in _units.values():
-		if unit.hull <= 0.0 or unit.docked:
-			continue
-		if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
-			continue
-		if unit.trail.size() >= 2 and (unit.is_wing or unit.unit_type == "frigate"):
-			var col := C_FRIENDLY if unit.team == 0 else C_ENEMY
-			var dim := Color(col.r * 0.55, col.g * 0.55, col.b * 0.55)
-			var diving: bool = unit.speed_mul > 1.0
-			# Diving HFs spit a brighter, fatter exhaust plume.
-			var trail_scale: float = 1.7 if diving else 1.0
-			# Cloaked units (Stealth Fighter, Phantom-Veil frigate) dampen the
-			# trail to a thin ghost. Only matters in the visible decloak-on-fire
-			# window for enemies — fully cloaked enemies aren't drawn at all.
-			var cloaked: bool = unit.cloak_until > _mission_time \
-				and unit.cloak_decloak_until <= _mission_time
-			var trail_alpha_mul: float = 0.30 if cloaked else 1.0
-			if cloaked:
-				trail_scale *= 0.55
-			var n_trail: int = unit.trail.size()
-			for k in 6:
-				# Sample from newest (back of array) toward older
-				var idx: int = n_trail - 1 - k * 2
-				if idx < 0:
-					break
-				var p := w2s(unit.trail[idx])
-				var r: float = (1.0 - k * 0.12) * trail_scale
-				var op: float = (1.0 - k * 0.14) * trail_alpha_mul
-				var c: Color = col if k < 3 else dim
-				if diving:
-					c = Color(min(1.0, c.r + 0.30), min(1.0, c.g + 0.20), c.b)
-				draw_circle(p, r, Color(c.r, c.g, c.b, op))
+	# first 3 in unit colour and last 3 dimmed. Skipped at strategic zoom —
+	# six 1 px dots per unit per frame become a single pixel cluster.
+	if cam_zoom >= LOW_ZOOM_GATE:
+		for unit: TUnit in _units.values():
+			if unit.hull <= 0.0 or unit.docked:
+				continue
+			if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
+				continue
+			if unit.trail.size() >= 2 and (unit.is_wing or unit.unit_type == "frigate"):
+				var col := C_FRIENDLY if unit.team == 0 else C_ENEMY
+				var dim := Color(col.r * 0.55, col.g * 0.55, col.b * 0.55)
+				var diving: bool = unit.speed_mul > 1.0
+				# Diving HFs spit a brighter, fatter exhaust plume.
+				var trail_scale: float = 1.7 if diving else 1.0
+				# Cloaked units (Stealth Fighter, Phantom-Veil frigate) dampen the
+				# trail to a thin ghost. Only matters in the visible decloak-on-fire
+				# window for enemies — fully cloaked enemies aren't drawn at all.
+				var cloaked: bool = unit.cloak_until > _mission_time \
+					and unit.cloak_decloak_until <= _mission_time
+				var trail_alpha_mul: float = 0.30 if cloaked else 1.0
+				if cloaked:
+					trail_scale *= 0.55
+				var n_trail: int = unit.trail.size()
+				for k in 6:
+					# Sample from newest (back of array) toward older
+					var idx: int = n_trail - 1 - k * 2
+					if idx < 0:
+						break
+					var p := w2s(unit.trail[idx])
+					var r: float = (1.0 - k * 0.12) * trail_scale
+					var op: float = (1.0 - k * 0.14) * trail_alpha_mul
+					var c: Color = col if k < 3 else dim
+					if diving:
+						c = Color(min(1.0, c.r + 0.30), min(1.0, c.g + 0.20), c.b)
+					draw_circle(p, r, Color(c.r, c.g, c.b, op))
 
 	# Jump-in flashes — F8: white core line + accent flanks, ≈92 px tall
 	for j in _jump_flashes:
@@ -1499,51 +1804,79 @@ func _draw_world() -> void:
 			lk_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.55))
 
-	# Projectiles — missiles (dot + 6-dot fading trail) and torpedoes (wave-line)
+	# Projectiles — missiles (dot + fading trail) and torpedoes (wave-line).
+	# Variant role overlays (heavy/long/rapid) scale head size, trail length,
+	# trail alpha and apply a tint to the team-coloured base. Stock variants
+	# fall through to the default geometry.
+	# At strategic zoom we still draw the head dot / line so the player can read
+	# in-flight ordnance, but skip the per-projectile trail flourish.
+	var draw_proj_flourish: bool = cam_zoom >= LOW_ZOOM_GATE
 	for p: Dictionary in _projectiles:
 		var psp := w2s(p["pos"] as Vector2)
-		var pcol: Color = C_FRIENDLY if int(p["team"]) == 0 else C_ENEMY
+		var base_pcol: Color = C_FRIENDLY if int(p["team"]) == 0 else C_ENEMY
+		var pfx: Dictionary = _variant_fx(String(p.get("variant_id", "")))
+		var pcol: Color = _variant_tint(base_pcol, pfx)
 		var pdim := Color(pcol.r * 0.55, pcol.g * 0.55, pcol.b * 0.55)
+		var head_mul: float = float(pfx.get("head_mul", 1.0))
+		var trail_mul: float = float(pfx.get("trail_mul", 1.0))
+		var trail_alpha_mul: float = float(pfx.get("trail_alpha_mul", 1.0))
 		var vel: Vector2 = p["vel"]
 		var back := -vel.normalized()
 		if String(p["kind"]) == "missile":
-			# 6-dot trail behind, sized 1.0→0.4, opacity 1→0.16; first 3 in unit
-			# colour, last 3 dimmed (mirrors unit trail look from SPRITES.md F1)
-			for k in 6:
-				var tr_p := psp + back * (4.0 + k * 5.0) * cam_zoom
-				var r: float = 1.0 - k * 0.12
-				var op: float = 1.0 - k * 0.14
-				var c: Color = pcol if k < 3 else pdim
-				draw_circle(tr_p, r, Color(c.r, c.g, c.b, op))
-			draw_circle(psp, 1.6, pcol)
+			# Default 6-dot trail; long-range variants stretch to ~9, heavy
+			# compresses to ~4. Per-dot size and alpha curve preserved.
+			var dot_count: int = clampi(roundi(6.0 * trail_mul), 3, 10)
+			if draw_proj_flourish:
+				var step: float = 5.0 if dot_count == 6 else 30.0 / float(dot_count)
+				for k in dot_count:
+					var tr_p := psp + back * (4.0 + k * step) * cam_zoom
+					var r: float = maxf(0.25, 1.0 * head_mul - k * 0.12)
+					var op: float = clampf(
+						(1.0 - k * 0.14) * trail_alpha_mul, 0.0, 1.0)
+					var first_half: int = dot_count / 2
+					var c: Color = pcol if k < first_half else pdim
+					draw_circle(tr_p, r, Color(c.r, c.g, c.b, op))
+			draw_circle(psp, 1.6 * head_mul, pcol)
 		else:
-			# Torpedo: 2 px solid line, slight wave (SPRITES.md F2)
-			var tail := psp + back * 14.0 * cam_zoom
-			draw_line(tail, psp, pcol, 2.0)
-			# Tiny wave kink — perpendicular jitter at midpoint
-			var perp := Vector2(-back.y, back.x)
-			var mid := (tail + psp) * 0.5 + perp * sin(_pulse * 4.0) * 1.5
-			draw_line(tail, mid, Color(pcol.r, pcol.g, pcol.b, 0.6), 1.4)
-			draw_line(mid, psp, Color(pcol.r, pcol.g, pcol.b, 0.6), 1.4)
+			# Torpedo: solid line, slight wave. Heavy = thicker + shorter,
+			# long = longer + thinner, rapid = shorter brighter.
+			var tail_len: float = 14.0 * trail_mul
+			var line_w: float = 2.0 * head_mul
+			var tail := psp + back * tail_len * cam_zoom
+			draw_line(tail, psp, pcol, line_w)
+			if draw_proj_flourish:
+				# Wave kink — perpendicular jitter at midpoint
+				var perp := Vector2(-back.y, back.x)
+				var mid := (tail + psp) * 0.5 + perp * sin(_pulse * 4.0) * 1.5
+				var wave_alpha: float = clampf(0.6 * trail_alpha_mul, 0.0, 1.0)
+				var wave_w: float = 1.4 * head_mul
+				draw_line(tail, mid, Color(pcol.r, pcol.g, pcol.b, wave_alpha), wave_w)
+				draw_line(mid, psp, Color(pcol.r, pcol.g, pcol.b, wave_alpha), wave_w)
 
-	# Cannon tracers — short fading line shooter→target
-	for tr: Dictionary in _tracers:
-		var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
-		var tc: Color = tr["col"]
-		draw_line(w2s(tr["from"] as Vector2), w2s(tr["to"] as Vector2),
-			Color(tc.r, tc.g, tc.b, t_alpha), 1.0)
+	# Cannon tracers — short fading line shooter→target. Width is per-shot
+	# (cannon class × variant role); legacy tracers without a width key fall
+	# back to 1 px. Skip the entire pass at strategic zoom.
+	if cam_zoom >= LOW_ZOOM_GATE:
+		for tr: Dictionary in _tracers:
+			var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
+			var tc: Color = tr["col"]
+			var tw: float = float(tr.get("width", 1.0))
+			draw_line(w2s(tr["from"] as Vector2), w2s(tr["to"] as Vector2),
+				Color(tc.r, tc.g, tc.b, t_alpha), tw)
 
-	# Hit flashes — F3 burst: cross + diagonals + bright center
-	for f in _flashes:
-		var sp := w2s(f.pos)
-		var alpha := clampf(f.ttl / 0.28, 0.0, 1.0)
-		var col := Color(C_FLASH.r, C_FLASH.g, C_FLASH.b, alpha)
-		var diag := Color(C_FLASH.r, C_FLASH.g, C_FLASH.b, alpha * 0.5)
-		draw_line(sp + Vector2(0, -6), sp + Vector2(0,  6), col, 1.4)
-		draw_line(sp + Vector2(-6, 0), sp + Vector2( 6, 0), col, 1.4)
-		draw_line(sp + Vector2(-4, -4), sp + Vector2( 4, 4), diag, 1.4)
-		draw_line(sp + Vector2( 4, -4), sp + Vector2(-4, 4), diag, 1.4)
-		draw_circle(sp, 1.0, Color(1, 1, 1, alpha))
+	# Hit flashes — F3 burst: cross + diagonals + bright center. 6 px crosses
+	# collapse to a single pixel at low zoom; skip.
+	if cam_zoom >= LOW_ZOOM_GATE:
+		for f in _flashes:
+			var sp := w2s(f.pos)
+			var alpha := clampf(f.ttl / 0.28, 0.0, 1.0)
+			var col := Color(C_FLASH.r, C_FLASH.g, C_FLASH.b, alpha)
+			var diag := Color(C_FLASH.r, C_FLASH.g, C_FLASH.b, alpha * 0.5)
+			draw_line(sp + Vector2(0, -6), sp + Vector2(0,  6), col, 1.4)
+			draw_line(sp + Vector2(-6, 0), sp + Vector2( 6, 0), col, 1.4)
+			draw_line(sp + Vector2(-4, -4), sp + Vector2( 4, 4), diag, 1.4)
+			draw_line(sp + Vector2( 4, -4), sp + Vector2(-4, 4), diag, 1.4)
+			draw_circle(sp, 1.0, Color(1, 1, 1, alpha))
 
 	# Unit-death explosions — geometry mirrors SVG §6 F4/F5 with progression
 	# scaling t in [0,1] over the explosion's lifetime.
@@ -1557,28 +1890,55 @@ func _draw_world() -> void:
 		var t: float = 1.0 - clampf(e.ttl / e.life, 0.0, 1.0)   # 0 → 1
 		var fade: float = 1.0 - t
 		var s: float = e.scale                                  # ring radius factor
-		if e.capital:
-			draw_arc(sp, 36.0 * s * t, 0.0, TAU, 32,
-				Color(0.22, 0.92, 0.48, 0.25 * fade), 0.6)
-			draw_arc(sp, 28.0 * s * t, 0.0, TAU, 28,
-				Color(0.22, 0.92, 0.48, 0.40 * fade), 0.8)
-			draw_arc(sp, 20.0 * s * t, 0.0, TAU, 24,
-				Color(0.92, 0.82, 0.12, 0.60 * fade), 1.0)
-			draw_arc(sp, 12.0 * s * t, 0.0, TAU, 20,
-				Color(C_F_AMBER.r, C_F_AMBER.g, C_F_AMBER.b, 0.85 * fade), 1.4)
-			var core_r5: float = 6.0 * s * (1.0 - t * 0.4)
-			draw_circle(sp, core_r5, Color(C_F_CREAM.r, C_F_CREAM.g, C_F_CREAM.b, fade))
-			for d in e.debris:
-				var dp: Vector2 = d
-				draw_circle(sp + dp * t, 1.0,
-					Color(0.92, 0.82, 0.12, fade))
-		else:
-			draw_arc(sp, 14.0 * s * t, 0.0, TAU, 24,
-				Color(0.22, 0.92, 0.48, 0.40 * fade), 0.8)
-			draw_arc(sp, 9.0 * s * t, 0.0, TAU, 20,
-				Color(0.92, 0.82, 0.12, 0.70 * fade), 1.0)
-			var core_r4: float = 4.0 * s * (1.0 - t * 0.4)
-			draw_circle(sp, core_r4, Color(C_F_CREAM.r, C_F_CREAM.g, C_F_CREAM.b, fade))
+		var ekind: String = String(e.get("kind", "death"))
+		match ekind:
+			"torpedo":
+				# Impact-tier torpedo — punchier than missile, smaller than a
+				# small-craft death. Two rings + 3 debris arcs.
+				draw_arc(sp, 11.0 * s * t, 0.0, TAU, 22,
+					Color(0.92, 0.82, 0.12, 0.65 * fade), 1.0)
+				draw_arc(sp, 6.5 * s * t, 0.0, TAU, 18,
+					Color(C_F_AMBER.r, C_F_AMBER.g, C_F_AMBER.b, 0.85 * fade), 1.2)
+				var core_rT: float = 3.0 * s * (1.0 - t * 0.4)
+				draw_circle(sp, core_rT,
+					Color(C_F_CREAM.r, C_F_CREAM.g, C_F_CREAM.b, fade))
+				for d in e.debris:
+					var dpT: Vector2 = d
+					draw_circle(sp + dpT * t, 0.9,
+						Color(0.92, 0.82, 0.12, fade * 0.85))
+			"missile":
+				# Impact-tier missile — single bright ring + cream core. Fast.
+				draw_arc(sp, 7.0 * s * t, 0.0, TAU, 18,
+					Color(C_F_AMBER.r, C_F_AMBER.g, C_F_AMBER.b, 0.80 * fade), 1.0)
+				var core_rM: float = 2.2 * s * (1.0 - t * 0.4)
+				draw_circle(sp, core_rM,
+					Color(C_F_CREAM.r, C_F_CREAM.g, C_F_CREAM.b, fade))
+			_:
+				# Unit-death tier (legacy F4/F5 layout).
+				if e.capital:
+					draw_arc(sp, 36.0 * s * t, 0.0, TAU, 32,
+						Color(0.22, 0.92, 0.48, 0.25 * fade), 0.6)
+					draw_arc(sp, 28.0 * s * t, 0.0, TAU, 28,
+						Color(0.22, 0.92, 0.48, 0.40 * fade), 0.8)
+					draw_arc(sp, 20.0 * s * t, 0.0, TAU, 24,
+						Color(0.92, 0.82, 0.12, 0.60 * fade), 1.0)
+					draw_arc(sp, 12.0 * s * t, 0.0, TAU, 20,
+						Color(C_F_AMBER.r, C_F_AMBER.g, C_F_AMBER.b, 0.85 * fade), 1.4)
+					var core_r5: float = 6.0 * s * (1.0 - t * 0.4)
+					draw_circle(sp, core_r5,
+						Color(C_F_CREAM.r, C_F_CREAM.g, C_F_CREAM.b, fade))
+					for d in e.debris:
+						var dp: Vector2 = d
+						draw_circle(sp + dp * t, 1.0,
+							Color(0.92, 0.82, 0.12, fade))
+				else:
+					draw_arc(sp, 14.0 * s * t, 0.0, TAU, 24,
+						Color(0.22, 0.92, 0.48, 0.40 * fade), 0.8)
+					draw_arc(sp, 9.0 * s * t, 0.0, TAU, 20,
+						Color(0.92, 0.82, 0.12, 0.70 * fade), 1.0)
+					var core_r4: float = 4.0 * s * (1.0 - t * 0.4)
+					draw_circle(sp, core_r4,
+						Color(C_F_CREAM.r, C_F_CREAM.g, C_F_CREAM.b, fade))
 
 	# Carrier hit vignette (full-screen red tint)
 	if _carrier_hit_flash > 0.0:
@@ -2303,6 +2663,8 @@ func _input(event: InputEvent) -> void:
 				KEY_SPACE:
 					_paused = not _paused
 					queue_redraw()
+				KEY_F11:
+					_perf_dump()
 				KEY_ESCAPE:
 					if _rosette_open:
 						_rosette_open    = false
@@ -2786,7 +3148,7 @@ func _frigate_picket_dest(carrier: TUnit) -> Vector2:
 # permits, and the per-shot 1s decloak window stays per-craft. AUTO-CLOAK
 # stance gates the auto-fire (default ON; flip via [V] to hold the charge).
 func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
-	if wing == null or wing.team != 0 or not wing.is_wing:
+	if wing == null or not wing.is_wing:
 		return
 	# Skip for followers — charges live on the leader and the cloak stamp
 	# fans out to every craft via _try_fire_cloak_for. Running this for each
@@ -2875,7 +3237,7 @@ func _try_passive_flak_cloud(gunship: TUnit) -> void:
 # the wing for threats, and on fire stamps the speed/turn boost on every
 # craft. AUTO-SPLITS stance gates auto-fire (default ON; flip via [V] to hold).
 func _try_passive_split_s(wing: TUnit, delta: float) -> void:
-	if wing == null or wing.team != 0 or not wing.is_wing:
+	if wing == null or not wing.is_wing:
 		return
 	# Skip for followers — charges live on the leader, the leader scans every
 	# craft for threats, and on fire the stamp fans out to all craft. Running
@@ -2890,6 +3252,10 @@ func _try_passive_split_s(wing: TUnit, delta: float) -> void:
 		return
 	if leader.splits_until > _mission_time:
 		return
+	# Hysteresis: don't re-fire while the cooldown window is open. Prevents
+	# strobing on a wing under sustained missile fire.
+	if leader.splits_cooldown_until > _mission_time:
+		return
 	if not _stance_on(wing, "AUTO-SPLITS"):
 		return
 	var craft: Array = _wing_craft(wing.wing_idx, wing.team)
@@ -2899,7 +3265,7 @@ func _try_passive_split_s(wing: TUnit, delta: float) -> void:
 	# always within ~150 px (V-wedge) of the leader, and FIGHTER_SPLITS_MISSILE_RADIUS
 	# (250 px) + leader-to-follower offset fits comfortably in the bucket ring.
 	var split_scan: float = FIGHTER_SPLITS_MISSILE_RADIUS + 200.0
-	for p: Dictionary in _enemy_projectiles_near(leader.position, split_scan):
+	for p: Dictionary in _inbound_projectiles_near(wing.team, leader.position, split_scan):
 		if String(p["kind"]) != "missile":
 			continue
 		var tid: int = int(p.get("target_id", -1))
@@ -2921,11 +3287,12 @@ func _try_passive_split_s(wing: TUnit, delta: float) -> void:
 	# accumulated time crosses FIGHTER_SPLITS_TAIL_S, the whole wing reflexes.
 	var tr2: float = FIGHTER_SPLITS_TAIL_RANGE * FIGHTER_SPLITS_TAIL_RANGE
 	var any_chaser: bool = false
+	var visible: Dictionary = _visible_to(wing)
 	for c2: TUnit in craft:
 		if c2.hull <= 0.0 or c2.docked:
 			continue
 		var rear_facing: float = wrapf(c2.facing + PI, -PI, PI)
-		for eid: int in _visible_enemy_ids:
+		for eid: int in visible:
 			if not (eid in _units):
 				continue
 			var u: TUnit = _units[eid]
@@ -2955,6 +3322,7 @@ func _try_passive_split_s(wing: TUnit, delta: float) -> void:
 func _fire_split_s(leader: TUnit) -> void:
 	leader.splits_charges -= 1
 	leader.fighter_tail_timer = 0.0
+	leader.splits_cooldown_until = _mission_time + FIGHTER_SPLITS_DURATION + FIGHTER_SPLITS_COOLDOWN
 	for c: TUnit in _wing_craft(leader.wing_idx, leader.team):
 		if c.hull <= 0.0:
 			continue
@@ -3572,6 +3940,13 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		u.perk_hunter        = perk_template.perk_hunter
 		u.perk_veteran       = perk_template.perk_veteran
 		u.cannon_hit_bonus   = perk_template.cannon_hit_bonus
+		# Override the default reactive-ability charges with the tier-scaled
+		# grant on the template. Enemy wings don't get the player baseline of
+		# "1 charge per sortie"; charges only exist when supply tier rolls
+		# them in `_apply_enemy_wing_perks`. Leader-only — followers inherit 0.
+		if ci == 0:
+			u.splits_charges = perk_template.splits_charges
+			u.dive_charges   = perk_template.dive_charges
 		# Re-apply turn_fighter's airframe bonus (perks bake stat tweaks per
 		# unit; copying the flag isn't enough for the +25% turn_rate).
 		if u.perk_turn_fighter:
@@ -4157,6 +4532,10 @@ func _move_enemy(unit: TUnit, delta: float) -> void:
 	# Carrier-class enemies tick their launch cadence regardless of speed.
 	if ENEMY_HANGAR_COMPOSITION.has(unit.unit_type):
 		_tick_enemy_hangar(unit, delta)
+		# Focus broker — one pick per carrier, refreshed at FOCUS_BROKER_INTERVAL
+		# cadence with FOCUS_BROKER_LOCK hysteresis. Airborne wings of this
+		# carrier soft-bias their target score toward parent.focus_target_id.
+		_tick_enemy_focus(unit, delta)
 
 	# Enemy small-craft branch off to a separate AI — they're launched from a
 	# parent carrier, target friendlies, and RTB to refit when low. Wings fly
@@ -4298,6 +4677,77 @@ func _tick_enemy_hangar(parent: TUnit, delta: float) -> void:
 			return
 
 
+# Pick one wounded, hard-pressed friendly wing every FOCUS_BROKER_INTERVAL
+# seconds. While `focus_locked_until` is in the future, the previous pick
+# stays — hysteresis to keep airborne wings from thrashing as attacker counts
+# shift frame-to-frame. The pick is a soft preference (FOCUS_BROKER_WEIGHT
+# applied in _target_score) — Fighter Wingman Cover still wins for fighters
+# peeling to defend a Bomber, so the broker steers without overriding.
+func _tick_enemy_focus(parent: TUnit, delta: float) -> void:
+	if parent.hull <= 0.0:
+		return
+	parent.focus_broker_cd = maxf(0.0, parent.focus_broker_cd - delta)
+	# Drop a stale lock if the target died or vanished — lets the next refresh
+	# pick fresh meat rather than re-evaluating against a corpse.
+	if parent.focus_target_id != -1:
+		if not (parent.focus_target_id in _units):
+			parent.focus_target_id = -1
+			parent.focus_locked_until = -1.0
+		else:
+			var ft: TUnit = _units[parent.focus_target_id]
+			if ft.team != 0 or ft.hull <= 0.0 or ft.docked:
+				parent.focus_target_id = -1
+				parent.focus_locked_until = -1.0
+	if parent.focus_broker_cd > 0.0:
+		return
+	parent.focus_broker_cd = FOCUS_BROKER_INTERVAL
+	# Hysteresis — don't flip the pick while the lock window is open.
+	if _mission_time < parent.focus_locked_until and parent.focus_target_id != -1:
+		return
+	# Walk this carrier's airborne wings and tally attacker counts per target.
+	# Only count wings that are alive, undocked, and engaging team-0 visible
+	# units — the broker should only consider targets that enemies can actually
+	# pile on.
+	var attackers: Dictionary = {}   # friendly id → int count
+	for u: TUnit in _units.values():
+		if not (u.team == 1 and u.is_wing and not u.docked and u.hull > 0.0):
+			continue
+		if u.parent_id != parent.id:
+			continue
+		if u.target_id == -1 or not (u.target_id in _units):
+			continue
+		var t: TUnit = _units[u.target_id]
+		if t.team != 0 or t.hull <= 0.0 or t.docked:
+			continue
+		attackers[t.id] = int(attackers.get(t.id, 0)) + 1
+	# Score candidates: must satisfy attacker threshold AND hull cap. Tie-break
+	# lowest hull (finish-the-wreck preference).
+	var best_id: int = -1
+	var best_hull: float = INF
+	for fid in attackers:
+		if int(attackers[fid]) < FOCUS_BROKER_MIN_ATTACKERS:
+			continue
+		var f: TUnit = _units[fid]
+		if f.hull >= FOCUS_BROKER_HULL_MAX:
+			continue
+		if f.hull < best_hull:
+			best_hull = f.hull
+			best_id = fid
+	if best_id == -1:
+		# No eligible target — clear the focus so wings don't keep pulling on
+		# yesterday's pick.
+		parent.focus_target_id = -1
+		return
+	if best_id != parent.focus_target_id:
+		parent.focus_target_id = best_id
+		parent.focus_locked_until = _mission_time + FOCUS_BROKER_LOCK
+		# Visual tell — pulse-ring the new focus blip for one short frame so
+		# the player can see the coordination decision land.
+		var pick: TUnit = _units[best_id]
+		pick.focus_pulse_until = _mission_time + FOCUS_PULSE_DURATION
+		queue_redraw()
+
+
 func _launch_enemy_wing(wing: TUnit) -> void:
 	if not (wing.parent_id in _units):
 		return
@@ -4388,28 +4838,112 @@ func _move_enemy_wing(wing: TUnit, delta: float) -> void:
 	if wing.docked:
 		return
 
-	# RTB trigger: low hull or out of ordnance, parent still alive.
+	# Reactive passives mirror the player side. The trigger helpers are now
+	# team-symmetric (read `_visible_to(wing)` and the symmetric projectile
+	# bucket) and gate on airframe + charges, so enemy fighters reflex Split-S
+	# under missile fire or sustained tail-chase exactly like the player.
+	# Charges are granted in `_apply_enemy_wing_perks` on the supply-tier ladder.
+	if wing.unit_type == "FIGHTER":
+		_try_passive_split_s(wing, delta)
+
+	# RTB trigger — OR'd named gates. Reads as a checklist:
+	#   RTB_HULL_LOW       hull at or below ENEMY_WING_RTB_HULL (legacy 0.30)
+	#   RTB_DRY            every weapon counter spent (_wing_is_dry)
+	#   RTB_LAST_OF_WING   sole survivor of a wing that launched >= 3 craft
+	#   RTB_OUTNUMBERED    >= 3 visible enemy attackers AND hull < 0.55
+	#   RTB_PARENT_RECALL  parent carrier hull < 0.40 (carrier panics)
 	var dry := _wing_is_dry(wing)
-	var hurt := wing.hull <= ENEMY_WING_RTB_HULL
+	var rtb_hull_low      := wing.hull <= ENEMY_WING_RTB_HULL
+	var rtb_dry           := dry
+	var rtb_last_of_wing  := _wing_is_last_survivor(wing)
+	var rtb_outnumbered   := wing.hull < 0.55 and _count_visible_attackers(wing) >= 3
 	var parent_alive := wing.parent_id != -1 and wing.parent_id in _units \
 			and (_units[wing.parent_id] as TUnit).hull > 0.0
-	if (dry or hurt) and parent_alive:
+	var rtb_parent_recall := parent_alive \
+			and (_units[wing.parent_id] as TUnit).hull < 0.40
+	var should_rtb := rtb_hull_low or rtb_dry or rtb_last_of_wing \
+			or rtb_outnumbered or rtb_parent_recall
+	if should_rtb and parent_alive and wing.ai_state != "rtb":
 		wing.ai_state = "rtb"
+		# Earned kill-confirm chip: the player whittled an enemy wing down to
+		# one craft. Once per wing (parent.lost_contact_chip_seen reuse would
+		# collide — separate latch on the wing leader).
+		if rtb_last_of_wing and not wing.wing_broken_chip_seen:
+			wing.wing_broken_chip_seen = true
+			_notif("Enemy wing broken", 2.0)
+	# Panic Break — short-lived reflex when missile saturation pushes a fighter
+	# below half hull AND no Split-S charge is available. Separate from RTB:
+	# wing keeps target, doesn't dock, just breaks away from the projectile
+	# centroid for PANIC_DURATION s. Explicit exit by timer.
+	if wing.unit_type == "FIGHTER" and wing.panic_until < _mission_time \
+			and wing.splits_charges <= 0 and wing.hull < 0.5:
+		# _enemy_missile_centroid returns Vector2.INF when fewer than
+		# PANIC_MISSILE_THRESHOLD inbound missiles are inside the scan ring.
+		var panic_centroid: Vector2 = _enemy_missile_centroid(wing.position, PANIC_SCAN_RADIUS)
+		if panic_centroid != Vector2.INF:
+			wing.panic_until = _mission_time + PANIC_DURATION
+			var away := wing.position - panic_centroid
+			if away.length_squared() > 0.01:
+				wing.panic_away_dir = away.normalized()
+			else:
+				wing.panic_away_dir = Vector2.RIGHT.rotated(wing.facing + PI)
 
 	# Drop any dead / docked target reference.
 	if wing.target_id in _units:
 		var t: TUnit = _units[wing.target_id]
 		if t.hull <= 0.0 or t.docked or t.team != 0:
 			wing.target_id = -1
+			wing.strike_target_id = -1
+			wing.lost_contact_until = -1.0
+			wing.formation_compress_until = -1.0
+
+	# Lost-contact reflex. With enemies now fog-gated, an alpha-strike anchor or
+	# previously-acquired target may sit outside _visible_friendly_ids if the
+	# player kites out of sensor range. Stamp a LOST_CONTACT_TIMEOUT countdown
+	# on the first invisible frame; on expiry, drop the strike anchor and let
+	# the wing return to patrol around its parent. Reacquiring (target visible
+	# again) clears the timer.
+	if wing.target_id != -1:
+		if _visible_friendly_ids.has(wing.target_id):
+			# Reacquired — drop any pending lost-contact window.
+			wing.lost_contact_until = -1.0
+			wing.formation_compress_until = -1.0
+		else:
+			if wing.lost_contact_until < 0.0:
+				wing.lost_contact_until = _mission_time + LOST_CONTACT_TIMEOUT
+				wing.formation_compress_until = _mission_time + LOST_CONTACT_TIMEOUT
+				# Fire the chip once per parent wave so a 5-wing strike package
+				# generates a single notification, not five.
+				if wing.parent_id in _units:
+					var parent: TUnit = _units[wing.parent_id]
+					if not parent.lost_contact_chip_seen:
+						parent.lost_contact_chip_seen = true
+						_notif("Enemy strike lost contact", 2.0)
+			elif _mission_time >= wing.lost_contact_until:
+				wing.target_id        = -1
+				wing.strike_target_id = -1
+				wing.lost_contact_until = -1.0
+				wing.formation_compress_until = -1.0
 
 	# Refresh / acquire target while not RTBing.
 	if wing.ai_state != "rtb" and wing.target_id == -1:
 		var picked := _pick_enemy_wing_target(wing)
 		if picked:
 			wing.target_id = picked.id
+			wing.lost_contact_until = -1.0
+			wing.formation_compress_until = -1.0
 
 	if wing.ai_state == "rtb":
 		_enemy_wing_rtb(wing, delta)
+		return
+
+	# Panic Break override — steer along the cached away-vector for the rest of
+	# the panic window. Skips both engage and loiter so the break is uninterrupted;
+	# weapon AI in _update_weapons still gets to fire in arc on the original
+	# target during the break. Explicit exit by timer (panic_until expiry).
+	if wing.panic_until > _mission_time and wing.panic_away_dir != Vector2.ZERO:
+		var dest := wing.position + wing.panic_away_dir * 400.0
+		_steer_toward(wing, dest, delta)
 		return
 
 	if wing.target_id in _units:
@@ -4423,17 +4957,23 @@ func _move_enemy_wing(wing: TUnit, delta: float) -> void:
 func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
 	# Per-airframe scoring lives in _target_score. The candidate gate (team,
 	# hull, dock, cloak, detect range) stays here so every airframe shares the
-	# same eligibility rules.
+	# same eligibility rules. Enemies now respect fog symmetrically — they
+	# can only target friendlies that have been seen by an enemy sensor this
+	# frame (_visible_friendly_ids, populated in _update_visibility).
 	var best: TUnit = null
 	var dr2 := wing.detect_range * wing.detect_range
 	var best_score := dr2 + 1.0
-	for u: TUnit in _units.values():
+	for fid: int in _visible_friendly_ids:
+		if not (fid in _units):
+			continue
+		var u: TUnit = _units[fid]
 		if u.team != 0 or u.hull <= 0.0 or u.docked:
 			continue
 		if not (u.is_wing or u.is_carrier or u.is_npc_capital or u.is_station):
 			continue
-		# Cloak skip — but firing temporarily decloaks (cloak_decloak_until
-		# stamp), so a wing in the post-fire exposure window is still targetable.
+		# Cloak skip is redundant with _visible_friendly_ids (cloaked friendlies
+		# are excluded from the set), but kept defensively in case the dict
+		# gets repopulated mid-frame elsewhere.
 		if u.cloak_until > _mission_time and u.cloak_decloak_until <= _mission_time:
 			continue
 		var d2 := wing.position.distance_squared_to(u.position)
@@ -4446,6 +4986,17 @@ func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
 	return best
 
 
+# Team-symmetric fog query: returns the visibility set FROM the perspective of
+# `wing`. For team-0 (player) callers, returns the player's view of enemies
+# (_visible_enemy_ids). For team-1 (enemy) callers, returns the enemy's view of
+# friendlies (_visible_friendly_ids). Use this in any reactive trigger that
+# scans for "who can I see right now" so the same code works on both teams.
+func _visible_to(wing: TUnit) -> Dictionary:
+	if wing.team == 0:
+		return _visible_enemy_ids
+	return _visible_friendly_ids
+
+
 # Per-airframe target preference. Lower score = preferred. Returns a multiplier
 # applied to base_d2 (squared distance) so all airframes share the same range
 # fall-off; per-airframe biases just rescale. Per-unit agents add their case to
@@ -4453,23 +5004,38 @@ func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
 # Fighter covers strike wings, etc).
 func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
 	var capital: bool = candidate.is_carrier or candidate.is_npc_capital or candidate.is_station
+	# Focus broker — soft preference applied across every airframe arm. The
+	# parent carrier's _tick_enemy_focus stamps focus_target_id on the most-
+	# shot-at wounded friendly; matching candidates get the FOCUS_BROKER_WEIGHT
+	# (< 1.0) multiplier. Stays compatible with the Fighter Wingman Cover
+	# weight (×0.225) so fighters can still peel to cover a wingmate.
+	var focus_mul: float = 1.0
+	if wing.team == 1 and wing.parent_id in _units:
+		var parent: TUnit = _units[wing.parent_id]
+		if parent.focus_target_id == candidate.id and candidate.id != -1:
+			focus_mul = FOCUS_BROKER_WEIGHT
 	match wing.unit_type:
 		"BOMBER":
 			# Bombers prefer heaviest capital first (hangar > line > screen),
 			# then small craft last. _bomber_target_weight encodes the ladder.
-			return base_d2 * _bomber_target_weight(candidate)
+			# Clamp the weight floor at 0.40 — the raw 0.20 carrier weight pulled
+			# bombers across the 19,800-px map for a distant carrier even when a
+			# closer cruiser was on offer. Flooring carrier/support_carrier/cruiser
+			# to the same 0.40 makes distance the tiebreaker among heavy capitals;
+			# destroyer (0.55), frigate (0.85), small craft (1.0) keep their gap.
+			return base_d2 * maxf(_bomber_target_weight(candidate), 0.40) * focus_mul
 		"RECON":
 			# Stealth Fighter — capital prey only. De-weight wings heavily so a
 			# straggler frigate doesn't pull the dagger off a wounded cruiser.
 			# Low-hull capitals (≤60%) are juicier — finish-the-wreck targeting.
 			if candidate.is_wing:
-				return base_d2 * 6.0
+				return base_d2 * 6.0 * focus_mul
 			if not capital:
-				return base_d2 * 3.0
+				return base_d2 * 3.0 * focus_mul
 			var w: float = 1.0
 			if candidate.hull < 0.6:
 				w *= 0.5
-			return base_d2 * w
+			return base_d2 * w * focus_mul
 		"FIGHTER":
 			# Wingman Cover — bias toward enemies whose current target is a
 			# friendly Bomber, Heavy Fighter, Scout, or capital (the slow /
@@ -4487,13 +5053,13 @@ func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
 								or ct.unit_type == "SCOUT"))
 						if protectee:
 							weight *= 0.45
-				return base_d2 * weight
-			return base_d2
+				return base_d2 * weight * focus_mul
+			return base_d2 * focus_mul
 		_:
 			# Default: prefer wings (small craft), fall through to capitals.
 			if candidate.is_wing:
-				return base_d2 * 0.5
-			return base_d2
+				return base_d2 * 0.5 * focus_mul
+			return base_d2 * focus_mul
 
 
 # Bomber tiered capital preference. Heaviest capital first (Proposal #4).
@@ -4628,6 +5194,10 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 	var fwd  := Vector2(cos(leader.facing), sin(leader.facing))
 	var perp := Vector2(-sin(leader.facing), cos(leader.facing))
 	var foff: Vector2 = _formation_offset(follower.craft_idx)
+	# Lost-contact tells: compress the wedge while leader.formation_compress_until
+	# is in the future. Visual cue that the wing has lost sensor on its target.
+	if leader.formation_compress_until > _mission_time:
+		foff *= 0.55
 	var dest := leader.position + perp * foff.x - fwd * foff.y
 	_steer_toward(follower, dest, delta)
 
@@ -4646,10 +5216,14 @@ func _follower_pick_target(follower: TUnit, leader: TUnit) -> TUnit:
 					and _visible_enemy_ids.has(st.id) \
 					and follower.position.distance_squared_to(st.position) <= dr2:
 				return st
-	# Enemy leader pursuing a target: same preference.
+	# Enemy leader pursuing a target: same preference, but fog-gated.
+	# The leader may be holding a target_id that is no longer visible to any
+	# enemy sensor (lost-contact window). Followers don't inherit a target the
+	# enemy collectively can't see.
 	if follower.team == 1 and leader.target_id in _units:
 		var lt: TUnit = _units[leader.target_id]
 		if lt.hull > 0.0 and not lt.docked \
+				and _visible_friendly_ids.has(lt.id) \
 				and follower.position.distance_squared_to(lt.position) <= dr2:
 			return lt
 	# Fall through: nearest visible (player) or nearest in detect range (enemy).
@@ -5172,7 +5746,14 @@ func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
 
 func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> void:
 	var muzzle := _hardpoint_world(attacker, w)
-	var col: Color = C_FRIENDLY if attacker.team == 0 else C_ENEMY
+	var base_col: Color = C_FRIENDLY if attacker.team == 0 else C_ENEMY
+	# Per-variant FX overlay — heavier mounts and role tints. Stock / unmapped
+	# variants fall through to team-coloured 1.0 px tracers.
+	var fx: Dictionary = _variant_fx(String(w.get("variant_id", "")))
+	var col: Color = _variant_tint(base_col, fx)
+	var slot_class: String = String(w.get("slot_class", ""))
+	var base_w: float = float(_CANNON_BASE_WIDTH.get(slot_class, 1.0))
+	var width: float = base_w * float(fx.get("width_mul", 1.0))
 	# Per-shot accuracy roll. Cannons only — missiles/torpedoes do their own
 	# proximity + evasion roll in _advance_projectiles. The defender's defense
 	# stat (= evasion) subtracts from base hit chance scaled by EVASION_SCALE,
@@ -5194,7 +5775,8 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		var miss_to: Vector2 = muzzle + fwd * (dist * CANNON_MISS_OVERSHOOT) + perp * lateral
 		_tracers.append({
 			"from": muzzle, "to": miss_to,
-			"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE, "col": col,
+			"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
+			"col": col, "width": width,
 		})
 		return
 	# Hit — roll damage, draw tracer to target, apply.
@@ -5204,7 +5786,8 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		dmg *= Weapons.ACE_CRIT_BONUS
 	_tracers.append({
 		"from": muzzle, "to": defender.position,
-		"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE, "col": col,
+		"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
+		"col": col, "width": width,
 	})
 	if dmg > 0.001:
 		_apply_damage(attacker, defender, dmg)
@@ -5348,6 +5931,7 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		"bias_capital": float(w.get("bias_capital", 1.0)),
 		"bias_fighter": float(w.get("bias_fighter", 1.0)),
 		"homing_turn": turn_rate,
+		"variant_id": String(w.get("variant_id", "")),
 	})
 
 
@@ -5462,18 +6046,27 @@ func _advance_projectiles(delta: float) -> void:
 					_projectiles.remove_at(i)
 					i -= 1
 					continue
+				# Impact-tier explosion — fires on landing regardless of damage
+				# (VETERAN_CREW absorb still spawns the burst; the *impact*
+				# happened, the *damage* didn't). Missiles get a compact pop;
+				# torpedoes get a punchier burst with light debris.
+				_spawn_impact_explosion(pos, String(p["kind"]))
 				_apply_projectile_impact(p, tgt)
 				_projectiles.remove_at(i)
 				i -= 1
 				continue
 		i -= 1
 
-	# Rebuild the inbound enemy-projectile bucket cache. PD/Surge/Flak/Split-S
+	# Rebuild the inbound projectile bucket caches. PD/Surge/Flak/Split-S
 	# saturation scans now query the 3×3 ring around their position instead of
-	# walking the full _projectiles list 4× per frame.
+	# walking the full _projectiles list per call. Both team buckets built in
+	# one pass — enemy reactive passives (Split-S on enemy fighters) scan the
+	# friendly bucket symmetrically.
 	_enemy_proj_bucket.clear()
+	_friendly_proj_bucket.clear()
 	for proj: Dictionary in _projectiles:
-		if int(proj.get("team", -1)) != 1:
+		var pteam: int = int(proj.get("team", -1))
+		if pteam != 0 and pteam != 1:
 			continue
 		var k: String = String(proj.get("kind", ""))
 		if k != "missile" and k != "torpedo":
@@ -5483,27 +6076,97 @@ func _advance_projectiles(delta: float) -> void:
 			floori(pp.x / float(_GRID_BUCKET)),
 			floori(pp.y / float(_GRID_BUCKET))
 		)
-		var arr: Array = _enemy_proj_bucket.get(key, [])
+		var bucket: Dictionary = _enemy_proj_bucket if pteam == 1 else _friendly_proj_bucket
+		var arr: Array = bucket.get(key, [])
 		arr.append(proj)
-		_enemy_proj_bucket[key] = arr
+		bucket[key] = arr
 
 
 # Walk the bucket ring around `from` for inbound enemy missiles+torpedoes.
 # Returns an Array of projectile dicts to scan. `radius` sets the ring size in
 # world pixels — the caller still does the precise per-projectile distance check.
 func _enemy_projectiles_near(from: Vector2, radius: float) -> Array:
+	return _projectiles_near_bucket(_enemy_proj_bucket, from, radius)
+
+
+# Symmetric helper: returns inbound projectiles targeting the observer team
+# (opposite-team missiles/torpedoes). Use this in reactive triggers that may
+# run on either team — e.g. Split-S on enemy fighters.
+func _inbound_projectiles_near(observer_team: int, from: Vector2, radius: float) -> Array:
+	var bucket: Dictionary = _enemy_proj_bucket if observer_team == 0 else _friendly_proj_bucket
+	return _projectiles_near_bucket(bucket, from, radius)
+
+
+func _projectiles_near_bucket(bucket: Dictionary, from: Vector2, radius: float) -> Array:
 	var out: Array = []
-	if _enemy_proj_bucket.is_empty():
+	if bucket.is_empty():
 		return out
 	var ring := int(ceil(radius / float(_GRID_BUCKET))) + 1
 	var cx := floori(from.x / float(_GRID_BUCKET))
 	var cy := floori(from.y / float(_GRID_BUCKET))
 	for dy in range(-ring, ring + 1):
 		for dx in range(-ring, ring + 1):
-			var bucket: Array = _enemy_proj_bucket.get(Vector2i(cx + dx, cy + dy), [])
-			for p: Dictionary in bucket:
+			var arr: Array = bucket.get(Vector2i(cx + dx, cy + dy), [])
+			for p: Dictionary in arr:
 				out.append(p)
 	return out
+
+
+# Sole-survivor predicate: true if `wing` is the only living craft of its
+# wing_idx on its team. Enemy small-craft wings always launch as a flight of
+# 5 (`craft_n := 5` in _new_enemy_wing), so the "launched with >= 3" gate
+# from the plan is trivially satisfied — we just need a one-pass live count.
+func _wing_is_last_survivor(wing: TUnit) -> bool:
+	var live := 0
+	for u: TUnit in _units.values():
+		if u.team != wing.team or not u.is_wing or u.wing_idx != wing.wing_idx:
+			continue
+		if u.hull > 0.0 and not u.docked:
+			live += 1
+			if live > 1:
+				return false
+	return live == 1
+
+
+# Counts opposing-team visible units currently engaging `wing` — i.e. their
+# target_id (or strike_target_id) points at wing.id. Used by the RTB
+# outnumbered gate. Cheap: walks _units once, no spatial query.
+func _count_visible_attackers(wing: TUnit) -> int:
+	var n := 0
+	for u: TUnit in _units.values():
+		if u.team == wing.team or u.hull <= 0.0 or u.docked:
+			continue
+		if u.target_id == wing.id or u.strike_target_id == wing.id:
+			n += 1
+	return n
+
+
+# Returns the average position of inbound missile/torpedo projectiles
+# (opposite team to wing) inside `radius` of `from`, but only if at least
+# PANIC_MISSILE_THRESHOLD are present. Returns Vector2.INF as the "no
+# qualifying centroid" sentinel — caller checks `!= Vector2.INF`.
+func _enemy_missile_centroid(from: Vector2, radius: float) -> Vector2:
+	# Friendly fighters scan the enemy bucket; enemy fighters scan the
+	# friendly bucket. Callers of this helper are wing-AI so they pass
+	# wing.position; we infer the observer team from the calling context by
+	# checking both buckets and biasing to whichever has the closer cluster.
+	# Simpler path: this helper is only called by enemy fighters today, so
+	# walk the friendly bucket directly.
+	var hits: Array = _projectiles_near_bucket(_friendly_proj_bucket, from, radius)
+	if hits.size() < PANIC_MISSILE_THRESHOLD:
+		return Vector2.INF
+	var sum := Vector2.ZERO
+	var n := 0
+	var r2 := radius * radius
+	for p: Dictionary in hits:
+		var pp: Vector2 = p["pos"]
+		if pp.distance_squared_to(from) > r2:
+			continue
+		sum += pp
+		n += 1
+	if n < PANIC_MISSILE_THRESHOLD:
+		return Vector2.INF
+	return sum / float(n)
 
 
 func _torpedo_hit_radius(tgt: TUnit) -> float:
@@ -5572,6 +6235,77 @@ func _hardpoint_world(unit: TUnit, w: Dictionary) -> Vector2:
 	return _svg_pt(unit.position, fwd, perp, hx, hy)
 
 
+# Returns the role overlay for a variant_id, or {} for stock / unmapped.
+func _variant_fx(variant_id: String) -> Dictionary:
+	if variant_id == "":
+		return {}
+	var role: String = String(_VARIANT_ROLE.get(variant_id, ""))
+	match role:
+		"heavy": return _FX_HEAVY
+		"long":  return _FX_LONG
+		"rapid": return _FX_RAPID
+	return {}
+
+
+# Apply the role tint to a base team colour. HEAVY blends toward C_FLASH, RAPID
+# blends toward white, LONG lifts brightness in-hue. Returns base for stock.
+func _variant_tint(base: Color, fx: Dictionary) -> Color:
+	if fx.is_empty():
+		return base
+	var blend: float = float(fx.get("tint_blend", 0.0))
+	if fx == _FX_HEAVY:
+		var t := blend
+		return Color(
+			base.r + (C_FLASH.r - base.r) * t,
+			base.g + (C_FLASH.g - base.g) * t,
+			base.b + (C_FLASH.b - base.b) * t,
+			base.a)
+	if fx == _FX_RAPID:
+		var t := blend
+		return Color(
+			base.r + (1.0 - base.r) * t,
+			base.g + (1.0 - base.g) * t,
+			base.b + (1.0 - base.b) * t,
+			base.a)
+	# LONG — saturated team hue. Lift channels by +0.10, clamp.
+	return Color(
+		minf(base.r + 0.10, 1.0),
+		minf(base.g + 0.10, 1.0),
+		minf(base.b + 0.10, 1.0),
+		base.a)
+
+
+# Impact-tier explosion for missile/torpedo hits. Smaller and shorter than the
+# unit-death tiers; no debris on missile, light debris on torpedo. `kind` is
+# "missile" or "torpedo".
+func _spawn_impact_explosion(pos: Vector2, kind: String) -> void:
+	var life: float
+	var scale: float
+	var debris: Array = []
+	if kind == "torpedo":
+		life = 0.50
+		scale = 1.10
+		# Light debris — 3 short arcs. Smaller spread than a capital kill.
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		for i in 3:
+			var a: float = rng.randf() * TAU
+			var d: float = scale * (16.0 + rng.randf() * 6.0)
+			debris.append(Vector2(cos(a), sin(a)) * d)
+	else:
+		life = 0.30
+		scale = 0.85
+	_explosions.append({
+		"pos": pos,
+		"ttl": life,
+		"life": life,
+		"scale": scale,
+		"capital": false,
+		"debris": debris,
+		"kind": kind,    # "missile" / "torpedo" routes to impact-tier rendering
+	})
+
+
 func _spawn_explosion(unit: TUnit) -> void:
 	# Geometry mirrors SVG §6 F4/F5 — radii are baked into _draw_world(); the
 	# `scale` factor converts SVG units → in-game pixels (≈2×, as elsewhere).
@@ -5597,6 +6331,7 @@ func _spawn_explosion(unit: TUnit) -> void:
 		"scale": scale,
 		"capital": capital,
 		"debris": debris,
+		"kind": "death",
 	})
 
 
@@ -5662,6 +6397,7 @@ func _apply_weapon_variants(u: TUnit, wd: WingData) -> void:
 		w["bias_fighter"] = float(w["bias_fighter"]) * float(v.get("bias_fighter_mul", 1.0))
 		w["torpedo_turn_mul"] = float(w.get("torpedo_turn_mul", 1.0)) * float(v.get("torpedo_turn_mul", 1.0))
 		w["variant_id"] = String(v["id"])
+		w["slot_class"] = slot_class
 
 
 func _find_variant(variants: Array, vid: String) -> Dictionary:
@@ -5751,14 +6487,15 @@ func _apply_wing_perks(u: TUnit) -> void:
 func _apply_enemy_wing_perks(u: TUnit, rng: RandomNumberGenerator) -> void:
 	if not u.is_wing or u.team != 1:
 		return
-	var tier: int = WarStateManager.supply_tier
-	var n_perks: int = 0
-	match tier:
-		4: n_perks = 0
-		3: n_perks = 1 if rng.randf() < 0.30 else 0
-		2: n_perks = 1
-		1: n_perks = 1 + (1 if rng.randf() < 0.50 else 0)
-		_: n_perks = 0
+	# Pull tier-driven knobs from the cached tuning dict (built once in _ready
+	# from WarStateManager.supply_tier). Same ladder as before; centralising
+	# the numbers means a future balance pass tweaks _enemy_ai_tuning() alone.
+	var n_charges: int = _roll_tier_count(_ai_tuning.get("charge_grants", []), rng)
+	for _i in n_charges:
+		match u.unit_type:
+			"FIGHTER":        u.splits_charges += 1
+			"HEAVY_FIGHTER":  u.dive_charges   += 1
+	var n_perks: int = _roll_tier_count(_ai_tuning.get("perk_grants", []), rng)
 	if n_perks <= 0:
 		return
 	# Build the airframe-eligible perk pool. Capital-killer perks (HUNTER) are
@@ -5793,6 +6530,44 @@ func _apply_enemy_wing_perks(u: TUnit, rng: RandomNumberGenerator) -> void:
 			"VETERAN":
 				u.perk_veteran      = true
 				u.cannon_hit_bonus += 0.15
+
+
+# Tier→tuning. Centralises every numeric knob that varies with the player's
+# supply_tier so a balance pass dials a single function. Today only the
+# charge-grant and perk-grant ladders are tier-driven; other tier-invariant
+# numbers (Split-S cooldown, RTB thresholds, focus cadence) stay as named
+# global consts. Each tier-varying entry is encoded as a length-3 array:
+#   [base_count, bonus_chance, bonus_count]
+# Total granted = base_count + (1 if randf() < bonus_chance else 0) * bonus_count.
+# This collapses the prior 4-arm `match` into data + one roll helper.
+func _enemy_ai_tuning(tier: int) -> Dictionary:
+	# supply_tier 4 (player winning) → conscripts; tier 1 (player losing) →
+	# seasoned veterans. tier defaults to 2 if WarStateManager returns 0/garbage.
+	var t: int = clampi(tier, 1, 4)
+	# (base, bonus_chance, bonus_count): tier 4 stock; tier 3 30% chance of 1;
+	# tier 2 always 1; tier 1 always 1 plus 50% chance of a 2nd.
+	var grants_ladder: Dictionary = {
+		4: [0, 0.0, 0],
+		3: [0, 0.30, 1],
+		2: [1, 0.0, 0],
+		1: [1, 0.50, 1],
+	}
+	return {
+		"tier":          t,
+		"charge_grants": grants_ladder[t],
+		"perk_grants":   grants_ladder[t],
+	}
+
+
+# Resolve a (base, bonus_chance, bonus_count) tuple from _enemy_ai_tuning into
+# a final integer count for this wing. Returns 0 for an empty / malformed tuple.
+func _roll_tier_count(t: Array, rng: RandomNumberGenerator) -> int:
+	if t.size() < 3:
+		return 0
+	var n: int = int(t[0])
+	if rng.randf() < float(t[1]):
+		n += int(t[2])
+	return n
 
 
 # Capital captain perks. Applied at spawn for capital wings (FRIGATE/DESTROYER/
@@ -6474,19 +7249,22 @@ func _draw_asteroid_field(h: Dictionary) -> void:
 		var a0 := TAU * float(k) / float(dash_n)
 		var a1 := TAU * float(k + 1) / float(dash_n)
 		draw_arc(csp, radius * cam_zoom, a0, a1, 3, rim, 1.0)
-	# Individual asteroid blips — flat ochre dots
-	var rock_col      := Color(0.70, 0.58, 0.38, 0.95)
-	var rock_dim      := Color(0.50, 0.42, 0.28, 0.85)
-	for r in h["rocks"]:
-		var rp: Vector2 = center + (r["off"] as Vector2)
-		var rsp := w2s(rp)
-		# Skip rocks well outside the screen
-		if rsp.x < -8.0 or rsp.x > 1288.0 or rsp.y < -8.0 or rsp.y > 728.0:
-			continue
-		var rad: float = float(r["r"]) * cam_zoom
-		draw_circle(rsp, rad, rock_col)
-		# Tiny shadow dot offset by 1 px gives the field a textured look
-		draw_circle(rsp + Vector2(0.6, 0.6), maxf(0.5, rad * 0.55), rock_dim)
+	# Individual asteroid blips — flat ochre dots. Each field can carry dozens
+	# of rocks; at strategic zoom they collapse to a single-pixel cluster, so
+	# skip the per-rock pass and rely on the rim arc above to read the field.
+	if cam_zoom >= LOW_ZOOM_GATE:
+		var rock_col      := Color(0.70, 0.58, 0.38, 0.95)
+		var rock_dim      := Color(0.50, 0.42, 0.28, 0.85)
+		for r in h["rocks"]:
+			var rp: Vector2 = center + (r["off"] as Vector2)
+			var rsp := w2s(rp)
+			# Skip rocks well outside the screen
+			if rsp.x < -8.0 or rsp.x > 1288.0 or rsp.y < -8.0 or rsp.y > 728.0:
+				continue
+			var rad: float = float(r["r"]) * cam_zoom
+			draw_circle(rsp, rad, rock_col)
+			# Tiny shadow dot offset by 1 px gives the field a textured look
+			draw_circle(rsp + Vector2(0.6, 0.6), maxf(0.5, rad * 0.55), rock_dim)
 	# Centre tag
 	if cam_zoom >= 0.4:
 		draw_string(ThemeDB.fallback_font, csp + Vector2(-22, -radius * cam_zoom - 6),
@@ -6552,6 +7330,15 @@ func _draw_unit(unit: TUnit) -> void:
 	if unit.is_primary_target and unit.hull > 0.0:
 		var pr: float = 22.0 + float(abs(sin(_pulse * 1.5))) * 4.0
 		draw_arc(sp, pr, 0.0, TAU, 32, Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, 0.55), 1.2)
+
+	# Focus broker pulse — a short-lived ring on the friendly wing the enemy
+	# focus broker has just flipped to. The single highest-leverage tell that
+	# enemy AI coordination is happening; without it the broker is invisible.
+	if unit.team == 0 and unit.hull > 0.0 and unit.focus_pulse_until > _mission_time:
+		var t: float = (unit.focus_pulse_until - _mission_time) / FOCUS_PULSE_DURATION
+		t = clampf(t, 0.0, 1.0)
+		var fr: float = 18.0 + (1.0 - t) * 16.0
+		draw_arc(sp, fr, 0.0, TAU, 32, Color(C_DANGER.r, C_DANGER.g, C_DANGER.b, t * 0.85), 1.6)
 
 	# Shape dispatch
 	if unit.unit_type == "transport":

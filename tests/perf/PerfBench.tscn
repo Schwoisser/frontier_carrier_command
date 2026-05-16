@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://perf_bench"]
+
+[ext_resource type="Script" path="res://tests/perf/PerfBench.gd" id="1"]
+
+[node name="PerfBench" type="Node"]
+script = ExtResource("1")

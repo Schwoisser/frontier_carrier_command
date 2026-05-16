@@ -116,7 +116,7 @@ Every spawned unit (wing, capital, station, enemy) populates its `weapons: Array
 
 `WING_SLOT_CLASS` (`Weapons.gd`) declares which class each hardpoint accepts, in the same order as `WEAPONS_TABLE`. Each class has 1 stock variant (cost 0, all multipliers 1.0) plus 2 paid variants in `WEAPON_VARIANTS`. Variants overlay multiplicative tweaks: `range_mul`, `cd_mul`, `damage_mul`, optional `bias_capital_mul` / `bias_fighter_mul`. Stock variants are free; non-stock variants unlock once globally per `(slot_class, variant_id)` into `GameManager.owned_variants`, then equip freely.
 
-Variants are applied at spawn in `_apply_weapon_variants` (player wings only — enemies always fly stock).
+Variants are applied at spawn in `_apply_weapon_variants` (player wings only — enemies always fly stock). The same function stamps `variant_id` and `slot_class` onto each hardpoint dict so the render layer can give each variant a distinct in-flight tell (warm/long/rapid roles, cannon class width). Visual mapping lives entirely in `TacticalView.gd` — see `rendering.md` § Weapon FX.
 
 | Class | Used by | Tier role |
 |---|---|---|
@@ -151,6 +151,8 @@ If the attacker dies mid-flight, projectile impact rolls through `_roll_damage_s
 - **Agile** (`RAPID_TORP` 2.2×, `CAP_PLASMA_T` 2.2×) — lighter warhead, tight homing. Chases small fast capitals (frigate, destroyer) that veer wide of a stock shot.
 
 **Torpedo hit radius** scales with target size via `_torpedo_hit_radius`: carrier 48, cruiser 40, support carrier 38, destroyer 32, frigate 26, station 42, escort target 30, small craft 14. Torpedoes hit reliably vs capitals; small craft can still dodge.
+
+**Impact explosions.** Confirmed missile / torpedo impacts spawn a small impact-tier burst at the impact point — distinct from unit-death explosions. Fires regardless of damage (VETERAN_CREW absorb still shows the burst; the impact happened, the damage didn't). Dodged projectiles (evasion roll succeeds) are consumed silently. See `rendering.md` § Projectile Impact Explosions for the visual tiers.
 
 All constants live at the top of `Weapons.gd`.
 

@@ -56,6 +56,36 @@ Color constants live near the top of `TacticalView.gd` as `C_*`. Full palette:
 
 The radar palette is intentionally limited — when adding a new visual element, prefer reusing an existing `C_*` over introducing a new color. New palette entries belong in `SPRITES.md` first, then mirror into `TacticalView.gd`.
 
+## Weapon FX — Variant Differentiation
+
+Per-weapon variant visuals (cannon tracer width / projectile head + trail) are clustered into three **roles** so 30 variants don't require 30 silhouettes. Role data lives in `TacticalView.gd` (`_VARIANT_ROLE`, `_FX_HEAVY` / `_FX_LONG` / `_FX_RAPID`) — **not** in `Weapons.gd`. The combat designer's source of truth stays free of color/width concerns; visuals are a render-layer mapping.
+
+| Role  | Look                                                 | Variants (sample) |
+|-------|------------------------------------------------------|-------------------|
+| HEAVY | Warm tint (blend toward `C_FLASH`), bigger head, shorter brighter trail, thicker tracer | `AP_LASER`, `PLASMA`, `FUSION`, `CLUSTER`, `PLASMA_TORP`, `PLASMA_BAT`, `HVY_PLASMA`, `CAP_CLUSTER` |
+| LONG  | Brighter team hue (channels lifted), longer thinner trail, thinner sharper tracer | `RAILGUN`, `MASS_DRIVER`, `LR_MISSILE`, `LB_DUAL`, `LR_RAILGUN`, `SPINAL_MOUNT`, `CAP_LR`, `CAP_TORP_LR` |
+| RAPID | Lifted toward white, smaller head, shorter trail, wider tracer (spread feel) | `GATLING`, `RAPID_TORP`, `FLAK_BURST`, `CAP_PLASMA_T` |
+
+Stock variants (`AUTO_CANNON`, `STD_MISSILE`, `HEAVY_TORP`, etc.) carry no role entry — they render team-coloured with the legacy geometry as a baseline read.
+
+**Cannon base tracer width** is keyed off slot class (`_CANNON_BASE_WIDTH`), so heavier mounts read thicker before any variant overlay: L_CANNON 1.0 → M 1.3 → H 1.6; CAP_LIGHT 1.4 → CAP_MED 1.8 → CAP_HEAVY 2.2. Role `width_mul` (HEAVY 1.45, LONG 0.80, RAPID 1.30) layers on top — so a Cruiser Heavy Plasma broadside lands at ~3.2 px while a Destroyer Long-Range Railgun line slugs at ~1.4 px. Enemy weapons (no `variant_id` baked) fall through to 1.0 px team-coloured tracers.
+
+**Data plumbing** — `_apply_weapon_variants` (`TacticalView.gd`) stamps both `w["variant_id"]` and `w["slot_class"]` onto each hardpoint at wing spawn. `_spawn_projectile` propagates `variant_id` onto the projectile dict; the render path in `_draw_world` calls `_variant_fx(variant_id)` to pull the role overlay, then `_variant_tint(team_col, fx)` to recolour the base.
+
+## Projectile Impact Explosions
+
+Three explosion tiers, dispatched in `_draw_world` on `e.kind`:
+
+| Kind        | Life   | Scale | Rings              | Debris |
+|-------------|--------|-------|--------------------|--------|
+| `missile`   | 0.30 s | 0.85  | 1 (amber + cream core) | none |
+| `torpedo`   | 0.50 s | 1.10  | 2 (warn + amber + cream core) | 3 short arcs |
+| `death`     | 0.55 / 0.85 s | 1.5 / 1.7 | small-craft / capital F4/F5 layout | 0 / 6 debris |
+
+`death` is the legacy unit-kill tier (capital vs small craft branches on `e.capital`). Impact tiers fire from `_advance_projectiles` immediately on confirmed impact — independent of whether the damage roll lands (VETERAN_CREW absorb still shows the burst; the impact happened, the damage didn't). Dodged projectiles (evasion roll succeeds) are consumed silently with no explosion.
+
+Spawn via `_spawn_impact_explosion(pos, kind)` for impact tiers, `_spawn_explosion(unit)` for unit deaths. Both write to the shared `_explosions` array; the render branch in `_draw_world` does the dispatch.
+
 ## Common Pitfalls
 
 - **`draw_colored_polygon(pts, color)` takes a single `Color`, not `PackedColorArray`.** Passing an array yields a runtime cast error in GDScript. (See also `conventions.md`.)
