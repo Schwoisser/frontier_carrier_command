@@ -153,7 +153,11 @@ func _is_exempt(idx: int) -> bool:
 
 # Apply mission kill totals to the sector's enemy_fleet, floored at zero.
 # Called by GameManager.return_to_base before tick().
-func apply_mission_kills(sector_idx: int, killed: Dictionary) -> void:
+# eval_flip=false records casualties to the roster but defers the flip eval —
+# used by flip-suppressed missions (DEFEND/RELIEVE/BATTLE/STRIKE/CARRIER_STRIKE)
+# so the actively-fought sector can't flip mid-fight; the caller runs one
+# _evaluate_flip at mission resolution / abandon instead.
+func apply_mission_kills(sector_idx: int, killed: Dictionary, eval_flip: bool = true) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size():
 		return
 	var s: SectorData = sectors[sector_idx]
@@ -162,12 +166,13 @@ func apply_mission_kills(sector_idx: int, killed: Dictionary) -> void:
 		var lost: int = int(killed[k])
 		s.enemy_fleet[k] = maxi(0, have - lost)
 	s.recompute_strength()
-	_evaluate_flip(sector_idx)
+	if eval_flip:
+		_evaluate_flip(sector_idx)
 
 
 # Apply friendly NPC capital losses (from BATTLE missions) to the sector's
-# friendly_fleet. Mirror of apply_mission_kills.
-func apply_friendly_losses(sector_idx: int, killed: Dictionary) -> void:
+# friendly_fleet. Mirror of apply_mission_kills (incl. the eval_flip defer).
+func apply_friendly_losses(sector_idx: int, killed: Dictionary, eval_flip: bool = true) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size():
 		return
 	var s: SectorData = sectors[sector_idx]
@@ -176,6 +181,16 @@ func apply_friendly_losses(sector_idx: int, killed: Dictionary) -> void:
 		var lost: int = int(killed[k])
 		s.friendly_fleet[k] = maxi(0, have - lost)
 	s.recompute_strength()
+	if eval_flip:
+		_evaluate_flip(sector_idx)
+
+
+# Run a flip evaluation on a sector on demand — used by flip-suppressed missions
+# to settle the occupied sector's control once, at resolution/abandon, after the
+# casualty ledger has been applied with eval_flip=false during the fight.
+func evaluate_flip_now(sector_idx: int) -> void:
+	if sector_idx < 0 or sector_idx >= sectors.size():
+		return
 	_evaluate_flip(sector_idx)
 
 

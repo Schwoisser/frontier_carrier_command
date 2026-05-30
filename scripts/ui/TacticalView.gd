@@ -595,6 +595,9 @@ class TUnit:
 	# CARRIER_STRIKE — primary enemy carrier "jumping out" timer.
 	var jump_out_threshold_triggered: bool  = false
 	var jump_out_until:               float = -1.0
+	# _mission_time of the last damage taken — drives the CARRIER_STRIKE jump-out
+	# freeze (the countdown holds while the carrier is under sustained fire).
+	var last_damaged_mission_time:    float = -100.0
 	# STRIKE posture state — only meaningful on the primary target of a STRIKE
 	# mission. strike_posture mirrors MissionData.archetype (0 ADVANCE,
 	# 1 REPAIRING, 2 WITHDRAWING). strike_jump_out is the world-space exit
@@ -605,6 +608,11 @@ class TUnit:
 	var strike_jump_out:      Vector2 = Vector2.ZERO
 	var strike_runner:        bool  = false
 	var strike_crippled:      bool  = false
+	# WITHDRAWING posture: armed but not yet running — holds station until a
+	# player unit closes within STRIKE_CONTACT_RADIUS, then latches strike_runner.
+	var strike_armed_runner:  bool  = false
+	# REPAIRING posture: self-repair deferred until first contact.
+	var strike_repair_armed:  bool  = false
 
 	# Frigate Point-Defense Surge — capital ability. Spent via KEY_G; sets
 	# surge_until = _mission_time + CAP_SURGE_DURATION. While active every
@@ -669,6 +677,12 @@ var _selected_id     := -1      # selected wing id
 var _pulse        := 0.0
 var _paused       := false
 var _mission_time := 0.0    # seconds since mission start (paused with _paused)
+# Mechanism A (contact-gating): _mission_time at which the live mission first
+# "went hot" (a team-0 unit reached the engagement). -1 = not yet engaged.
+# Wave / reinforcement / fail schedules count from here, not from sector-load,
+# so the 8x-map approach cruise doesn't burn the mission's clock. Reset per
+# sector load. Session-only, not persisted.
+var _mission_engaged_time := -1.0
 
 # Movement time-acceleration (player fast-forward). Scales ONLY unit movement
 # (position / accel / turn / hazard pushback) — combat timing, projectiles,
@@ -742,19 +756,29 @@ const PHANTOM_VEIL_SPEED_MUL := 1.4
 # seconds the mission resolves as partial success (carrier escapes).
 const CARRIER_JUMP_THRESHOLD := 0.40
 const CARRIER_JUMP_DURATION  := 50.0
+# Jump-out countdown freezes while the carrier took damage within this many
+# seconds (sustained fire holds the window open — see _tick_carrier_strike_jump_out).
+const CARRIER_JUMP_FIRE_GRACE := 1.5
 
-# CARRIER_STRIKE reinforcement-wave schedule — at each mission_time entry,
-# spawn a small enemy reinforcement (1 destroyer + 2 frigates) at a
-# flanking jump point on the right edge of the arena.
-const CARRIER_STRIKE_REINFORCEMENT_TIMES: Array[float] = [60.0, 150.0]
+# CARRIER_STRIKE reinforcement-wave schedule — SECONDS AFTER FIRST CONTACT
+# (Mechanism A), not seconds after sector-load: on the 8x map the approach
+# cruise would otherwise spend both waves before the player engages. At each
+# entry, spawn a small enemy reinforcement (1 destroyer + 2 frigates) on a
+# flank offset from the player cluster so it threatens the brawl.
+const CARRIER_STRIKE_REINFORCEMENT_TIMES: Array[float] = [45.0, 120.0]
 
 # STRIKE mission posture / escape mechanic. See docs/strategic-layer.md
 # § Mission Types #5.
 const STRIKE_REPAIR_ESCORT_RANGE := 600.0
-const STRIKE_WITHDRAW_SPEED_MUL  := 1.2
-const STRIKE_ESCAPE_HULL         := 0.30
+const STRIKE_WITHDRAW_SPEED_MUL  := 1.35  # runner is a real threat once it starts
+const STRIKE_ESCAPE_HULL         := 0.25  # kill window isn't razor-thin on the open map
 const STRIKE_JUMP_OUT_X          := 285.0   # distance from far edge → escape
 const STRIKE_FAIL_X              := 570.0   # WITHDRAWING fail boundary
+# WITHDRAWING / REPAIRING activate on first contact (Mechanism A), not at spawn:
+# the runner holds station until a player unit closes within this radius, then
+# bolts; the repairer's self-repair likewise starts on contact (so the long
+# approach can't heal it to full). The 220 px detect_range is too small to gate on.
+const STRIKE_CONTACT_RADIUS      := 2500.0
 
 # Frigate Point-Defense Surge — duration and CD multiplier. While active every
 # hardpoint cycles at CAP_SURGE_CD_MUL of base cd_max (lower = faster) and the
@@ -924,6 +948,16 @@ const _RELIEVE_CRITICAL_RANK := {
 	"frigate":         1,
 }
 
+# RELIEVE geometry / pacing (Hybrid pull-left + arrival-gated fail clock).
+const RELIEVE_ALLY_STANDOFF  := 2200.0  # ally line offset ahead of carrier arrival
+const RELIEVE_RELIEF_RANGE   := 2500.0  # carrier-to-ally distance that marks "relief reached"
+const RELIEVE_GRACE_SECONDS  := 35.0    # fail clock can't trip before this (sim-time) even if unreached
+const RELIEVE_PRE_ARRIVAL_DR := 0.4     # incoming-damage mult on NPC allies until relief reached
+# True once the carrier has reached the relief engagement (or the grace elapsed).
+# Until then the all-allies-dead fail is suppressed and allies take reduced
+# damage, so the 25%-hull critical ally survives the (now short) approach.
+var _relieve_relief_reached := false
+
 # Friendly NPC capital losses during BATTLE missions — reported back via
 # GameManager so the sector's friendly_fleet decrements like enemy kills do.
 var _friendly_killed_by_class: Dictionary = {
@@ -1005,7 +1039,11 @@ var _wave_data:         Array  = []
 var _wave_num:          int    = 0
 var _wave_timer:        float  = 0.0
 var _all_waves_spawned: bool   = false
-const WAVE_INTERVAL := 28.0
+const WAVE_INTERVAL := 45.0   # stretched for the 8x map so the player can rotate the defence
+# DEFEND geometry / pacing (Hybrid pull-left + Mechanism A first-wave gate).
+const DEFEND_BASTION_AX  := 0.32   # station anchor as a fraction of WORLD_W
+const DEFEND_WAVE_CEILING := 45.0  # waves arm by this _mission_time even if the carrier never closes
+const DEFEND_WAVE_STANDOFF := 3600.0  # wave jump-in distance from the bastion
 
 # DEFEND depots — 2-3 supply depots scattered near the station. Lose if
 # more than half are destroyed (station death is also a fail). Boss wave
@@ -1034,6 +1072,7 @@ var _resupply_transport_ids: Array[int] = []
 var _resupply_delivered: int = 0
 var _resupply_lost: int = 0
 const RESUPPLY_CONVOY_SIZE := 3
+const RESUPPLY_LANE_END_FRAC := 0.42   # convoy destination as a fraction of WORLD_W (shortened lane)
 
 # INTERCEPT — enemy frigate probe heading for the friendly border. Each frigate
 # spawns with ai_state == "probe" and steers toward a left-edge waypoint while
@@ -1047,6 +1086,10 @@ var _intercept_initial: int = 0
 var _intercept_escaped: int = 0
 var _intercept_border_sector: int = -1
 var _intercept_outcome_tier: int = -1
+# Probes killed forward (x > WORLD_W*0.5) — gates the tier-3 reinforcement bonus
+# so forward-deploying (committing wings to intercept mid-map) is rewarded over
+# passively camping the goal line. Reset per sector load.
+var _intercept_forward_kills: int = 0
 const INTERCEPT_ESCAPE_DIST := 100.0
 
 # RECON scan nodes — array of dicts {center, radius, progress, done}
@@ -1473,11 +1516,16 @@ func _process(delta: float) -> void:
 
 	# DEFEND wave timer — mission-only ticker; hard-stops once the mission
 	# resolves so a dismissed-debrief player isn't fed fresh DEFEND waves.
+	# Mechanism A: the first wave is gated on the carrier reaching the bastion
+	# (_mission_engaged_time, set by _mission_contact's station test) so the 8x-map
+	# approach doesn't burn waves before the player arrives — with a wall-clock
+	# ceiling so a player who never closes is still eventually pressured.
 	if _mission_state == "active" and not _all_waves_spawned and not _wave_data.is_empty():
-		_wave_timer -= delta
-		if _wave_timer <= 0.0:
-			_wave_timer = WAVE_INTERVAL
-			_spawn_next_wave()
+		if _mission_engaged_time >= 0.0 or _mission_time >= DEFEND_WAVE_CEILING:
+			_wave_timer -= delta
+			if _wave_timer <= 0.0:
+				_wave_timer = WAVE_INTERVAL
+				_spawn_next_wave()
 
 	# RECON scan progress (multi-node) — mission-only ticker; hard-stops on
 	# resolution so nodes can't be scanned after the objective is over.
@@ -4311,6 +4359,11 @@ func _load_sector(dest_idx: int) -> void:
 		GameManager.clear_designation()
 	else:
 		_mission = null
+	# Mechanism A: a fresh sector starts "cold" — contact-gated schedules wait
+	# for the carrier/wings to reach the engagement.
+	_mission_engaged_time = -1.0
+	_relieve_relief_reached = false
+	_intercept_forward_kills = 0
 	_ai_tuning = _enemy_ai_tuning(WarStateManager.supply_tier)
 
 	_spawn_sector_contents()
@@ -4377,6 +4430,17 @@ func _begin_jump(neighbor_idx: int) -> void:
 		return
 	if GameManager.fuel < JUMP_FUEL_COST:
 		return
+	# RECON bank-on-jump (Hybrid rework): leaving the sector is the natural
+	# "done here" action, so bank whatever nodes were scanned instead of forcing
+	# a ~10k-px RTB to the exit JP + RETREAT. Tier 3 already auto-ended; this
+	# covers tiers 1/2/0. Applies score + intel inline (no debrief — jumping
+	# forfeits it); _load_sector resets _mission/_mission_state on arrival.
+	if _mission != null and _mission_state == "active" \
+			and _mission.mission_type == MissionData.MissionType.RECON:
+		_mission.outcome_tier = _nodes_done()
+		_resolve_mission_consequences()
+		_notif("RECON BANKED — %d/3 NODES" % _nodes_done(), 3.0)
+
 	_jumping = true
 	_apply_jump_cost()
 	# Departure FX at the carrier's current position before the sector unloads.
@@ -4467,21 +4531,59 @@ func _reset_kill_ledgers() -> void:
 	_war_flush_timer = 0.0
 
 
+# Per-mission flip policy (Mechanism B). True for missions where letting the
+# actively-fought sector flip mid-fight makes the debrief banner disagree with
+# the persisted control state. For these, casualties still stream to the roster
+# but the flip eval is deferred to resolution / abandon (see _settle_occupied_flip).
+# SWEEP / INTERCEPT deliberately KEEP mid-fight flips (screen-clearing softens
+# the sector on-theme) and are surfaced via the war-tick chip stack.
+func _flip_suppressed_for_mission() -> bool:
+	if _mission == null or _mission_state != "active":
+		return false
+	match _mission.mission_type:
+		MissionData.MissionType.DEFEND, \
+		MissionData.MissionType.RELIEVE, \
+		MissionData.MissionType.BATTLE, \
+		MissionData.MissionType.STRIKE, \
+		MissionData.MissionType.CARRIER_STRIKE:
+			return true
+		_:
+			return false
+
+
+# Settle the occupied sector's control once, after a flip-suppressed mission
+# resolves or is abandoned. Drains any pending ledger (loss-applying, no flip)
+# then runs a single flip eval from the final rosters, so abandonment correctly
+# surrenders the sector and a win correctly holds it.
+func _settle_occupied_flip() -> void:
+	if _current_sector_idx < 0:
+		return
+	if not _pending_war_kills.is_empty():
+		WarStateManager.apply_mission_kills(_current_sector_idx, _pending_war_kills, false)
+		_pending_war_kills.clear()
+	if not _pending_war_losses.is_empty():
+		WarStateManager.apply_friendly_losses(_current_sector_idx, _pending_war_losses, false)
+		_pending_war_losses.clear()
+	WarStateManager.evaluate_flip_now(_current_sector_idx)
+
+
 # Flush the streaming war-feedback ledgers to the CURRENT sector (Part 4,
 # decision #2). Applies the un-flushed capital deaths to enemy_fleet /
-# friendly_fleet directly — each call runs WarStateManager._evaluate_flip, so the
-# occupied sector can thin and flip mid-fight even though _is_exempt keeps the
-# GLOBAL production / flip-away pass off it. Clears the pending dicts after.
+# friendly_fleet directly. For non-suppressed missions each call runs
+# WarStateManager._evaluate_flip, so the occupied sector can thin and flip
+# mid-fight (SWEEP / INTERCEPT / ambient). Flip-suppressed missions record the
+# roster change but defer the flip to _settle_occupied_flip. Clears pending after.
 func _flush_pending_kills() -> void:
 	if _current_sector_idx < 0:
 		_pending_war_kills.clear()
 		_pending_war_losses.clear()
 		return
+	var do_flip := not _flip_suppressed_for_mission()
 	if not _pending_war_kills.is_empty():
-		WarStateManager.apply_mission_kills(_current_sector_idx, _pending_war_kills)
+		WarStateManager.apply_mission_kills(_current_sector_idx, _pending_war_kills, do_flip)
 		_pending_war_kills.clear()
 	if not _pending_war_losses.is_empty():
-		WarStateManager.apply_friendly_losses(_current_sector_idx, _pending_war_losses)
+		WarStateManager.apply_friendly_losses(_current_sector_idx, _pending_war_losses, do_flip)
 		_pending_war_losses.clear()
 
 
@@ -4737,7 +4839,16 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 	# kill instead of falling back to patrol.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 42))
+	# Anchor (Hybrid pull-left rework). CARRIER_STRIKE keeps the deep far-edge
+	# anchor (the carrier is the prize, it's a push into enemy depth). STRIKE pulls
+	# left so (a) the approach cruise is ~10.9k px not ~16.7k, and (b) there's real
+	# room between the spawn and the far-edge escape line for a catchable chase —
+	# WITHDRAWING starts mid-map (it's already breaking contact), ADVANCE/REPAIRING
+	# anchor a bit deeper. Without this, the escape line sat ~1.4k px from spawn and
+	# any runner cleared it before the player (16.7k px away) could intercept.
 	var cx := WORLD_W - 1700.0
+	if _mission and _mission.mission_type == MissionData.MissionType.STRIKE:
+		cx = WORLD_W * 0.50 if _mission.archetype == 2 else WORLD_W * 0.62
 	var cy := WORLD_H * 0.5
 	var primary_set := false
 
@@ -4781,21 +4892,19 @@ func _apply_strike_posture(primary: TUnit) -> void:
 	primary.strike_posture  = _mission.archetype
 	match _mission.archetype:
 		1:
-			# REPAIRING — primary anchored at spawn; passive self-repair via
-			# the existing perk_damage_control plumbing (CAP_REPAIR_RATE = 0.4
-			# hull/sec). Sets speed=0 so _capital_ai_step's speed-zero branch
-			# fires, keeping the hull stationary while it still rotates to
-			# face the nearest threat. Escorts handled in pursue/attack as
-			# normal — they orbit close because they spawn close (escort
-			# spread x-offsets in _spawn_enemy_fleet are within
-			# STRIKE_REPAIR_ESCORT_RANGE of the anchored primary).
+			# REPAIRING — primary anchored at spawn (speed=0 → _capital_ai_step's
+			# speed-zero branch keeps it stationary while still facing threats).
+			# Self-repair is DEFERRED to first contact (strike_repair_armed): on the
+			# 8x map the long approach would otherwise heal it to full before you
+			# arrive, inverting the "strike before repairs complete" fiction. Escorts
+			# orbit close (spawn within STRIKE_REPAIR_ESCORT_RANGE of the anchor).
 			primary.speed = 0.0
-			primary.perk_damage_control = true
+			primary.strike_repair_armed = true
 		2:
-			# WITHDRAWING — primary heads for the far edge at boosted speed.
-			# Force ai_state to a runner branch handled in _move_enemy.
-			primary.speed_mul = STRIKE_WITHDRAW_SPEED_MUL
-			primary.strike_runner = true
+			# WITHDRAWING — armed but holding. It does NOT bolt at spawn (that made
+			# it an auto-escape on the 8x map). It waits until a player unit closes
+			# within STRIKE_CONTACT_RADIUS, then latches the run (see _check_mission).
+			primary.strike_armed_runner = true
 		_:
 			# ADVANCE — default; _make_aggressive already set ai_state to
 			# "advance". Nothing extra to do.
@@ -5122,11 +5231,15 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 				cos(unit.patrol_angle), sin(unit.patrol_angle)
 			) * unit.patrol_radius
 			_steer_toward(unit, lurk_dest, delta)
-			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			# Acquire at a felt range (floor ≥ SWEEP_AMBUSH_ACQUIRE), not knife
+			# distance, so the spring reads on the 8x map and survives large
+			# per-frame steps under time-acceleration.
+			var acq := maxf(unit.detect_range, SWEEP_AMBUSH_ACQUIRE)
+			var seen := _nearest_in_range(unit.position, enemy_team, acq)
 			if seen:
-				_make_aggressive(unit)
-				unit.ai_state = "pursue"
-				unit.target_id = seen.id
+				# Spring the whole nest at once: wake every co-nebula ambusher so
+				# the trap reads as one dramatic beat, not a staggered trickle.
+				_wake_co_nebula_ambushers(unit, seen.id)
 
 		"hunt":
 			# Repath every SEARCH_REPATH_INTERVAL toward the nearest opposing
@@ -6853,7 +6966,16 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 		dmg = 0.0
 	# Per-defender incoming damage scalar (e.g. fortified DEFEND station).
 	dmg *= defender.hull_damage_mul
+	# RELIEVE pre-arrival shield (Mechanism A): allied NPC capitals take reduced
+	# damage until the carrier reaches the relief, so the wounded line (esp. the
+	# 25%-hull critical ally) survives the short approach instead of evaporating
+	# on the first frame. Lifts the instant relief is reached.
+	if defender.is_npc_capital and not _relieve_relief_reached \
+			and _mission and _mission.mission_type == MissionData.MissionType.RELIEVE:
+		dmg *= RELIEVE_PRE_ARRIVAL_DR
 	defender.hull -= dmg
+	if dmg > 0.0:
+		defender.last_damaged_mission_time = _mission_time
 	_flashes.append({"pos": defender.position, "ttl": 0.28})
 	if defender.is_carrier and defender.team == 0:
 		_carrier_hit_flash = maxf(_carrier_hit_flash, 0.45)
@@ -6882,6 +7004,12 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 		defender.hull = 0.0
 		attacker.kills += 1
 		_spawn_explosion(defender)
+		# INTERCEPT: count probes killed forward (deep half of the map) — gates
+		# the tier-3 reinforcement bonus toward forward-deploying, not camping.
+		if defender.team == 1 and _mission \
+				and _mission.mission_type == MissionData.MissionType.INTERCEPT \
+				and defender.position.x > WORLD_W * 0.5:
+			_intercept_forward_kills += 1
 		if defender.team == 1 and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
 			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
 			_enemy_killed_by_class[k] = int(_enemy_killed_by_class[k]) + 1
@@ -7674,9 +7802,14 @@ func _wing_is_dry(wing: TUnit) -> bool:
 # ---------------------------------------------------------------------------
 
 func _end_mission(label: String, success: bool) -> void:
+	# Mechanism B: capture flip-suppression while the mission is still "active",
+	# then settle the occupied sector's control once from the final rosters.
+	var was_flip_suppressed := _flip_suppressed_for_mission()
 	_mission_state = "success" if success else "failure"
 	_end_label     = label
 	_end_timer     = 2.8
+	if was_flip_suppressed:
+		_settle_occupied_flip()
 	print("[Tactical] %s" % label)
 	if success:
 		SoundManager.success()
@@ -7697,6 +7830,14 @@ func _tick_carrier_strike_jump_out(carrier: TUnit) -> void:
 		carrier.jump_out_until = _mission_time + CARRIER_JUMP_DURATION
 		_notif("ENEMY CARRIER CHARGING JUMP DRIVE", 3.0)
 		SoundManager.wave_alarm()
+	# Freeze the countdown while the carrier is under sustained fire from in-range
+	# player wings (Mechanism A rework): pushing the deadline forward by the frame
+	# delta cancels _mission_time's advance, so the window only burns down when the
+	# player lets up. Reads as "it escapes only if you stop shooting it."
+	if carrier.jump_out_threshold_triggered \
+			and carrier.jump_out_until > 0.0 \
+			and (_mission_time - carrier.last_damaged_mission_time) < CARRIER_JUMP_FIRE_GRACE:
+		carrier.jump_out_until += get_process_delta_time()
 	if carrier.jump_out_threshold_triggered \
 			and carrier.jump_out_until > 0.0 \
 			and _mission_time >= carrier.jump_out_until:
@@ -7739,8 +7880,11 @@ func _tick_carrier_strike_reinforcements() -> void:
 		return
 	if _carrier_strike_reinforce_idx >= CARRIER_STRIKE_REINFORCEMENT_TIMES.size():
 		return
+	# Mechanism A: schedule counts from first contact, not sector-load.
+	if _mission_engaged_time < 0.0:
+		return
 	var next_t: float = CARRIER_STRIKE_REINFORCEMENT_TIMES[_carrier_strike_reinforce_idx]
-	if _mission_time < next_t:
+	if (_mission_time - _mission_engaged_time) < next_t:
 		return
 	# Time hit — try to spawn. Whether or not a wave actually spawns,
 	# advance the index so we don't retest every frame.
@@ -7768,11 +7912,19 @@ func _tick_carrier_strike_reinforcements() -> void:
 func _spawn_carrier_strike_reinforcement(src_name: String) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	# Flank corridor: right edge, randomised y. Kept clear of the
-	# player-spawn corridor (x < 3680) by anchoring at WORLD_W - 1700.
-	var spawn_x: float = WORLD_W - 1700.0 + rng.randf_range(-80.0, 80.0)
-	var spawn_y: float = rng.randf_range(1130.0, WORLD_H - 1130.0)
-	var anchor := Vector2(spawn_x, spawn_y)
+	# Flank off the player cluster (Mechanism A rework): the static right-edge
+	# anchor put reinforcements ~16k px from the brawl on the 8x map. Anchor
+	# them ~2800 px to one side of the player centroid (just outside the enemy
+	# carrier's 1900 px Standoff-Drift envelope) so they actually arrive at the
+	# fight. Falls back to the legacy right-edge corridor if the cluster is empty.
+	var ref_pos: Vector2 = _units[_carrier_id].position if _carrier_id in _units else Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	var centroid := _player_cluster_centroid(ref_pos, 6000.0)
+	if centroid == Vector2.INF:
+		centroid = ref_pos
+	var side: float = 1.0 if rng.randf() < 0.5 else -1.0
+	var anchor := centroid + Vector2(rng.randf_range(-700.0, 700.0), side * rng.randf_range(2400.0, 3200.0))
+	anchor.x = clampf(anchor.x, 1130.0, WORLD_W - 1130.0)
+	anchor.y = clampf(anchor.y, 1130.0, WORLD_H - 1130.0)
 	# Jump-in flash for visual punch (matches stealth-encounter spawns).
 	_jump_flashes.append({"pos": anchor, "ttl": 1.4, "life": 1.4})
 	var d := _new_enemy("destroyer", anchor, rng)
@@ -7787,11 +7939,66 @@ func _spawn_carrier_strike_reinforcement(src_name: String) -> void:
 	_notif("REINFORCEMENTS DETECTED — %s" % src_name.to_upper(), 4.0)
 
 
+# Mechanism A — contact radius for the "mission went hot" latch. One radius
+# serves both the offensive (near-enemy) and DEFEND (near-station) tests; the
+# variation between them is small relative to the 8x map.
+const MISSION_ENGAGE_CONTACT_R := 2500.0
+
+
+# True if any team-0 unit (carrier or wing craft) is within `radius` of any
+# team-1 unit. Bounded early-out; only called until the engage latch trips.
+func _any_player_near_enemy(radius: float) -> bool:
+	var r2 := radius * radius
+	for a: TUnit in _units.values():
+		if a.team != 0 or a.hull <= 0.0:
+			continue
+		for b: TUnit in _units.values():
+			if b.team != 1 or b.hull <= 0.0:
+				continue
+			if a.position.distance_squared_to(b.position) <= r2:
+				return true
+	return false
+
+
+# True if the carrier is within `radius` of any surviving NPC-capital ally —
+# the "relief reached" test for RELIEVE (Mechanism A).
+func _carrier_near_npc_ally(radius: float) -> bool:
+	if not (_carrier_id in _units):
+		return false
+	var cpos: Vector2 = _units[_carrier_id].position
+	var r2 := radius * radius
+	for u: TUnit in _units.values():
+		if u.is_npc_capital and u.hull > 0.0 and cpos.distance_squared_to(u.position) <= r2:
+			return true
+	return false
+
+
+# True once a team-0 unit has reached the live mission's engagement. Reference
+# point is mission-specific: DEFEND keys off the station, everything else off
+# the nearest enemy. Drives the _mission_engaged_time latch (Mechanism A).
+func _mission_contact(radius: float) -> bool:
+	if _mission == null:
+		return false
+	if _mission.mission_type == MissionData.MissionType.DEFEND and _station_id in _units:
+		if not (_carrier_id in _units):
+			return false
+		return _units[_carrier_id].position.distance_to(_units[_station_id].position) <= radius
+	return _any_player_near_enemy(radius)
+
+
 func _check_mission() -> void:
 	# Universal failure: carrier destroyed
 	if _carrier_id in _units and _units[_carrier_id].hull <= 0.0:
 		_end_mission("CARRIER DESTROYED", false)
 		return
+
+	# Mechanism A: stamp first-contact so contact-gated schedules (CARRIER_STRIKE
+	# reinforcements + jump-out, DEFEND first wave) begin from the fight, not from
+	# the long 8x-map approach cruise. Spatial test → time-accel-immune.
+	if _mission != null and _mission_engaged_time < 0.0 \
+			and _mission_contact(MISSION_ENGAGE_CONTACT_R):
+		_mission_engaged_time = _mission_time
+		_notif("ENGAGED", 2.0)
 
 	var mtype: MissionData.MissionType = _mission.mission_type if _mission else MissionData.MissionType.STRIKE
 	match mtype:
@@ -7808,6 +8015,20 @@ func _check_mission() -> void:
 			# below — postures are STRIKE-only.
 			if _primary_id in _units:
 				var p: TUnit = _units[_primary_id]
+				# Contact latches (Mechanism A): the WITHDRAWING runner bolts and the
+				# REPAIRING hull starts self-repairing only once a player unit closes
+				# within STRIKE_CONTACT_RADIUS — so the long approach neither lets the
+				# runner auto-escape nor heals the repairer to full before you arrive.
+				if (p.strike_armed_runner and not p.strike_runner) \
+						or (p.strike_repair_armed and not p.perk_damage_control):
+					if _any_player_near_enemy(STRIKE_CONTACT_RADIUS):
+						if p.strike_armed_runner and not p.strike_runner:
+							p.strike_runner = true
+							p.speed_mul = STRIKE_WITHDRAW_SPEED_MUL
+							p.strike_jump_out = Vector2(WORLD_W - STRIKE_JUMP_OUT_X, p.position.y)
+							_notif("PRIMARY BREAKING CONTACT — INTERCEPT", 3.0)
+						if p.strike_repair_armed and not p.perk_damage_control:
+							p.perk_damage_control = true
 				if p.hull <= 0.0:
 					if _mission:
 						_mission.outcome_tier = 2
@@ -7888,9 +8109,16 @@ func _check_mission() -> void:
 				_end_mission("FLEET BROKEN — TACTICAL WITHDRAWAL", false)
 
 		MissionData.MissionType.RELIEVE:
+			# Mark relief reached once the carrier closes on a surviving ally, or
+			# the grace elapses (Mechanism A). Until then the fail is suppressed
+			# and allies take reduced damage (see _apply_damage) so the wounded
+			# line survives the now-short approach.
+			if not _relieve_relief_reached:
+				if _mission_time >= RELIEVE_GRACE_SECONDS or _carrier_near_npc_ally(RELIEVE_RELIEF_RANGE):
+					_relieve_relief_reached = true
 			if _all_enemies_dead():
 				_end_mission("ALLIED FLEET RELIEVED", true)
-			elif _all_npc_friendlies_dead():
+			elif _relieve_relief_reached and _all_npc_friendlies_dead():
 				_end_mission("ALLIED FLEET DESTROYED", false)
 
 		MissionData.MissionType.ESCORT:
@@ -8069,6 +8297,13 @@ func _resolve_mission_consequences() -> int:
 		and _mission.mission_type == MissionData.MissionType.LOGISTIC_STRIKE
 	var is_resupply: bool = _mission != null \
 		and _mission.mission_type == MissionData.MissionType.ESCORT_RESUPPLY
+	# ESCORT_RESUPPLY RETREAT banks whatever already jumped out (abandon-only
+	# anchor): on a mid-convoy withdrawal the tier wasn't stamped by _check_mission
+	# (transports still live), so credit the delivered count here and let the
+	# is_resupply branch apply the tiered score + supply credit instead of the
+	# flat 50%-kill retreat consolation.
+	if is_resupply and _retreated and _mission.outcome_tier == 0:
+		_mission.outcome_tier = _resupply_delivered
 	if is_recon:
 		# RECON uses a tiered reward independent of _mission_state. Tier 3 is
 		# the only path that flips the run to a "true success" (full +20%
@@ -8213,7 +8448,12 @@ func _resolve_mission_consequences() -> int:
 		if _intercept_escaped > 0:
 			WarStateManager.apply_friendly_losses(
 				_intercept_border_sector, {"frigates": _intercept_escaped})
-		if _intercept_outcome_tier == 3:
+		# Reinforcement bonus only for a forward intercept — the player committed
+		# wings to kill probes mid-map rather than camping the goal line. A clean
+		# sweep that was all goal-line swats still wins (tier 3) but earns no
+		# scrambled recon screen.
+		if _intercept_outcome_tier == 3 \
+				and _intercept_forward_kills * 2 >= _intercept_initial:
 			WarStateManager.apply_friendly_reinforcement(
 				_intercept_border_sector, {"frigates": 1})
 
@@ -8544,7 +8784,9 @@ func _draw_unit(unit: TUnit) -> void:
 	if unit.unit_type == "transport":
 		# Friendly transports (resupply / depots) render in the transport blue;
 		# enemy transports (LOGISTIC_STRIKE convoy) render in the enemy palette.
-		_blip_transport(sp, C_TRANSPORT if unit.team == 0 else C_ENEMY)
+		# DECOY convoy transports read with a faint/hollow "wrong signature" so a
+		# player can deprioritise them at range instead of wasting a torpedo run.
+		_blip_transport(sp, C_TRANSPORT if unit.team == 0 else C_ENEMY, unit.is_decoy)
 		return
 	if unit.is_station:
 		_blip_station(sp, col)
@@ -9118,19 +9360,26 @@ func _blip_frigate(sp: Vector2, col: Color, facing: float, stealth: bool = false
 	_svg_line(sp, fwd, perp, 0, -25, 0, -30, col, 1.0)
 
 
-func _blip_transport(sp: Vector2, col: Color = C_TRANSPORT) -> void:
+func _blip_transport(sp: Vector2, col: Color = C_TRANSPORT, decoy: bool = false) -> void:
 	var sz := 9.0
+	# DECOY tell: desaturate the hull toward C_DIM and drop the solid centre dot
+	# (hollow signature) — a faint "this one reads wrong" cue that's learnable at
+	# blip range without a blaring label. Real transports keep the bright fill+dot.
+	var blip_col := col
+	if decoy:
+		blip_col = Color(col.r, col.g, col.b).lerp(C_DIM, 0.55)
 	# Hollow square (shuttle-style)
 	draw_rect(Rect2(sp - Vector2(sz, sz) * 0.5, Vector2(sz, sz)),
-		Color(col.r, col.g, col.b, 0.25))
+		Color(blip_col.r, blip_col.g, blip_col.b, 0.12 if decoy else 0.25))
 	draw_rect(Rect2(sp - Vector2(sz, sz) * 0.5, Vector2(sz, sz)),
-		col, false, 1.4)
-	# Centre dot
-	draw_circle(sp, 2.0, col)
+		blip_col, false, 1.4)
+	# Centre dot — solid for a real transport, omitted for a decoy (the read).
+	if not decoy:
+		draw_circle(sp, 2.0, blip_col)
 	# "S" label
 	draw_string(ThemeDB.fallback_font, sp + Vector2(8, 4),
 		"SUPPLY", HORIZONTAL_ALIGNMENT_LEFT, -1, 8,
-		Color(col.r, col.g, col.b, 0.85))
+		Color(blip_col.r, blip_col.g, blip_col.b, 0.85))
 
 
 # ---------------------------------------------------------------------------
@@ -9749,6 +9998,10 @@ func _nodes_done() -> int:
 # Reveal is permanent; once revealed, the small "?" cleared and the standard
 # scan-zone overlay draws.
 const SCAN_REVEAL_DETECT_THRESHOLD := 700.0
+# Sensor leads (Scout / Stealth Fighter) surface nodes from this range — wider
+# than their raw detect_range so the now-further-apart (ring 2400) nodes stay
+# findable by sweeping a lead near them.
+const SCAN_REVEAL_DETECT_RADIUS := 1400.0
 
 
 func _update_scan_node_reveals() -> void:
@@ -9770,7 +10023,8 @@ func _update_scan_node_reveals() -> void:
 			if d <= nradius:
 				found = true
 				break
-			if u.detect_range > SCAN_REVEAL_DETECT_THRESHOLD and d <= u.detect_range:
+			if u.detect_range > SCAN_REVEAL_DETECT_THRESHOLD \
+					and d <= maxf(u.detect_range, SCAN_REVEAL_DETECT_RADIUS):
 				found = true
 				break
 		# Active Ping reveal — any live ping whose centre is within PING_RADIUS
@@ -9865,21 +10119,13 @@ func _pct_col(pct: float) -> Color:
 # ---------------------------------------------------------------------------
 
 func _setup_jump_points() -> void:
-	# 2–3 jump points on the right (enemy) edge
+	# 2–3 jump points on the right (enemy) edge — used by ambient stealth
+	# encounters. DEFEND waves no longer read these: their origins are
+	# bastion-relative (see _spawn_next_wave / _defend_bastion_pos).
 	var count := randi_range(2, 3)
 	for i in count:
 		var y := WORLD_H * (float(i + 1) / float(count + 1))
 		_jump_points.append(Vector2(WORLD_W - 80.0, y))
-	# Critical-DEFEND: add flanking jump points on the top and bottom edges so
-	# `_spawn_next_wave` can pull asymmetric origins for wave 2 (opposite edge)
-	# and wave 3 (pincer from both edges). Standard-DEFEND keeps the legacy
-	# right-edge-only setup; flank points only matter when critical waves
-	# explicitly query them.
-	if _mission != null and _mission.is_critical \
-			and _mission.mission_type == MissionData.MissionType.DEFEND:
-		var flank_x := WORLD_W * 0.55
-		_jump_points.append(Vector2(flank_x, 80.0))                # top edge
-		_jump_points.append(Vector2(flank_x, WORLD_H - 80.0))      # bottom edge
 
 
 # Travel jump points (Part 2) — derive one edge anchor per adjacent sector of
@@ -10555,6 +10801,19 @@ func _draw_jump_fx() -> void:
 # ===========================================================================
 
 func _on_sector_control_changed(sector_idx: int, new_control: int) -> void:
+	# Mid-fight flip of the OCCUPIED sector during an active mission (e.g.
+	# SWEEP / INTERCEPT streaming capital kills soften the sector) — surface it
+	# immediately with a (COMBAT) chip instead of buffering for the next
+	# war-advance, so the player reads why the sector changed underfoot.
+	# (Flip-suppressed missions never reach here on the occupied sector — their
+	# flip is deferred to resolution.)
+	if sector_idx == _current_sector_idx and _mission_state == "active":
+		var name := "SECTOR"
+		if sector_idx >= 0 and sector_idx < WarStateManager.sectors.size():
+			name = String(WarStateManager.sectors[sector_idx].sector_name).to_upper()
+		_push_wartick_chip("%s → %s (COMBAT)" % [name, _control_label(new_control)],
+			_control_color(new_control))
+		return
 	_wartick_pending_flips.append({"idx": sector_idx, "control": new_control})
 
 
@@ -10814,7 +11073,7 @@ func _spawn_intercept(fleet: Dictionary) -> void:
 	# detect_range; reaching the waypoint counts as an escape (intel leaked).
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	var frigates: int = maxi(int(fleet.get("frigates", 0)), 2)
+	var frigates: int = maxi(int(fleet.get("frigates", 0)), 3)
 
 	# Border sector — the friendly-controlled neighbour the probe is reporting
 	# back to. Used both for biasing the waypoint y and (on escape) leaking
@@ -10840,13 +11099,20 @@ func _spawn_intercept(fleet: Dictionary) -> void:
 	_intercept_escaped = 0
 	_intercept_outcome_tier = -1
 
+	# Stagger probes into 2–3 loose waves at progressively deeper X (each wave
+	# ~2500 px further back) and widen the Y spread into a front, so the player
+	# can't clear the whole threat in one pass at the goal line — catching the
+	# early wave forward means committing wings, not camping (Hybrid: lean into
+	# the border-defence geometry that already fits the 8x map).
+	var wave_count: int = 2 if frigates <= 4 else 3
 	for i in frigates:
-		var spread := (float(i) - float(frigates - 1) * 0.5) * 180.0
+		var wave: int = i % wave_count
+		var spread := (float(i) - float(frigates - 1) * 0.5) * 520.0
 		var pos := Vector2(
-			WORLD_W - 570.0 + rng.randf_range(-300, 0),
-			waypoint_y + spread + rng.randf_range(-40, 40)
+			WORLD_W - 570.0 - float(wave) * 2500.0 + rng.randf_range(-200, 0),
+			waypoint_y + spread + rng.randf_range(-60, 60)
 		)
-		pos = pos.clamp(Vector2(WORLD_W - 1700.0, 285.0),
+		pos = pos.clamp(Vector2(WORLD_W - 8000.0, 285.0),
 				Vector2(WORLD_W - 285.0, WORLD_H - 285.0))
 		var u := _new_enemy("frigate", pos, rng)
 		# Probe AI: steer toward destination, ignore the player until detected.
@@ -10928,6 +11194,25 @@ func _intercept_frigate_escape(unit: TUnit) -> void:
 	_notif("PROBE FRIGATE JUMPED OUT", 2.5)
 
 
+# SWEEP ambush acquisition floor — the in-cloud destroyer springs when a
+# friendly closes within this range (or its own detect_range, whichever is
+# larger). Wider than knife distance so the trap reads on the 8x map.
+const SWEEP_AMBUSH_ACQUIRE := 600.0
+
+
+# Spring the whole nebula nest at once: flip every ambusher sharing the
+# triggering unit's nebula anchor to pursue the spotted target in the same
+# frame, so the ambush reads as one beat rather than a staggered trickle.
+func _wake_co_nebula_ambushers(trigger: TUnit, target_id: int) -> void:
+	var nc: Vector2 = trigger.patrol_center
+	for u: TUnit in _units.values():
+		if u.team == trigger.team and u.ai_state == "ambush" \
+				and u.patrol_center.distance_squared_to(nc) < 1.0:
+			_make_aggressive(u)
+			u.ai_state = "pursue"
+			u.target_id = target_id
+
+
 func _spawn_sweep(fleet: Dictionary) -> void:
 	# Deterministic ambush roll seeded from the target sector — the same sector
 	# always rolls the same ambush variant, so the player can recognise a
@@ -10936,11 +11221,13 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 	ambush_rng.seed = hash(_mission.target_sector_idx if _mission else 0)
 	var ambush_nebula: Dictionary = {}
 	if ambush_rng.randf() < 0.5:
-		ambush_nebula = _pick_central_nebula()
+		ambush_nebula = _pick_approach_nebula()
 
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	var cx := WORLD_W * 0.65
+	# Pack pulled left onto the approach axis (Hybrid): was 0.65·W (~12.9k px from
+	# the x≈1415 arrival), now 0.52·W so contact comes in a shorter cruise.
+	var cx := WORLD_W * 0.52
 	var cy := WORLD_H * 0.5
 	var destroyers: int = maxi(int(fleet.get("destroyers", 0)), 2)
 	var frigates: int = int(fleet.get("frigates", 0))
@@ -10960,7 +11247,10 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 			var nc: Vector2 = ambush_nebula["center"]
 			var nr: float   = ambush_nebula["radius"]
 			u.patrol_center = nc
-			u.patrol_radius = clampf(nr * 0.45, 120.0, 320.0)
+			# Orbit nearer the cloud edge (was 0.45/120/320) so the ambusher
+			# acquires an approaching wing at a felt range on the 8x map instead
+			# of only at knife distance.
+			u.patrol_radius = clampf(nr * 0.55, 320.0, 700.0)
 			u.patrol_angle = rng.randf() * TAU
 		else:
 			var spread := (float(i) - float(destroyers - 1) * 0.5) * 200.0
@@ -10971,12 +11261,14 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 		if _primary_id == -1:
 			u.is_primary_target = true
 			_primary_id = u.id
+	# Frigate outriders stay outside the nebula — they're the visible tell. When
+	# an ambush nebula is chosen, anchor them around IT (not the pack centre) so
+	# they point the player at the right cloud; otherwise hold the pack line.
+	var frig_cx: float = float(ambush_nebula["center"].x) if not ambush_nebula.is_empty() else cx
+	var frig_cy: float = float(ambush_nebula["center"].y) if not ambush_nebula.is_empty() else cy
 	for i in frigates:
-		# Frigates stay outside the nebula — they're outriders, not ambushers,
-		# so the player has a visible threat to engage while the destroyers
-		# wait for someone to wander into the cloud.
 		var spread := (float(i) - float(frigates - 1) * 0.5) * 160.0
-		var pos := Vector2(cx + rng.randf_range(-200, 200), cy + spread + rng.randf_range(-30, 30))
+		var pos := Vector2(frig_cx + rng.randf_range(-300, 300), frig_cy + spread + rng.randf_range(-30, 30))
 		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
 		var f := _new_enemy("frigate", pos, rng)
 		_make_aggressive(f)
@@ -10987,18 +11279,23 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 		_primary_id = u.id
 
 
-# Pick the nebula closest to the world centre. Returns {} if none exist.
-# Used by the SWEEP ambush variant to anchor destroyers at the most central
-# cloud — the one most likely to sit on the player's line of advance.
-func _pick_central_nebula() -> Dictionary:
-	var center := Vector2(WORLD_W, WORLD_H) * 0.5
+# Pick the nebula nearest the carrier's APPROACH corridor — a point on the
+# advance axis between arrival and the pack, biased so the ambush actually sits
+# where the player will pass. Off-band clouds (far from the centre y-band) are
+# rejected so the trap can't end up off to one side of the 8x map. Returns {}
+# if no on-band nebula exists. Used by the SWEEP ambush variant.
+func _pick_approach_nebula() -> Dictionary:
+	var ref := Vector2(WORLD_W * 0.45, WORLD_H * 0.5)
+	var y_band := WORLD_H * 0.18
 	var best: Dictionary = {}
 	var best_d := INF
 	for h in _hazards:
 		if String(h["kind"]) != "nebula":
 			continue
 		var hc: Vector2 = h["center"]
-		var d: float = (hc - center).length_squared()
+		if absf(hc.y - WORLD_H * 0.5) > y_band:
+			continue   # off the advance band — player would never pass it
+		var d: float = (hc - ref).length_squared()
 		if d < best_d:
 			best_d = d
 			best = h
@@ -11023,7 +11320,11 @@ func _sample_inside_nebula(neb: Dictionary, rng: RandomNumberGenerator) -> Vecto
 func _spawn_defend() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
-	var center := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	# Bastion anchored left-of-centre (Hybrid pull-left): the carrier arrives at
+	# x≈1415 and the station was pinned at world-centre (x≈9900) — ~8.5k px away,
+	# so waves battered it before the player could arrive. DEFEND_BASTION_AX brings
+	# the stand within a short cruise while leaving a "push in to relieve it" beat.
+	var center := Vector2(WORLD_W * DEFEND_BASTION_AX, WORLD_H * 0.5)
 	# Critical-DEFEND (HQ-adjacent under heavy push) is a fortified, four-wave
 	# stand. Standard-DEFEND (any friendly sector losing ground) is the
 	# baseline three-wave fight with thinner garrison.
@@ -11063,7 +11364,8 @@ func _spawn_defend() -> void:
 	_depot_initial_count = depot_count
 	for i in depot_count:
 		var theta: float = rng.randf_range(0.0, TAU) + float(i) * TAU / float(depot_count)
-		var dist: float = rng.randf_range(420.0, 560.0)
+		# Ring scaled up for 8x-map legibility (was 420–560 on the small map).
+		var dist: float = rng.randf_range(1400.0, 1900.0)
 		var dpos := center + Vector2(cos(theta), sin(theta)) * dist
 		var d := TUnit.new()
 		d.id = _next_id; _next_id += 1
@@ -11097,7 +11399,8 @@ func _spawn_defend() -> void:
 		var count: int = raw if is_critical else roundi(float(raw) * garrison_thin)
 		for i in count:
 			var theta: float = float(garrison_idx) * 0.9 + rng.randf_range(-0.2, 0.2)
-			var dist: float = rng.randf_range(220.0, 360.0)
+			# Garrison ring scaled up for 8x-map legibility (was 220–360).
+			var dist: float = rng.randf_range(750.0, 1100.0)
 			var pos := center + Vector2(cos(theta), sin(theta)) * dist
 			pos = pos.clamp(Vector2(200, 200), Vector2(WORLD_W - 200, WORLD_H - 200))
 			_new_npc_friendly(ftype, pos, rng)
@@ -11171,15 +11474,17 @@ func _spawn_recon(fleet: Dictionary) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 
-	# Three scan nodes arranged in an equilateral triangle around mid-sector.
-	# Random rotation so two missions in the same sector don't share geometry.
-	var center := Vector2(WORLD_W * 0.60, WORLD_H * 0.5)
-	var ring_r := 1500.0
+	# Three scan nodes in an equilateral triangle, recentred left-of-centre
+	# (Hybrid pull-left): was 0.60·W (~10.5k px from the x≈1415 arrival, so the
+	# hidden-node reveal game only began after a long empty crawl). Ring widened
+	# to ~2400 px so the three nodes are a deliberate patrol, not a clump.
+	var center := Vector2(WORLD_W * 0.32, WORLD_H * 0.5)
+	var ring_r := 2400.0
 	var rotation := rng.randf_range(0.0, TAU)
 	for i in 3:
 		var theta: float = rotation + float(i) * TAU / 3.0
 		var pos := center + Vector2(cos(theta), sin(theta)) * ring_r
-		pos = pos.clamp(Vector2(1700, 1130), Vector2(WORLD_W - 1700, WORLD_H - 1130))
+		pos = pos.clamp(Vector2(1130, 1130), Vector2(WORLD_W - 1700, WORLD_H - 1130))
 		_scan_nodes.append({
 			"center": pos,
 			"radius": SCAN_NODE_RADIUS,
@@ -11207,24 +11512,25 @@ func _spawn_recon(fleet: Dictionary) -> void:
 				nearest_idx = i
 		_scan_nodes[nearest_idx]["revealed"] = true
 
-	# Hunters: stealth frigates spread across the sector, ai_state = "hunt".
-	# They actively vector toward the player rather than orbiting a node.
-	var frigates: int = maxi(int(fleet.get("frigates", 0)), 1)
+	# Hunters spawn in an arc on the cluster's FAR (deep-map) side so they read as
+	# the sector closing on the scan from the interior — denser than the old
+	# whole-map scatter (counts ×1.4), staggered via search_repath_timer into
+	# loose waves the player threads rather than a wall. ai_state = "hunt".
+	var hunt_x0: float = center.x
+	var hunt_x1: float = WORLD_W * 0.75
+	var hunt_y0: float = center.y - WORLD_H * 0.25
+	var hunt_y1: float = center.y + WORLD_H * 0.25
+	var frigates: int = maxi(roundi(float(maxi(int(fleet.get("frigates", 0)), 1)) * 1.4), 2)
 	for i in frigates:
-		var pos := Vector2(
-			rng.randf_range(WORLD_W * 0.4, WORLD_W * 0.9),
-			rng.randf_range(WORLD_H * 0.15, WORLD_H * 0.85),
-		)
-		var u := _new_enemy("frigate", pos, rng)
+		var pos := Vector2(rng.randf_range(hunt_x0, hunt_x1), rng.randf_range(hunt_y0, hunt_y1))
+		var u := _new_enemy("frigate", _clamp_world(pos), rng)
 		u.is_stealth = true
 		u.ai_state = "hunt"
 		u.search_repath_timer = rng.randf_range(0.0, 4.0)  # phase-stagger
-	for i in fleet.get("destroyers", 0):
-		var pos := Vector2(
-			rng.randf_range(WORLD_W * 0.4, WORLD_W * 0.9),
-			rng.randf_range(WORLD_H * 0.15, WORLD_H * 0.85),
-		)
-		var u := _new_enemy("destroyer", pos, rng)
+	var destroyers: int = roundi(float(int(fleet.get("destroyers", 0))) * 1.4)
+	for i in destroyers:
+		var pos := Vector2(rng.randf_range(hunt_x0, hunt_x1), rng.randf_range(hunt_y0, hunt_y1))
+		var u := _new_enemy("destroyer", _clamp_world(pos), rng)
 		u.ai_state = "hunt"
 		u.search_repath_timer = rng.randf_range(0.0, 4.0)
 
@@ -11257,14 +11563,18 @@ func _spawn_battle() -> void:
 	var efleet := _cap_sector_fleet(_mission.enemy_fleet_snapshot if _mission \
 		else {"cruisers": 1, "destroyers": 2, "frigates": 2})
 
-	# Per-archetype anchor x. CARRIER_DUEL pushes the enemy carrier far back so
-	# both sides have time to launch their hangars before contact.
+	# Per-archetype anchor x (Hybrid pull-left). The lines used to anchor ~12.7–
+	# 13.9k px apart (enemy at WORLD_W-1700 / 0.85·W, friendly at 5380 / 0.15·W),
+	# so two capital lines crawled toward each other for ~200 s and the carrier
+	# (far left) never joined. Now both stage in the left third near arrival:
+	# MIXED/CRUISER ~2.8k px apart (legible "two walls collide"); CARRIER_DUEL
+	# keeps a bounded ~4.1k px gap so force-launched wings actually arrive.
 	var ex: float
 	match archetype:
 		BATTLE_CARRIER_DUEL:
-			ex = WORLD_W * 0.85
+			ex = 6500.0
 		_:
-			ex = WORLD_W - 1700.0
+			ex = 5200.0
 	var ey := WORLD_H * 0.5
 	var primary_set := false
 	# Layout entries: [class_key, anchor_x, anchor_y, row_spread_y]
@@ -11276,11 +11586,11 @@ func _spawn_battle() -> void:
 	var enemy_layout: Array
 	if archetype == BATTLE_CRUISER_LINE:
 		enemy_layout = [
-			["carriers",         ex,         ey, 240.0],
-			["support_carriers", ex,         ey, 240.0],
-			["cruisers",         ex,         ey, 240.0],
-			["destroyers",       ex - 200.0, ey, 240.0],
-			["frigates",         ex - 400.0, ey, 320.0],   # outriders ahead of the line
+			["carriers",         ex,         ey, 360.0],
+			["support_carriers", ex,         ey, 360.0],
+			["cruisers",         ex,         ey, 360.0],
+			["destroyers",       ex - 200.0, ey, 360.0],
+			["frigates",         ex - 400.0, ey, 420.0],   # outriders ahead of the line
 		]
 	else:
 		# Legacy MIXED_SCRAP / CARRIER_DUEL column layout. row_spread_y is 200
@@ -11322,24 +11632,21 @@ func _spawn_battle() -> void:
 		u.is_primary_target = true
 		_primary_id = u.id
 
-	# Friendly NPC line — staged ahead of carrier corridor (x ~1900 default).
+	# Friendly NPC line — staged just ahead of the carrier arrival (x≈1415) so
+	# the carrier and its air wing are in support range of the clash (Hybrid
+	# pull-left). Same anchor for all archetypes; the enemy ex sets the gap.
 	var ffleet: Dictionary = _cap_sector_fleet(
 		_mission.friendly_fleet_snapshot if _mission else {})
-	var fx: float
-	match archetype:
-		BATTLE_CARRIER_DUEL:
-			fx = WORLD_W * 0.15
-		_:
-			fx = 5380.0
+	var fx := 2400.0
 	var fy := WORLD_H * 0.5
 	var friendly_layout: Array
 	if archetype == BATTLE_CRUISER_LINE:
 		friendly_layout = [
-			["carriers",         fx,         fy, 240.0],
-			["support_carriers", fx,         fy, 240.0],
-			["cruisers",         fx,         fy, 240.0],
-			["destroyers",       fx + 200.0, fy, 240.0],
-			["frigates",         fx + 400.0, fy, 320.0],   # outriders ahead of the line
+			["carriers",         fx,         fy, 360.0],
+			["support_carriers", fx,         fy, 360.0],
+			["cruisers",         fx,         fy, 360.0],
+			["destroyers",       fx + 200.0, fy, 360.0],
+			["frigates",         fx + 400.0, fy, 420.0],   # outriders ahead of the line
 		]
 	else:
 		# Legacy MIXED_SCRAP / CARRIER_DUEL column layout. row_spread_y = 200
@@ -11473,9 +11780,13 @@ func _spawn_relieve() -> void:
 	var triage_rng := RandomNumberGenerator.new()
 	triage_rng.seed = hash(_mission.target_sector_idx if _mission else 11)
 
-	# Friendly NPC line — mid-arena, formed up.
+	# Friendly NPC line — anchored just ahead of the carrier's arrival (Hybrid
+	# pull-left). Was mid-arena (0.55·W ≈ 10.9k px) while the carrier arrives at
+	# x≈1415, so the 25%-hull critical ally died long before the player could
+	# reach it. Now the relief is a short cruise; the enemy line still spawns on
+	# the deep-map side (fx + 700) pursuing toward the carrier.
 	var ffleet: Dictionary = _mission.friendly_fleet_snapshot if _mission else {}
-	var fx := WORLD_W * 0.55
+	var fx := 1415.0 + RELIEVE_ALLY_STANDOFF
 	var fy := WORLD_H * 0.5
 	var allies: Array = []
 	for entry in [
@@ -11605,8 +11916,12 @@ func _spawn_escort(is_resupply: bool) -> void:
 
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
+	# Lane shortened to the left third (Hybrid): RESUPPLY_LANE_END_FRAC·W instead
+	# of crossing the whole 19k-px map (a ~3-minute crawl that implicitly required
+	# time-accel). Fictionally correct too — supply is pushed INTO the contested
+	# sector, not across the entire enemy hemisphere.
 	var start_pos := Vector2(620.0, WORLD_H * 0.5 + rng.randf_range(-100, 100))
-	var dest_pos  := Vector2(WORLD_W - 120.0, WORLD_H * 0.5 + rng.randf_range(-80, 80))
+	var dest_pos  := Vector2(WORLD_W * RESUPPLY_LANE_END_FRAC, WORLD_H * 0.5 + rng.randf_range(-80, 80))
 	_escort_dest = dest_pos
 
 	var et := TUnit.new()
@@ -11618,7 +11933,7 @@ func _spawn_escort(is_resupply: bool) -> void:
 	et.destination = dest_pos
 	et.hull = 1.0
 	et.initial_hull = 1.0
-	et.speed = 110.0
+	et.speed = 130.0
 	et.accel = 60.0
 	et.turn_rate = 0.8
 	et.attack_power = 0.0
@@ -11656,8 +11971,10 @@ func _spawn_escort_resupply() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 17))
 
+	# Lane shortened to the left third (Hybrid) — see _spawn_escort. ~7.7k px at
+	# ~130 px/s ≈ 60 s: a tense gauntlet, not a cross-map commute.
 	var start_pos := Vector2(620.0, WORLD_H * 0.5 + rng.randf_range(-100, 100))
-	var dest_pos  := Vector2(WORLD_W - 120.0, WORLD_H * 0.5 + rng.randf_range(-80, 80))
+	var dest_pos  := Vector2(WORLD_W * RESUPPLY_LANE_END_FRAC, WORLD_H * 0.5 + rng.randf_range(-80, 80))
 	_escort_dest = dest_pos
 
 	# Spawn 3 transports in column, 220 px apart, all bound for the destination.
@@ -11679,7 +11996,7 @@ func _spawn_escort_resupply() -> void:
 		t.facing = dir.angle()
 		t.hull = 1.0
 		t.initial_hull = 1.0
-		t.speed = 95.0
+		t.speed = 130.0   # outruns the carrier → forward-screen vs trail-guard choice
 		t.accel = 60.0
 		t.turn_rate = 0.8
 		t.attack_power = 0.0
@@ -11711,16 +12028,23 @@ func _spawn_escort_resupply() -> void:
 		# "patrol" with patrol_center inside the cloud — the existing capital
 		# AI flips to pursue once detect_range catches a target, giving the
 		# ambush the desired "lurk then pounce" feel without a new state.
+		var nebula_ambush_count := 0
 		for i in nebula_centers.size():
+			if nebula_ambush_count >= 2:
+				break   # cap nebula ambushers so difficulty-3 stays difficulty-3
 			if rng.randf() >= 0.5:
 				continue
 			var nc: Vector2 = nebula_centers[i]
 			var nr: float = nebula_radii[i]
-			# Project the nebula centre onto the route line (start → dest) and
-			# pick the edge point nearest the route. Clamp to a reduced radius
-			# so the spawn lands solidly inside the cloud rather than hugging
-			# the rim where a stray missile could decloak it.
+			# Project the nebula centre onto the route line (start → dest).
 			var route_pt := _closest_point_on_segment(start_pos, dest_pos, nc)
+			# Lane-band guard: on the shortened lane most of the 8x map's nebulas
+			# are nowhere near the route, so only ambush from clouds the convoy
+			# actually passes through.
+			if route_pt.distance_to(nc) > nr + 400.0:
+				continue
+			# Pick the edge point nearest the route. Clamp to a reduced radius so
+			# the spawn lands solidly inside the cloud, not hugging the rim.
 			var to_route := route_pt - nc
 			var inset_r: float = maxf(0.0, nr - 80.0)
 			var spawn_pos := nc
@@ -11734,25 +12058,28 @@ func _spawn_escort_resupply() -> void:
 			f.patrol_radius = minf(f.patrol_radius, maxf(60.0, inset_r * 0.5))
 			f.ai_state = "patrol"
 			any_nebula_ambush = true
+			nebula_ambush_count += 1
 
 	if any_nebula_ambush:
-		# Anchor block at the route midpoint — one destroyer the player has to
-		# punch through regardless of which nebula ambushes triggered.
-		var mid := start_pos.lerp(dest_pos, 0.5)
+		# Three staged pressure beats along the (now short) lane so the gauntlet
+		# stays live between the nebula ambushes instead of one mid-route block:
+		#   t≈0.30 — frigate pair (first contact)
+		#   t≈0.55 — destroyer (the "punch through or screen" decision)
+		#   t≈0.85 — 2-3 frigates as the final block at the destination
+		for _i in 2:
+			var b1 := start_pos.lerp(dest_pos, 0.30) \
+				+ Vector2(rng.randf_range(-160.0, 160.0), rng.randf_range(-260.0, 260.0))
+			_new_enemy("frigate", _clamp_world(b1), rng)
+		var mid := start_pos.lerp(dest_pos, 0.55)
 		mid.y += rng.randf_range(-220.0, 220.0)
-		mid = mid.clamp(Vector2(100, 100),
-			Vector2(WORLD_W - 100, WORLD_H - 100))
-		_new_enemy("destroyer", mid, rng)
-		# 2-3 frigates near the destination as the final block.
+		_new_enemy("destroyer", _clamp_world(mid), rng)
 		var final_block := rng.randi_range(2, 3)
 		for _i in final_block:
-			var pos := Vector2(
-				dest_pos.x + rng.randf_range(-400.0, -80.0),
-				dest_pos.y + rng.randf_range(-300.0, 300.0)
+			var pos := dest_pos + Vector2(
+				rng.randf_range(-400.0, -80.0),
+				rng.randf_range(-300.0, 300.0)
 			)
-			pos = pos.clamp(Vector2(100, 100),
-				Vector2(WORLD_W - 100, WORLD_H - 100))
-			_new_enemy("frigate", pos, rng)
+			_new_enemy("frigate", _clamp_world(pos), rng)
 	else:
 		# No nebulas on the map — fall back to the static block layout the
 		# legacy escort path used so the mission still has bite.
@@ -11802,12 +12129,15 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(_mission.target_sector_idx if _mission else 13))
 
-	# Column entry/exit points sit on the enemy half of the map so the player
-	# has to commit wings forward to intercept. Transports travel ~2200 px
-	# top-to-bottom at 70 px/s — about 30 s before the first reaches the exit
-	# (long enough to launch and engage, short enough to feel like a clock).
-	var entry := Vector2(WORLD_W * 0.62, WORLD_H * 0.15)
-	var exit  := Vector2(WORLD_W - 200.0, WORLD_H * 0.85)
+	# Convoy lane CROSSES the player's front-left arc (Hybrid rework): the old
+	# lane lived entirely in the right half and ran diagonally AWAY toward the
+	# far corner, so intercepting it from the x≈1415 arrival was an unwinnable
+	# stern-chase. Now it enters upper-left-of-centre and exits mid-right, cutting
+	# across the carrier's launch arc — the decision becomes "cut the line off"
+	# (perpendicular intercept), not "tail-chase". Lane ≈11.8k px at ~90 px/s
+	# ≈ 130 s, ample to launch wings onto a crossing vector.
+	var entry := Vector2(WORLD_W * 0.30, WORLD_H * 0.12)
+	var exit  := Vector2(WORLD_W * 0.78, WORLD_H * 0.62)
 	_logistic_jump_out = exit
 
 	_logistic_transport_ids.clear()
@@ -11839,7 +12169,7 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 		u.facing = dir.angle()
 		u.hull = 1.0
 		u.initial_hull = 1.0
-		u.speed = 70.0
+		u.speed = 90.0     # base; HEAVY/FAST scale off this below
 		u.accel = 40.0
 		u.turn_rate = 0.7
 		u.attack_power = 0.0
@@ -11853,9 +12183,9 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 			"HEAVY":
 				u.hull = 2.0
 				u.initial_hull = 2.0
-				u.speed = 49.0    # 0.7×
+				u.speed = 63.0    # 0.7× base
 			"FAST":
-				u.speed = 98.0    # 1.4×
+				u.speed = 126.0   # 1.4× base
 			"ARMED":
 				# Rear cannon so the transport bites if a wing chases it on the
 				# tail. Mirrors the wing rear-turret pattern from WEAPONS_TABLE
@@ -11912,6 +12242,17 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 # Wave / encounter helpers
 # ---------------------------------------------------------------------------
 
+func _defend_bastion_pos() -> Vector2:
+	# The live station position if spawned, else the deterministic bastion anchor.
+	if _station_id in _units:
+		return _units[_station_id].position
+	return Vector2(WORLD_W * DEFEND_BASTION_AX, WORLD_H * 0.5)
+
+
+func _clamp_world(p: Vector2) -> Vector2:
+	return p.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
+
+
 func _spawn_next_wave() -> void:
 	if _wave_num >= _wave_data.size():
 		_all_waves_spawned = true
@@ -11932,28 +12273,29 @@ func _spawn_next_wave() -> void:
 			and _mission.mission_type == MissionData.MissionType.DEFEND
 	var is_boss_wave: bool = bool(wave.get("command", false))
 
+	# Wave origins are BASTION-RELATIVE (Hybrid pull-left): with the station at
+	# 0.32·W, far-edge jump points would put waves ~13k px away. Standoff-ring the
+	# bastion so waves jump in within carrier-serviceable range and the critical
+	# pincer arms actually converge on the stand.
+	var bastion := _defend_bastion_pos()
 	if is_critical_defend and _wave_num == 3 and not is_boss_wave:
-		# Pincer wave — split composition in half across two opposite origins.
-		var pair := _critical_defend_pincer_origins()
-		var p0: Vector2 = pair[0]
-		var p1: Vector2 = pair[1]
-		_spawn_defend_wave_at(_split_wave(wave, 0), p0, rng, is_boss_wave)
-		_spawn_defend_wave_at(_split_wave(wave, 1), p1, rng, is_boss_wave)
+		# Pincer wave — split composition in half across the top + bottom flanks.
+		var p0: Vector2 = bastion + Vector2(0.0, -DEFEND_WAVE_STANDOFF)
+		var p1: Vector2 = bastion + Vector2(0.0,  DEFEND_WAVE_STANDOFF)
+		_spawn_defend_wave_at(_split_wave(wave, 0), _clamp_world(p0), rng, is_boss_wave)
+		_spawn_defend_wave_at(_split_wave(wave, 1), _clamp_world(p1), rng, is_boss_wave)
 	else:
 		var origin: Vector2
 		if is_critical_defend and _wave_num == 2:
-			# Opposite edge from the right-edge wave 1 origin.
-			origin = _critical_defend_flank_origin()
-		elif is_critical_defend:
-			# Critical-DEFEND wave 1 / wave 4 (boss): jump in from the right
-			# (enemy) edge only — exclude flank jump points the critical setup
-			# registered for waves 2 / 3.
-			origin = _critical_defend_right_edge_origin()
-		elif _jump_points.size() > 0:
-			origin = _jump_points[randi() % _jump_points.size()]
+			# Opposite-flank push (top or bottom of the bastion).
+			var fy: float = -DEFEND_WAVE_STANDOFF if randi() % 2 == 0 else DEFEND_WAVE_STANDOFF
+			origin = bastion + Vector2(0.0, fy)
 		else:
-			origin = Vector2(WORLD_W - 80.0, randf_range(WORLD_H * 0.2, WORLD_H * 0.8))
-		_spawn_defend_wave_at(wave, origin, rng, is_boss_wave)
+			# Enemy-side push (deeper map, right of the bastion). Used by standard
+			# waves and critical wave 1 / boss. Jittered in y so repeats vary.
+			origin = bastion + Vector2(DEFEND_WAVE_STANDOFF,
+				randf_range(-WORLD_H * 0.18, WORLD_H * 0.18))
+		_spawn_defend_wave_at(wave, _clamp_world(origin), rng, is_boss_wave)
 
 	if _wave_num >= _wave_data.size():
 		_all_waves_spawned = true
@@ -11997,52 +12339,6 @@ func _split_wave(wave: Dictionary, half_idx: int) -> Dictionary:
 		var first_half: int = (total + 1) / 2
 		out[key] = first_half if half_idx == 0 else total - first_half
 	return out
-
-
-func _critical_defend_right_edge_origin() -> Vector2:
-	# Pick a right-edge jump point only (filtering out the top/bottom flank
-	# points that critical-DEFEND adds for waves 2 / 3).
-	var right_edge: Array = []
-	for jp in _jump_points:
-		var jpv: Vector2 = jp
-		if jpv.x >= WORLD_W - 200.0:
-			right_edge.append(jpv)
-	if right_edge.size() > 0:
-		var pick: Vector2 = right_edge[randi() % right_edge.size()]
-		return pick
-	return Vector2(WORLD_W - 80.0, randf_range(WORLD_H * 0.2, WORLD_H * 0.8))
-
-
-func _critical_defend_flank_origin() -> Vector2:
-	# Return a top- or bottom-edge jump point (opposite of the right-edge
-	# wave-1 origin). Falls back to a random top/bottom y at flank x if no
-	# flank jump point is registered (defensive — _setup_jump_points adds
-	# them when the mission is critical-DEFEND).
-	var flanks: Array = []
-	for jp in _jump_points:
-		var jpv: Vector2 = jp
-		if jpv.y <= 200.0 or jpv.y >= WORLD_H - 200.0:
-			flanks.append(jpv)
-	if flanks.size() > 0:
-		var pick: Vector2 = flanks[randi() % flanks.size()]
-		return pick
-	var y: float = 80.0 if randi() % 2 == 0 else WORLD_H - 80.0
-	return Vector2(WORLD_W * 0.55, y)
-
-
-func _critical_defend_pincer_origins() -> Array:
-	# Pick two opposite-edge origins for the pincer wave. Prefers the top
-	# and bottom flank jump points; falls back to right-edge + opposite
-	# flank if only one flank is registered.
-	var top_origin: Vector2 = Vector2(WORLD_W * 0.55, 80.0)
-	var bot_origin: Vector2 = Vector2(WORLD_W * 0.55, WORLD_H - 80.0)
-	for jp in _jump_points:
-		var jpv: Vector2 = jp
-		if jpv.y <= 200.0:
-			top_origin = jpv
-		elif jpv.y >= WORLD_H - 200.0:
-			bot_origin = jpv
-	return [top_origin, bot_origin]
 
 
 func _maybe_stealth_encounter() -> void:

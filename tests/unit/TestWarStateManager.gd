@@ -17,6 +17,7 @@ func run() -> void:
 	_test_advance_war()
 	_test_hq_index()
 	_test_occupied_sector_exempt()
+	_test_eval_flip_defer()
 
 
 func _make_sectors(controls: Array) -> Array:
@@ -133,6 +134,45 @@ func _test_apply_mission_kills() -> void:
 	# Out-of-range index is a no-op
 	wsm.apply_mission_kills(99, {"frigates": 1})
 	eq("apply_mission_kills oob is no-op", int(s.enemy_fleet["destroyers"]), 1)
+	wsm.free()
+
+
+func _test_eval_flip_defer() -> void:
+	# Mechanism B: apply_mission_kills/apply_friendly_losses with eval_flip=false
+	# record the roster change but do NOT flip; a later evaluate_flip_now settles
+	# it. Used by flip-suppressed missions so the occupied sector can't flip
+	# mid-fight (banner vs control coherence).
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	var s := SectorData.new()
+	s.control = SectorData.SectorControl.ENEMY
+	# Enemy strength heavily dominant; killing the screen tips it past FLIP_RATIO.
+	s.enemy_fleet = {"frigates": 6, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.friendly_fleet = {"frigates": 5, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s.recompute_strength()
+	wsm.sectors = [s]
+
+	# Deferred: roster decrements but control stays ENEMY even though friendly
+	# now dominates (6-5 enemy → kill 5 enemy frigates → 1 vs 5 friendly).
+	wsm.apply_mission_kills(0, {"frigates": 5}, false)
+	eq("deferred kills decrement roster", int(s.enemy_fleet["frigates"]), 1)
+	eq("deferred flip does NOT change control",
+		int(s.control), int(SectorData.SectorControl.ENEMY))
+
+	# Settle on demand — now the flip evaluates from the final roster.
+	wsm.evaluate_flip_now(0)
+	ok("evaluate_flip_now settles the deferred flip",
+		int(s.control) != int(SectorData.SectorControl.ENEMY))
+
+	# Default arg keeps backward-compatible immediate flip.
+	var s2 := SectorData.new()
+	s2.control = SectorData.SectorControl.ENEMY
+	s2.enemy_fleet = {"frigates": 1, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s2.friendly_fleet = {"frigates": 6, "destroyers": 0, "cruisers": 0, "carriers": 0}
+	s2.recompute_strength()
+	wsm.sectors = [s2]
+	wsm.apply_mission_kills(0, {})   # eval_flip defaults true
+	ok("default eval_flip still flips immediately",
+		int(s2.control) != int(SectorData.SectorControl.ENEMY))
 	wsm.free()
 
 
