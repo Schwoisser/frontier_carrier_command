@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Frontier Carrier Command — Tactical Background</title>
+<style>
+  :root {
+    --bg:        #08111A;
+    --panel:     #0A1620;
+    --grid:      #121C1A4D;
+    --dim:       #51805F;
+    --text:      #A6E0BF;
+    --accent:    #38EB7B;
+    --bdr:       #1C3328;
+    --warm:      #5C3D1A;
+    --cool:      #2A2348;
+  }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Berkeley Mono", "JetBrains Mono", "IBM Plex Mono", monospace;
+    font-size: 13px;
+  }
+  header {
+    padding: 28px 32px 18px;
+    border-bottom: 1px solid var(--bdr);
+  }
+  h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .sub {
+    margin-top: 6px;
+    color: var(--dim);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+  }
+  main {
+    padding: 24px 32px 48px;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  section.panel {
+    background: var(--panel);
+    border: 1px solid var(--bdr);
+    border-radius: 2px;
+    padding: 18px 20px 20px;
+  }
+  section.panel h2 {
+    margin: 0 0 4px;
+    font-size: 12px;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  section.panel .note {
+    color: var(--dim);
+    font-size: 11px;
+    margin-bottom: 14px;
+    line-height: 1.5;
+  }
+  .row {
+    display: flex;
+    gap: 18px;
+    flex-wrap: wrap;
+  }
+  .swatch {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    border: 1px solid var(--bdr);
+    border-radius: 2px;
+    min-width: 220px;
+  }
+  .swatch .chip {
+    width: 22px; height: 22px;
+    border: 1px solid #0006;
+  }
+  .swatch .meta {
+    display: flex; flex-direction: column;
+    font-size: 10.5px;
+    line-height: 1.35;
+  }
+  .swatch .meta b { color: var(--text); font-weight: 600; }
+  .swatch .meta i { color: var(--dim); font-style: normal; }
+  .demo {
+    background: var(--bg);
+    border: 1px solid var(--bdr);
+    border-radius: 2px;
+    display: block;
+  }
+  .legend {
+    margin-top: 10px;
+    color: var(--dim);
+    font-size: 10.5px;
+    line-height: 1.55;
+  }
+  .legend b { color: var(--text); }
+  .grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+  }
+  .grid3 {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 18px;
+  }
+  .cap {
+    text-align: center;
+    color: var(--dim);
+    font-size: 10.5px;
+    margin-top: 8px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Frontier Carrier Command — Tactical Background</h1>
+  <div class="sub">Procedural galactic backdrop · subtle radar tint · 3-layer parallax · rare warm/cool galaxy accents</div>
+</header>
+<main>
+
+  <!-- ───────── Palette ───────── -->
+  <section class="panel">
+    <h2>Palette</h2>
+    <div class="note">Existing radar palette plus two new accent tints for galaxy clouds. Both new tints are heavily desaturated and live at ~22% alpha — they should read as "hint of colour against the radar dark", not "vivid space art".</div>
+    <div class="row">
+      <div class="swatch">
+        <div class="chip" style="background:#08111A;"></div>
+        <div class="meta"><b>C_BG</b><i>0.03, 0.05, 0.08 · existing</i></div>
+      </div>
+      <div class="swatch">
+        <div class="chip" style="background:rgba(18,28,26,0.30);"></div>
+        <div class="meta"><b>C_GRID</b><i>0.07, 0.11, 0.09, 0.30 · existing</i></div>
+      </div>
+      <div class="swatch">
+        <div class="chip" style="background:#51805F;"></div>
+        <div class="meta"><b>C_DIM</b><i>0.32, 0.50, 0.40 · existing</i></div>
+      </div>
+      <div class="swatch">
+        <div class="chip" style="background:rgba(140,90,38,0.32);"></div>
+        <div class="meta"><b>C_GALAXY_WARM</b><i>0.55, 0.36, 0.16, 0.22 · new</i></div>
+      </div>
+      <div class="swatch">
+        <div class="chip" style="background:rgba(70,58,120,0.32);"></div>
+        <div class="meta"><b>C_GALAXY_COOL</b><i>0.28, 0.22, 0.46, 0.22 · new</i></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────── Layer breakdown ───────── -->
+  <section class="panel">
+    <h2>Parallax layers</h2>
+    <div class="note">Three depth layers, each drawn before the radar grid. <b>Deep</b> is nearly fixed under camera pan; <b>Near</b> drifts almost with the world. Galaxies sit on the mid layer. Below `LOW_ZOOM_GATE = 0.10`, galaxies hide (turn to noise at full-map view); stars stay visible.</div>
+    <div class="grid3">
+      <div>
+        <svg class="demo" viewBox="0 0 280 180" width="100%" height="180">
+          <rect width="280" height="180" fill="#08111A"/>
+          <!-- ~36 stars, 1px, very dim -->
+          <g fill="#51805F" opacity="0.22">
+            <circle cx="14"  cy="22"  r="0.7"/>
+            <circle cx="42"  cy="61"  r="0.7"/>
+            <circle cx="70"  cy="14"  r="0.7"/>
+            <circle cx="96"  cy="120" r="0.7"/>
+            <circle cx="118" cy="48"  r="0.7"/>
+            <circle cx="142" cy="92"  r="0.7"/>
+            <circle cx="162" cy="160" r="0.7"/>
+            <circle cx="190" cy="36"  r="0.7"/>
+            <circle cx="212" cy="78"  r="0.7"/>
+            <circle cx="232" cy="14"  r="0.7"/>
+            <circle cx="252" cy="106" r="0.7"/>
+            <circle cx="20"  cy="148" r="0.7"/>
+            <circle cx="58"  cy="98"  r="0.7"/>
+            <circle cx="84"  cy="166" r="0.7"/>
+            <circle cx="106" cy="76"  r="0.7"/>
+            <circle cx="128" cy="14"  r="0.7"/>
+            <circle cx="156" cy="56"  r="0.7"/>
+            <circle cx="180" cy="128" r="0.7"/>
+            <circle cx="204" cy="20"  r="0.7"/>
+            <circle cx="226" cy="142" r="0.7"/>
+            <circle cx="248" cy="44"  r="0.7"/>
+            <circle cx="266" cy="86"  r="0.7"/>
+            <circle cx="34"  cy="170" r="0.7"/>
+            <circle cx="74"  cy="48"  r="0.7"/>
+            <circle cx="100" cy="34"  r="0.7"/>
+            <circle cx="138" cy="160" r="0.7"/>
+            <circle cx="170" cy="110" r="0.7"/>
+            <circle cx="198" cy="96"  r="0.7"/>
+            <circle cx="222" cy="56"  r="0.7"/>
+            <circle cx="262" cy="158" r="0.7"/>
+          </g>
+        </svg>
+        <div class="cap">DEEP · p = 0.15 · ~80 stars · 1px · α≈0.22 · C_GRID-tinted</div>
+      </div>
+      <div>
+        <svg class="demo" viewBox="0 0 280 180" width="100%" height="180">
+          <rect width="280" height="180" fill="#08111A"/>
+          <g fill="#51805F" opacity="0.36">
+            <circle cx="10"  cy="32"  r="1"/>
+            <circle cx="32"  cy="14"  r="1"/>
+            <circle cx="52"  cy="84"  r="1"/>
+            <circle cx="74"  cy="156" r="1"/>
+            <circle cx="98"  cy="44"  r="1.4"/>
+            <circle cx="120" cy="102" r="1"/>
+            <circle cx="138" cy="22"  r="1"/>
+            <circle cx="156" cy="68"  r="1.4"/>
+            <circle cx="178" cy="140" r="1"/>
+            <circle cx="200" cy="36"  r="1"/>
+            <circle cx="218" cy="110" r="1.4"/>
+            <circle cx="240" cy="60"  r="1"/>
+            <circle cx="262" cy="22"  r="1"/>
+            <circle cx="262" cy="160" r="1"/>
+            <circle cx="22"  cy="120" r="1.4"/>
+            <circle cx="44"  cy="44"  r="1"/>
+            <circle cx="66"  cy="120" r="1"/>
+            <circle cx="88"  cy="82"  r="1"/>
+            <circle cx="110" cy="170" r="1"/>
+            <circle cx="132" cy="118" r="1"/>
+            <circle cx="148" cy="148" r="1.4"/>
+            <circle cx="170" cy="22"  r="1"/>
+            <circle cx="186" cy="92"  r="1"/>
+            <circle cx="212" cy="146" r="1"/>
+            <circle cx="234" cy="100" r="1"/>
+            <circle cx="252" cy="74"  r="1.4"/>
+            <circle cx="6"   cy="78"  r="1"/>
+            <circle cx="84"  cy="14"  r="1"/>
+            <circle cx="124" cy="62"  r="1.4"/>
+            <circle cx="166" cy="116" r="1"/>
+            <circle cx="206" cy="78"  r="1"/>
+            <circle cx="244" cy="138" r="1"/>
+            <circle cx="36"  cy="98"  r="1"/>
+            <circle cx="76"  cy="62"  r="1"/>
+            <circle cx="100" cy="138" r="1"/>
+          </g>
+        </svg>
+        <div class="cap">MID · p = 0.45 · ~120 stars · 1–1.4px · α≈0.36 · C_DIM-tinted</div>
+      </div>
+      <div>
+        <svg class="demo" viewBox="0 0 280 180" width="100%" height="180">
+          <rect width="280" height="180" fill="#08111A"/>
+          <g fill="#A6E0BF">
+            <circle cx="22"  cy="38"  r="1.6" opacity="0.65"/>
+            <circle cx="56"  cy="92"  r="1.8" opacity="0.55"/>
+            <circle cx="92"  cy="22"  r="1.4" opacity="0.75"/>
+            <circle cx="126" cy="148" r="1.8" opacity="0.50"/>
+            <circle cx="158" cy="60"  r="2"   opacity="0.70"/>
+            <circle cx="186" cy="118" r="1.6" opacity="0.45"/>
+            <circle cx="216" cy="42"  r="1.8" opacity="0.60"/>
+            <circle cx="246" cy="92"  r="1.4" opacity="0.55"/>
+            <circle cx="268" cy="160" r="1.6" opacity="0.50"/>
+            <circle cx="14"  cy="124" r="1.4" opacity="0.50"/>
+            <circle cx="40"  cy="160" r="1.8" opacity="0.65"/>
+            <circle cx="72"  cy="148" r="1.4" opacity="0.45"/>
+            <circle cx="104" cy="78"  r="1.8" opacity="0.55"/>
+            <circle cx="138" cy="38"  r="1.4" opacity="0.65"/>
+            <circle cx="172" cy="160" r="1.6" opacity="0.55"/>
+            <circle cx="198" cy="78"  r="1.8" opacity="0.45"/>
+            <circle cx="232" cy="148" r="2"   opacity="0.70"/>
+            <circle cx="260" cy="62"  r="1.6" opacity="0.55"/>
+          </g>
+          <!-- twinkle hint: a few stars with brighter cores -->
+          <g fill="#FFFFFF" opacity="0.20">
+            <circle cx="158" cy="60"  r="0.7"/>
+            <circle cx="232" cy="148" r="0.7"/>
+            <circle cx="92"  cy="22"  r="0.7"/>
+          </g>
+        </svg>
+        <div class="cap">NEAR · p = 0.75 · ~80 stars · 1.4–2px · α 0.45–0.75 · slow twinkle</div>
+      </div>
+    </div>
+    <div class="legend">
+      <b>Projection:</b> <code>screen = (star.pos − cam_pos · p) · cam_zoom + (HALF_W, HALF_H)</code><br>
+      Each layer's stars live in a virtual span of <code>WORLD_W·p × WORLD_H·p</code> — smaller virtual space for deeper layers, fewer stars, same on-screen density. Stars are seeded once per mission from <code>hash(target_sector_idx)</code> so the sky is stable across save/load; different sectors get visibly different skies.
+    </div>
+  </section>
+
+  <!-- ───────── Galaxies ───────── -->
+  <section class="panel">
+    <h2>Galaxy variants</h2>
+    <div class="note">4–8 procedural elliptical clouds per mission, on the mid layer (p = 0.35). Each galaxy is concentric semi-transparent ellipses with a brighter core. ~75% render in the radar-tinted neutral; ~25% roll a warm or cool accent. Galaxies hide at zoom &lt; <code>LOW_ZOOM_GATE</code> (0.10).</div>
+    <div class="grid3">
+      <div>
+        <svg class="demo" viewBox="0 0 280 180" width="100%" height="180">
+          <rect width="280" height="180" fill="#08111A"/>
+          <g transform="translate(140,90) rotate(-18)">
+            <ellipse cx="0" cy="0" rx="92" ry="22" fill="#51805F" opacity="0.06"/>
+            <ellipse cx="0" cy="0" rx="68" ry="16" fill="#51805F" opacity="0.10"/>
+            <ellipse cx="0" cy="0" rx="44" ry="11" fill="#51805F" opacity="0.16"/>
+            <ellipse cx="0" cy="0" rx="22" ry="6"  fill="#A6E0BF" opacity="0.28"/>
+            <circle  cx="0" cy="0" r="3" fill="#FFFFFF" opacity="0.35"/>
+          </g>
+        </svg>
+        <div class="cap">Neutral · C_DIM tint · ~75% of galaxies</div>
+      </div>
+      <div>
+        <svg class="demo" viewBox="0 0 280 180" width="100%" height="180">
+          <rect width="280" height="180" fill="#08111A"/>
+          <g transform="translate(140,90) rotate(28)">
+            <ellipse cx="0" cy="0" rx="92" ry="22" fill="#8C5A26" opacity="0.08"/>
+            <ellipse cx="0" cy="0" rx="68" ry="16" fill="#8C5A26" opacity="0.14"/>
+            <ellipse cx="0" cy="0" rx="44" ry="11" fill="#A87236" opacity="0.20"/>
+            <ellipse cx="0" cy="0" rx="22" ry="6"  fill="#D8A062" opacity="0.30"/>
+            <circle  cx="0" cy="0" r="3" fill="#FFE8C8" opacity="0.35"/>
+          </g>
+        </svg>
+        <div class="cap">Warm accent · C_GALAXY_WARM · rare</div>
+      </div>
+      <div>
+        <svg class="demo" viewBox="0 0 280 180" width="100%" height="180">
+          <rect width="280" height="180" fill="#08111A"/>
+          <g transform="translate(140,90) rotate(-46)">
+            <ellipse cx="0" cy="0" rx="92" ry="22" fill="#463A78" opacity="0.08"/>
+            <ellipse cx="0" cy="0" rx="68" ry="16" fill="#463A78" opacity="0.14"/>
+            <ellipse cx="0" cy="0" rx="44" ry="11" fill="#5A4E92" opacity="0.20"/>
+            <ellipse cx="0" cy="0" rx="22" ry="6"  fill="#8C82B8" opacity="0.30"/>
+            <circle  cx="0" cy="0" r="3" fill="#D8D0F0" opacity="0.35"/>
+          </g>
+        </svg>
+        <div class="cap">Cool accent · C_GALAXY_COOL · rare</div>
+      </div>
+    </div>
+    <div class="legend">
+      <b>Geometry:</b> Each galaxy carries <code>{pos, rx, ry, rot, tint}</code>. Drawn as 4 concentric ellipses with rising alpha (0.06 → 0.30) and shrinking radii (1.0× → 0.24×), plus a single 3 px bright core. Ellipse rotation is baked once at generation; no per-frame allocation.
+    </div>
+  </section>
+
+  <!-- ───────── Composite preview ───────── -->
+  <section class="panel">
+    <h2>Composite preview</h2>
+    <div class="note">All three layers + galaxies + radar grid stacked. The grid sits on top of the starfield, so the radar reading dominates and the stars feel like depth behind the playable surface. Unit blips, hazards, trails, and HUD all draw on top of this stack.</div>
+    <svg class="demo" viewBox="0 0 880 320" width="100%" height="320">
+      <rect width="880" height="320" fill="#08111A"/>
+      <!-- deep stars -->
+      <g fill="#51805F" opacity="0.22">
+        <circle cx="40"  cy="38"  r="0.7"/><circle cx="84"  cy="92"  r="0.7"/>
+        <circle cx="138" cy="22"  r="0.7"/><circle cx="178" cy="124" r="0.7"/>
+        <circle cx="222" cy="56"  r="0.7"/><circle cx="262" cy="180" r="0.7"/>
+        <circle cx="304" cy="34"  r="0.7"/><circle cx="346" cy="120" r="0.7"/>
+        <circle cx="392" cy="64"  r="0.7"/><circle cx="438" cy="148" r="0.7"/>
+        <circle cx="478" cy="22"  r="0.7"/><circle cx="520" cy="78"  r="0.7"/>
+        <circle cx="566" cy="148" r="0.7"/><circle cx="612" cy="40"  r="0.7"/>
+        <circle cx="656" cy="100" r="0.7"/><circle cx="702" cy="62"  r="0.7"/>
+        <circle cx="748" cy="166" r="0.7"/><circle cx="792" cy="38"  r="0.7"/>
+        <circle cx="834" cy="92"  r="0.7"/>
+        <circle cx="44"  cy="220" r="0.7"/><circle cx="120" cy="282" r="0.7"/>
+        <circle cx="200" cy="252" r="0.7"/><circle cx="280" cy="220" r="0.7"/>
+        <circle cx="360" cy="270" r="0.7"/><circle cx="440" cy="252" r="0.7"/>
+        <circle cx="520" cy="298" r="0.7"/><circle cx="600" cy="240" r="0.7"/>
+        <circle cx="680" cy="282" r="0.7"/><circle cx="760" cy="234" r="0.7"/>
+        <circle cx="836" cy="276" r="0.7"/>
+      </g>
+      <!-- one cool galaxy in deep field -->
+      <g transform="translate(220,110) rotate(-28)" opacity="0.85">
+        <ellipse cx="0" cy="0" rx="90" ry="22" fill="#463A78" opacity="0.08"/>
+        <ellipse cx="0" cy="0" rx="64" ry="15" fill="#463A78" opacity="0.14"/>
+        <ellipse cx="0" cy="0" rx="40" ry="10" fill="#5A4E92" opacity="0.20"/>
+        <ellipse cx="0" cy="0" rx="20" ry="5"  fill="#8C82B8" opacity="0.30"/>
+        <circle cx="0" cy="0" r="2.6" fill="#D8D0F0" opacity="0.35"/>
+      </g>
+      <!-- one neutral galaxy -->
+      <g transform="translate(650,200) rotate(34)" opacity="0.85">
+        <ellipse cx="0" cy="0" rx="80" ry="20" fill="#51805F" opacity="0.06"/>
+        <ellipse cx="0" cy="0" rx="58" ry="14" fill="#51805F" opacity="0.10"/>
+        <ellipse cx="0" cy="0" rx="36" ry="9"  fill="#51805F" opacity="0.16"/>
+        <ellipse cx="0" cy="0" rx="18" ry="5"  fill="#A6E0BF" opacity="0.28"/>
+        <circle cx="0" cy="0" r="2.6" fill="#FFFFFF" opacity="0.32"/>
+      </g>
+      <!-- mid stars -->
+      <g fill="#51805F" opacity="0.36">
+        <circle cx="60"  cy="62"  r="1"/><circle cx="148" cy="200" r="1.4"/>
+        <circle cx="232" cy="76"  r="1"/><circle cx="310" cy="234" r="1"/>
+        <circle cx="402" cy="118" r="1.4"/><circle cx="488" cy="226" r="1"/>
+        <circle cx="576" cy="74"  r="1"/><circle cx="664" cy="160" r="1.4"/>
+        <circle cx="744" cy="100" r="1"/><circle cx="822" cy="218" r="1"/>
+        <circle cx="106" cy="172" r="1"/><circle cx="190" cy="46"  r="1"/>
+        <circle cx="268" cy="158" r="1.4"/><circle cx="358" cy="48"  r="1"/>
+        <circle cx="446" cy="92"  r="1"/><circle cx="530" cy="178" r="1"/>
+        <circle cx="616" cy="118" r="1"/><circle cx="706" cy="222" r="1.4"/>
+        <circle cx="788" cy="148" r="1"/>
+      </g>
+      <!-- near stars (bright, twinkly) -->
+      <g fill="#A6E0BF">
+        <circle cx="30"  cy="116" r="1.6" opacity="0.55"/>
+        <circle cx="98"  cy="48"  r="1.8" opacity="0.70"/>
+        <circle cx="172" cy="158" r="1.6" opacity="0.50"/>
+        <circle cx="260" cy="60"  r="2"   opacity="0.65"/>
+        <circle cx="338" cy="180" r="1.6" opacity="0.55"/>
+        <circle cx="418" cy="40"  r="1.8" opacity="0.70"/>
+        <circle cx="492" cy="124" r="1.6" opacity="0.50"/>
+        <circle cx="570" cy="208" r="2"   opacity="0.60"/>
+        <circle cx="648" cy="80"  r="1.6" opacity="0.55"/>
+        <circle cx="722" cy="280" r="1.8" opacity="0.65"/>
+        <circle cx="796" cy="64"  r="1.6" opacity="0.55"/>
+        <circle cx="848" cy="180" r="2"   opacity="0.70"/>
+        <circle cx="56"  cy="244" r="1.6" opacity="0.50"/>
+        <circle cx="220" cy="298" r="1.8" opacity="0.60"/>
+        <circle cx="384" cy="262" r="1.6" opacity="0.55"/>
+        <circle cx="540" cy="32"  r="1.8" opacity="0.65"/>
+        <circle cx="688" cy="38"  r="1.6" opacity="0.55"/>
+      </g>
+      <g fill="#FFFFFF" opacity="0.22">
+        <circle cx="260" cy="60"  r="0.7"/>
+        <circle cx="418" cy="40"  r="0.7"/>
+        <circle cx="722" cy="280" r="0.7"/>
+        <circle cx="848" cy="180" r="0.7"/>
+      </g>
+      <!-- radar grid on top -->
+      <g stroke="rgba(18,28,26,0.30)" stroke-width="1">
+        <line x1="0" y1="40"  x2="880" y2="40"/>
+        <line x1="0" y1="80"  x2="880" y2="80"/>
+        <line x1="0" y1="120" x2="880" y2="120"/>
+        <line x1="0" y1="160" x2="880" y2="160"/>
+        <line x1="0" y1="200" x2="880" y2="200"/>
+        <line x1="0" y1="240" x2="880" y2="240"/>
+        <line x1="0" y1="280" x2="880" y2="280"/>
+        <line x1="80"  y1="0" x2="80"  y2="320"/>
+        <line x1="160" y1="0" x2="160" y2="320"/>
+        <line x1="240" y1="0" x2="240" y2="320"/>
+        <line x1="320" y1="0" x2="320" y2="320"/>
+        <line x1="400" y1="0" x2="400" y2="320"/>
+        <line x1="480" y1="0" x2="480" y2="320"/>
+        <line x1="560" y1="0" x2="560" y2="320"/>
+        <line x1="640" y1="0" x2="640" y2="320"/>
+        <line x1="720" y1="0" x2="720" y2="320"/>
+        <line x1="800" y1="0" x2="800" y2="320"/>
+      </g>
+    </svg>
+    <div class="legend">
+      Stack order in <code>_draw_world()</code>: <b>C_BG fill → starfield (deep / mid galaxies / mid stars / near) → grid → hazards → overlays/units/HUD</b>. Pause freezes twinkle (the <code>_pulse</code> phase stops advancing while <code>_process</code> early-returns).
+    </div>
+  </section>
+
+</main>
+</body>
+</html>

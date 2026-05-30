@@ -7,7 +7,16 @@ const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 #  DebriefScreen — mission debrief
 #  Single full-width panel: mission outcome, pilot / wing reports, war state.
 #  Refit/upgrades and shop now live in LoadoutScreen.
+#
+#  Persistent-hub flow (Part 8): hosted as an in-tactical overlay. The Continue
+#  button no longer swaps to the BASE scene — it emits `dismissed`, which the
+#  TacticalView host uses to close the overlay and leave the player IN the live
+#  sector (no auto-repair; hull is shown + a drydock hint).
 # =============================================================================
+
+# Emitted when the player presses RESUME — the overlay host closes the debrief
+# and the player stays in the current sector (no scene swap, no repair).
+signal dismissed
 
 const LEFT_W    := 1248.0   # full-width single panel — refit/upgrades moved to LoadoutScreen shop
 const SCREEN_H  := 720.0
@@ -285,12 +294,22 @@ func _draw_continue(font: Font) -> void:
 	draw_rect(Rect2(0, fy, 1280, 56), Color(0.03, 0.05, 0.04, 0.95))
 	draw_line(Vector2(0, fy), Vector2(1280, fy), C_BORDER, 1.0)
 
-	# Carrier upgrade is offered in the LoadoutScreen tab strip — flag it here
-	# so the player knows to look for it after returning to base.
-	var has_upgrade := GameManager.can_upgrade_carrier()
-	_btn_cont = Rect2(360, fy + 8, 560, 40)
+	# Persistent-hub: no auto-repair. Surface the carrier's current hull and a
+	# drydock hint on the left of the footer so the player knows to repair at a
+	# friendly base — the mission ending no longer heals the carrier.
+	var hull_pct := float(_data.get("hull_pct_at_rtb", GameManager.carrier_hull_pct))
+	var hull_col: Color = C_ACCENT if hull_pct >= 0.6 else (C_WARN if hull_pct >= 0.3 else C_DANGER)
+	draw_string(font, Vector2(20, fy + 23),
+		"CARRIER HULL %.0f%%" % (hull_pct * 100.0),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, hull_col)
+	draw_string(font, Vector2(20, fy + 40),
+		"// REPAIR AT DRYDOCK (FRIENDLY BASE)",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+
+	# Continue / resume button — stays in the live sector (no scene swap).
+	_btn_cont = Rect2(420, fy + 8, 540, 40)
 	var bg  := C_BTN_HOV if _cont_hover else C_BTN_IDLE
-	var border_col: Color = C_WARN if has_upgrade else C_BTN_BDR
+	var border_col: Color = C_BTN_BDR
 	if _cont_hover:
 		var pa: float = 0.65 + abs(sin(_pulse)) * 0.35
 		border_col = Color(border_col.r, border_col.g, border_col.b, pa)
@@ -298,11 +317,10 @@ func _draw_continue(font: Font) -> void:
 	draw_rect(_btn_cont, border_col, false, 1.4)
 	# Left accent stripe
 	draw_rect(Rect2(_btn_cont.position.x, _btn_cont.position.y, 2.0, _btn_cont.size.y),
-		C_WARN if has_upgrade else C_BTN_BDR)
+		C_BTN_BDR)
 
-	var lbl := "[ CARRIER UPGRADE READY — RETURN TO BASE ]" \
-		if has_upgrade else "[ CONTINUE TO BASE ]"
-	var lbl_col: Color = C_WARN if has_upgrade else C_BTN_TXT
+	var lbl := "[ RESUME — STILL IN SECTOR ]"
+	var lbl_col: Color = C_BTN_TXT
 	var lbl_w: float = font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
 	var lx: float = _btn_cont.position.x + (_btn_cont.size.x - lbl_w) * 0.5
 	draw_string(font, Vector2(lx, fy + 33),
@@ -325,7 +343,9 @@ func _input(event: InputEvent) -> void:
 			and event.button_index == MOUSE_BUTTON_LEFT:
 		var p: Vector2 = event.position
 		if _btn_cont.has_point(p):
-			get_node("/root/Main").go_to(GameManager.State.BASE)
+			# Persistent-hub: leave the debrief overlay (host closes it) and stay
+			# in the live sector. No scene swap, no carrier repair.
+			dismissed.emit()
 			return
 
 

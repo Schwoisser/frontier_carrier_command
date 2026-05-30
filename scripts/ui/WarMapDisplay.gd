@@ -35,6 +35,9 @@ const HEX_FILL_ENEMY     := Color(0.23, 0.06, 0.06)        # dark red (#3A0E0E)
 const HEX_FILL_HQ        := Color(0.22, 0.92, 0.48, 0.10)  # faint accent
 
 var selected_idx: int = -1
+# Carrier's current sector — drawn with a distinct "YOU ARE HERE" marker and
+# used as the root of the active BFS route (falls back to HQ when -1).
+var current_idx: int = -1
 var _pulse: float = 0.0
 
 
@@ -115,6 +118,13 @@ func _draw() -> void:
 		if s.control == SectorData.SectorControl.ENEMY and s.scanned:
 			_draw_scan_marker(sp)
 
+		# "YOU ARE HERE" marker — carrier's current sector. A double ring + four
+		# chevrons in friendly green, visually distinct from the dashed yellow
+		# selection ring so the player reads location vs target at a glance even
+		# when both land on the same hex.
+		if i == current_idx:
+			_draw_current_marker(sp)
+
 		# Selection ring (dashed, on top of everything else)
 		if i == selected_idx:
 			var pulse_alpha: float = 0.7 + 0.3 * float(abs(sin(_pulse)))
@@ -155,6 +165,26 @@ func set_selected(idx: int) -> void:
 	queue_redraw()
 
 
+# Carrier's current sector. Roots the active route and draws the YOU-ARE-HERE
+# marker. Set by the strategic overlay host on open from GameManager.current_sector_idx.
+func set_current(idx: int) -> void:
+	current_idx = idx
+	queue_redraw()
+
+
+# Hit-test a sector at a node-local position and (if hit) select it + emit
+# sector_selected. Returns the hit index (or -1). The overlay manager consumes
+# input before the child's _unhandled_input, so the host calls this directly
+# from its own input handler with a local-space cursor.
+func select_at_local(local_pos: Vector2) -> int:
+	var idx := _sector_at(local_pos)
+	if idx != -1:
+		selected_idx = idx
+		queue_redraw()
+		emit_signal("sector_selected", idx)
+	return idx
+
+
 # ---------------------------------------------------------------------------
 # Coordinate helpers
 # ---------------------------------------------------------------------------
@@ -192,6 +222,27 @@ func _draw_dashed(a: Vector2, b: Vector2, col: Color,
 			draw_line(a + dir * t, a + dir * minf(t + seg, total), col, width)
 		t += seg
 		on = !on
+
+
+# "YOU ARE HERE" — carrier location marker. Two solid concentric rings in
+# friendly green plus four outward chevrons, gently pulsing. Distinct from the
+# dashed selection ring (single dashed yellow loop) so location and target read
+# apart even when stacked on one hex.
+func _draw_current_marker(center: Vector2) -> void:
+	var pulse: float = 0.6 + abs(sin(_pulse)) * 0.4
+	var col := Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, pulse)
+	var r_in := BLIP_R + 4.0
+	var r_out := BLIP_R + 8.0
+	draw_arc(center, r_in, 0.0, TAU, 24, col, 1.6)
+	draw_arc(center, r_out, 0.0, TAU, 24, Color(col.r, col.g, col.b, pulse * 0.55), 1.0)
+	# Four chevrons at the cardinal points, pointing inward at the hex.
+	for k in 4:
+		var a: float = float(k) * (PI * 0.5)
+		var dir := Vector2(cos(a), sin(a))
+		var perp := Vector2(-dir.y, dir.x)
+		var tip: Vector2 = center + dir * (r_out + 2.0)
+		draw_line(tip, tip - dir * 4.0 + perp * 3.0, col, 1.3)
+		draw_line(tip, tip - dir * 4.0 - perp * 3.0, col, 1.3)
 
 
 func _draw_x_marker(pos: Vector2, col: Color) -> void:
@@ -300,21 +351,24 @@ func _draw_header_chip() -> void:
 		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_FRIENDLY)
 
 
-# BFS shortest path from HQ → selected_idx; draw as accent-green dashed polyline
+# BFS shortest path from the carrier's current sector → selected_idx (falls
+# back to HQ when current_idx is unset); draw as accent-green dashed polyline.
 func _draw_active_route(sectors: Array) -> void:
 	if selected_idx < 0 or selected_idx >= sectors.size():
 		return
-	var hq_idx := -1
-	for i in sectors.size():
-		if sectors[i].is_hq:
-			hq_idx = i
-			break
-	if hq_idx == -1 or hq_idx == selected_idx:
+	var root_idx := current_idx
+	if root_idx < 0 or root_idx >= sectors.size():
+		# Fall back to HQ when the carrier's location is unknown.
+		for i in sectors.size():
+			if sectors[i].is_hq:
+				root_idx = i
+				break
+	if root_idx == -1 or root_idx == selected_idx:
 		return
 
 	# BFS — record predecessor map
-	var prev: Dictionary = {hq_idx: -1}
-	var queue: Array[int] = [hq_idx]
+	var prev: Dictionary = {root_idx: -1}
+	var queue: Array[int] = [root_idx]
 	while queue.size() > 0:
 		var cur: int = queue.pop_front()
 		if cur == selected_idx:

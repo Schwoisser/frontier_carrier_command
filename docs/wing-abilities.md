@@ -6,6 +6,8 @@ Per-airframe lineage, hardpoint summary, signature ability, and strategic role f
 
 Signature abilities fire **passively** from the wing AI when their trigger conditions hold — there are no player hotkeys for Ping / Dive / Salvo / Flak / Cloak / Surge / Long Lance / Siege. Charges refresh on launch (small craft) or are one-per-mission (capitals don't RTB). The player commands at the operational level (orders 1–6 + rosette, target picks, waypoints) and can flip per-wing **stance toggles** in the inspect tooltip to opt out of an auto-behavior or hold fire for a planned ambush.
 
+> In the persistent-hub model, "mission" / "sortie" means a single sector **engagement** — there's no separate mission scene boundary. Small-craft "1 / sortie" charges still reset on wing launch; capital "1 / mission" charges reset on sector entry (capitals don't RTB to relaunch).
+
 | Wing | Behavior | Trigger (high level) | Charges | Stance toggle |
 |---|---|---|---|---|
 | Scout           | Active Ping         | First-contact with new capital, or RECON arrival, or forced retreat | 1 / sortie | — |

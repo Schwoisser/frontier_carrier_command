@@ -5,6 +5,9 @@ signal sector_control_changed(sector_idx: int, new_control: int)
 signal supply_tier_changed(new_tier: int)
 signal hq_lost()
 signal war_tick_completed(tick_number: int)
+# Emitted after a batch of ticks advanced via advance_war(); carries the count
+# and a reason tag ("jump" / "drydock" / "periodic") so the HUD can surface it.
+signal war_advanced(count: int, reason: String)
 
 # War state
 var sectors: Array = []          # Array[SectorData]
@@ -12,6 +15,24 @@ var supply_tier: int = 4         # 1–4, derived from sectors held
 var war_tick_count: int = 0
 var campaign_seed: int = 0
 var campaign_size: int = 30      # number of sectors
+
+# Carrier's current sector — mirror of GameManager.current_sector_idx, set on
+# jump-in. Used only to exempt the occupied sector from global production / flip
+# evaluation while the player is fighting in it. -1 = unset (no exemption).
+var current_sector_idx: int = -1
+
+# In-flight jump record — stamped by TacticalView._begin_jump just before the
+# sector load so the destination can place the carrier at the reciprocal jump
+# point (the one pointing back at pending_jump_from). Runtime-only; not saved.
+var pending_jump_from: int = -1
+var pending_jump_to: int = -1
+
+# Periodic war-tick timer (optional; OFF by default). When enabled, TacticalView
+# accrues elapsed seconds in _process and fires advance_war(1, "periodic") each
+# interval. periodic_tick_elapsed is the running accumulator (persisted).
+var periodic_tick_enabled: bool = false
+var periodic_tick_interval: float = 360.0
+var periodic_tick_elapsed: float = 0.0
 
 # Logistics nudge — accumulated by ESCORT_RESUPPLY success via
 # apply_resupply_credit(N). Decays by SUPPLY_CREDIT_DECAY each war tick (clamped
@@ -74,11 +95,60 @@ func tick(times: int = 1) -> void:
 
 
 func ticks_for_damage(hull_pct: float) -> int:
-	# How many war ticks pass based on carrier hull damage at base
+	# How many war ticks pass based on carrier hull damage at base.
+	# DEPRECATED in the persistent-hub flow (the war advances on jump / drydock /
+	# periodic, not on return-to-base). Retained for the legacy return_to_base
+	# shim and existing tests until those are retired.
 	if hull_pct >= 0.9:   return 1
 	elif hull_pct >= 0.6: return 2
 	elif hull_pct >= 0.3: return 4
 	else:                 return 7
+
+
+# Single sanctioned entry point for advancing the war. Every trigger — jump,
+# drydock repair, periodic timer — routes through here so reasons can be logged
+# and surfaced to the HUD via the war_advanced signal.
+func advance_war(n: int, reason: String = "") -> void:
+	if n < 1:
+		return
+	tick(n)
+	emit_signal("war_advanced", n, reason)
+
+
+# Drydock repair → war ticks. Repairing the carrier advances the war in
+# proportion to hull restored, capped at the same worst-case (7) the old
+# hull-damage cliff charged. Repairing nothing costs nothing.
+const REPAIR_HULL_PER_TICK := 0.15
+func ticks_for_repair(hull_before: float, hull_after: float) -> int:
+	var delta := hull_after - hull_before
+	if delta <= 0.0:
+		return 0
+	# Subtract a tiny epsilon before ceil so repairing an exact multiple of
+	# REPAIR_HULL_PER_TICK (e.g. 0.15) isn't over-charged a tick by float error.
+	return clampi(ceili(delta / REPAIR_HULL_PER_TICK - 0.0001), 1, 7)
+
+
+# Declare which sector the carrier currently occupies (mirror of
+# GameManager.current_sector_idx). Used by _is_exempt during a war tick.
+func set_current_sector(idx: int) -> void:
+	current_sector_idx = idx
+
+
+# Index of the HQ sector (single source of truth for the friendly anchor).
+# Falls back to 0 if no sector is flagged is_hq.
+func hq_index() -> int:
+	for i in sectors.size():
+		if sectors[i].is_hq:
+			return i
+	return 0
+
+
+# The sector the carrier occupies is exempt from global production and flip
+# evaluation during a war tick — the ground the player is fighting on stays
+# stable underfoot. Mission-casualty hooks (apply_mission_kills / losses) still
+# call _evaluate_flip on it directly, so it can still flip mid-fight from combat.
+func _is_exempt(idx: int) -> bool:
+	return idx == current_sector_idx
 
 
 # Apply mission kill totals to the sector's enemy_fleet, floored at zero.
@@ -218,7 +288,10 @@ func print_war_map() -> void:
 # ---------------------------------------------------------------------------
 
 func _produce_fleets() -> void:
-	for s: SectorData in sectors:
+	for i in sectors.size():
+		if _is_exempt(i):
+			continue  # occupied sector stays stable underfoot
+		var s: SectorData = sectors[i]
 		match s.control:
 			SectorData.SectorControl.FRIENDLY:
 				_produce_for_sector(s, true)
@@ -443,6 +516,8 @@ func _migration_ceiling(target: SectorData, class_key: String) -> int:
 
 func _resolve_pressure() -> void:
 	for i in sectors.size():
+		if _is_exempt(i):
+			continue  # occupied sector only flips from combat (apply_mission_kills), not global pressure
 		_evaluate_flip(i)
 
 

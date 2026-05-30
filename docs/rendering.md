@@ -12,6 +12,14 @@ All `draw_*` calls live inside `_draw()` or its callees. Calling `draw_line(...)
 
 **Wings render as formations, not as one blip.** A small-craft wing is 5 TUnits in `_units` sharing one `wing_idx`; each craft is drawn by the existing `_blip_wing` dispatcher at its own `position` and `facing`. No new draw helpers were added for the formation refactor — the V-wedge geometry comes purely from per-craft world positions computed in `_move_follower` (`leader.position + perp * sx - fwd * sy` using the `_FORMATION_V` offsets). Trails are per-craft as well; `_advance_projectiles` and `_update_weapons` already iterate `_units.values()`, so projectile origins and impact effects scale up automatically. The `N/M` craft count badge in the wings panel is the only new chrome.
 
+**Overlays draw above a scrim, not inside `_draw()`.** The persistent-tactical-hub overlays (StrategicOverlay, LoadoutScreen, DrydockOverlay, DebriefScreen) are *hosted child scenes* on a TacticalView-owned CanvasLayer (layer 50, opened via `open_overlay`) — they are full scenes with their own draw/UI, **not** procedural `draw_*` calls inside TacticalView's `_draw()`. To separate them from the live world, the last thing `_draw_hud()` does is paint a full-screen scrim when `_overlay_active()` returns true: `draw_rect(Rect2(0, 0, 1280, 720), Color(C_BG.r, C_BG.g, C_BG.b, 0.82))`. The hosted overlay node sits above this scrim and renders its opaque UI on top, so the world dims behind it.
+
+## Starfield Background
+
+`_draw_starfield()` runs inside `_draw_world()` immediately after the `C_BG` fill and before the radar grid. Three parallax star layers — `p = 0.15 / 0.45 / 0.75` (`_STARFIELD_PARALLAX`) — plus a mid-depth galaxy layer at `p = 0.35`. Each layer projects via `(star.pos − cam_pos * p) * cam_zoom + (HALF_W, HALF_H)` and culls offscreen points before `draw_circle`. Stars and galaxies are generated once per mission in `_generate_starfield()`, seeded from `hash(target_sector_idx)` (same convention as SWEEP / STRIKE / RELIEVE) — stable across save/load, varies by sector. Mission-only state; not persisted.
+
+Galaxies render as 4 concentric ellipses (rising alpha, shrinking radii) with a bright core; most use a neutral `C_DIM` tint, ~25% roll a `C_GALAXY_WARM` or `C_GALAXY_COOL` accent. Below `LOW_ZOOM_GATE = 0.10` galaxies skip rendering (they collapse to noise at strategic zoom); stars stay visible at all zooms. Near-layer stars twinkle by modulating alpha against `_pulse`; twinkle is frozen while `_paused` so a paused frame reads as "stopped time". `Frontier Carrier Command Background.html` at project root is the visual mockup / source-of-truth — mirror that geometry when adjusting parameters.
+
 ## SVG → World Mapping (`_svg_pt`)
 
 Blip geometry is authored in SVG with a **nose-up convention** (+y points "back" along the hull, +x is right of the nose). The renderer rotates the geometry to match the unit's `facing` and scales it to world pixels. The helper:
@@ -72,6 +80,16 @@ Stock variants (`AUTO_CANNON`, `STD_MISSILE`, `HEAVY_TORP`, etc.) carry no role 
 
 **Data plumbing** — `_apply_weapon_variants` (`TacticalView.gd`) stamps both `w["variant_id"]` and `w["slot_class"]` onto each hardpoint at wing spawn. `_spawn_projectile` propagates `variant_id` onto the projectile dict; the render path in `_draw_world` calls `_variant_fx(variant_id)` to pull the role overlay, then `_variant_tint(team_col, fx)` to recolour the base.
 
+## Travel Jump Points & Friendly Base
+
+The persistent-hub refactor adds two world-anchored zone draws to `_draw_world`, both mirroring the existing retreat-zone draw (faint activation ring + glyph + pulse + label, all scaled by `cam_zoom`). No new palette entries — both reuse `C_*`.
+
+**Travel jump-point blips** — one per adjacent sector, from `_travel_jps` (`{pos, neighbor_idx}`). Each draws a faint activation ring (`TRAVEL_JP_RADIUS × cam_zoom`), an 8-dash outer ring, a solid inner ring + centre dot, three forward chevrons pointing out of the sector toward the destination, and the destination sector name label. The ring/chevrons/label are tinted by the **destination** sector's control color via `_sector_control_color(neighbor_idx)` — FRIENDLY green / CONTESTED `C_WARN` amber / ENEMY `C_ENEMY` red — so the player reads the destination's allegiance before committing the jump. The JP the carrier is parked on brightens and adds a `[ JUMP READY ]` prompt.
+
+**Objective routing highlight** — when `GameManager.designated_target_idx >= 0`, the next hop toward it (`_next_hop_toward`, falling back to direct adjacency) gets an extra `C_PRIMARY` orange ring + centred `OBJECTIVE` tag drawn on top of the destination-tinted ring. Marks which jump advances the designated mission.
+
+**Friendly-base blip** — when `_base_pos != Vector2.ZERO`, a station glyph (hexagon ring + inner hub + four docking spokes) and a dock-zone activation ring (`DOCK_RADIUS × cam_zoom`) draw at the base. Tinted `C_ACCENT` when the carrier is in dock range (`_carrier_at_friendly_base()`), `C_DIM` otherwise — same in-range/out-of-range convention as the retreat zone. Label reads `FRIENDLY BASE`, with a `[ DOCKED — SHOP / DRYDOCK ]` prompt when docked.
+
 ## Projectile Impact Explosions
 
 Three explosion tiers, dispatched in `_draw_world` on `e.kind`:
@@ -85,6 +103,24 @@ Three explosion tiers, dispatched in `_draw_world` on `e.kind`:
 `death` is the legacy unit-kill tier (capital vs small craft branches on `e.capital`). Impact tiers fire from `_advance_projectiles` immediately on confirmed impact — independent of whether the damage roll lands (VETERAN_CREW absorb still shows the burst; the impact happened, the damage didn't). Dodged projectiles (evasion roll succeeds) are consumed silently with no explosion.
 
 Spawn via `_spawn_impact_explosion(pos, kind)` for impact tiers, `_spawn_explosion(unit)` for unit deaths. Both write to the shared `_explosions` array; the render branch in `_draw_world` does the dispatch.
+
+## Jump FX
+
+World-anchored hyperspace burst — the same TTL-dict-in-`_process`, drawn-in-`_draw_world` family as `_pings` / `_explosions`. `spawn_jump_fx(world_pos, kind)` (kind = `"arrival"` / `"departure"`) appends `{pos, ttl, life, kind}` to `_jump_fx` and plays the shared jump tone; `_decay_ttl_list(_jump_fx, delta)` ticks it each frame, `_draw_jump_fx()` renders it from `_draw_world` (offscreen entries culled via `_on_screen`).
+
+- **Triggers** — departure fires in `_begin_jump` at the carrier's current position before the sector unloads; arrival fires in `_load_sector` at the drop-in point (replaces the legacy thin jump-in flash — the richer burst reads as a real jump).
+- **Life** — `JUMP_FX_LIFE = 0.7 s`. Alpha is driven by `ttl / life` (1→0); `prog = 1 - t` drives the streak expansion.
+- **Primitive** — 24 radial streaks (`draw_line`) + an expanding `draw_arc` ring + a white `draw_circle` core flash. Streaks mirror JumpTransition's streak field. Tinted `C_ACCENT` (ring/core lift to white) — no new palette entry.
+- **Arrival vs departure** — departure streaks fly *outward* from the centre as `prog` rises; arrival streaks rush *inward*, collapsing onto the drop point.
+- **Camera / pause** — all radii (streak length, ring, core) are pre-multiplied by `cam_zoom` so the burst stays world-scaled at any zoom. Tick is gated on the standard `_process` decay path, so a paused frame holds the burst frozen.
+
+## War-Tick Chips
+
+`_wartick_chips` are TTL dicts (`{msg, ttl, life, col}`) on the same decay path as the notification chip, reusing that chip's box style (`draw_rect` fill + border + left accent line + label). They stack centred below the top bar at `y = 102` (just under the general-notification band at `76..98`), drawn in screen space by `_draw_wartick_chips(font)` from `_draw_hud`. When the war advances, a `WAR ADVANCED (reason)` chip plus up to `WARTICK_FLIP_CHIPS` per-sector flip chips (and a `+N MORE SECTOR CHANGES` overflow chip) are pushed; each flip chip is tinted by the new control color via `_control_color`. Mission-only; not persisted.
+
+## War-Map Overlay (`WarMapDisplay`)
+
+The reusable war-map renderer now draws a distinct "YOU ARE HERE" marker (double concentric ring + spokes) at the carrier's current sector, and roots the active BFS jump route at the current sector → designated target (falling back to HQ when the current sector is unset).
 
 ## Common Pitfalls
 

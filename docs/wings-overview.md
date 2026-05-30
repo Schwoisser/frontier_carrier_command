@@ -8,7 +8,7 @@ Roster, ordnance, loadout, armory, and orders. For per-airframe role / lineage /
 
 **Order propagation.** Right-click rosettes, hotkeys 1–6, and panel selection commit on the leader; the leader's `order` / `strike_target_id` / `waypoint_pos` propagate to all followers each tick via `_move_follower`. If the leader dies, the lowest live `craft_idx` is promoted (`_promote_wing_leader`) and inherits ability charges and waypoint state.
 
-**Mid-mission craft loss is permanent for that mission.** A craft killed in combat is despawned immediately (`_apply_damage` → `_spawn_explosion`); RTB/dock/relaunch does not respawn it. Refilling to 5 happens between missions in `LoadoutScreen` (60 pts per missing craft).
+**In-sector craft loss is permanent for that engagement.** A craft killed in combat is despawned immediately (`_apply_damage` → `_spawn_explosion`); RTB/dock/relaunch does not respawn it. Docking at a friendly base **always fully refills** lost craft for free (`GameManager.replenish_wings_only()` → `_replenish_wings(1.0)`), regardless of supply tier — a friendly base is a full resupply. (The loadout/shop overlay still has a paid per-craft refill row, but it only surfaces when a wing is below fixed size, which a base dock has already corrected.)
 
 ## Wing Roster
 
@@ -59,26 +59,28 @@ A wing that docks with a half-empty magazine pays half the listed cost. Each har
 
 ## Loadout
 
-`GameManager` holds two index arrays set by `LoadoutScreen`:
+`GameManager` holds two **persistent** index arrays (saved v10), edited in the in-tactical loadout overlay:
 
-- `deployed_wing_indices` — wings that start the mission flying
-- `reserve_wing_indices` — wings that start docked, launched on demand
+- `deployed_wing_indices` — wings that should be flying (auto-scrambled)
+- `reserve_wing_indices` — wings that should be docked, launched on demand
 
 `set_default_loadout()` pre-fills DEPLOY with all operational wings up to bay capacity.
 
-**LoadoutScreen** cycles each wing through three states on click:
+The **loadout overlay** (`LoadoutScreen`, opened via the SHOP button when the carrier is parked at a friendly base — `_carrier_at_friendly_base()`) cycles each wing through three states on click:
 
-- **DEPLOY** (green check) — starts airborne
-- **RESERVE** (yellow anchor) — starts docked, launchable mid-mission
+- **DEPLOY** (green check) — should be airborne
+- **RESERVE** (yellow anchor) — should be docked, launchable on demand
 - **STANDBY** — not participating
 
-Bay budget counts both DEPLOY and RESERVE. At least one wing (deployed or reserve) is required to launch.
+Bay budget counts both DEPLOY and RESERVE. At least one wing (deployed or reserve) is required.
 
-**Wing hulls heal between missions.** A damaged wing that RTBs at 30% hull starts the next mission at 100% — the LoadoutScreen is the mission-boundary refit.
+**No pre-mission scene step.** The persistent-tactical-hub refactor removed the discrete BRIEFING→LOADOUT→TACTICAL scene swaps. The loadout overlay is hosted on a child `CanvasLayer` and emits `closed(launched)` instead of swapping scenes. On LAUNCH close, `TacticalView._reconcile_wings_to_loadout()` makes the live sector match the chosen states: DEPLOY wings launch (spawning their craft airborne if freshly bought), RESERVE wings spawn/dock, STANDBY wings dock if already live (never spawn — STANDBY is docked-and-not-scrambled, same on-map state as RESERVE, distinguished only by exclusion from the deploy set). A BACK close cancels with no reconcile. Counts only ever grow (a carrier upgrade adds bays), so no live wing is ever stranded.
+
+**Wing hulls heal on docking at a friendly base — free.** A damaged wing that docks within `DOCK_RADIUS` of the base station triggers `GameManager.replenish_wings_only()` once per dock (heals hulls, **fully refills lost craft** regardless of supply tier, ticks wound timers, runs model maintenance). **KIA pilot replacement stays supply-gated** — `_replenish_wings` only auto-assigns a replacement pilot when the supply-tier rate exceeds 0.3 (tiers 3–4), so at low supply a dead pilot still needs the paid shop slot. The carrier HULL is **not** healed this way — carrier repair is drydock-only (the DRYDOCK action, which costs war ticks). The loadout/shop overlay is reached at the same friendly base.
 
 ## Wing Shop
 
-Right-panel shop tab in `LoadoutScreen`. Three sections.
+Right-panel shop tab in the in-tactical loadout/shop overlay (`LoadoutScreen`, reached via the SHOP button while parked at a friendly base — not a standalone pre-mission screen, not DebriefScreen). Three sections.
 
 **Wing size is fixed.** Every small-craft wing flies as a flight of 5; capital wings are single hulls. There is no capacity upgrade — losses are restored only by refilling.
 
@@ -103,7 +105,7 @@ Right-panel shop tab in `LoadoutScreen`. Three sections.
 - New wing gets a fresh pilot (or captain, for capitals), the supply-tier-current model variant, full craft count from `WingData.FIXED_CRAFT` (5 for small craft, 1 for capitals).
 - Auto-added to `deployed_wing_indices` if space allows.
 
-DebriefScreen has no shop — all between-mission spending happens here.
+All wing/refit/mod spending happens in this overlay; it is the only shop surface (reached at any friendly base).
 
 ## Wing Armory
 

@@ -86,6 +86,14 @@ func is_at_cap(fleet: Dictionary) -> bool:
 	return true
 
 
+# True when this sector hosts a friendly base — shop + drydock are reachable
+# only near such a base (Part 6). A sector qualifies whenever it is under
+# friendly control; HQ is always FRIENDLY at generation so the campaign always
+# opens with a base.
+func has_friendly_base() -> bool:
+	return control == SectorControl.FRIENDLY
+
+
 func has_friendly_adjacent(sectors: Array) -> bool:
 	for idx in adjacent_indices:
 		if sectors[idx].control == SectorControl.FRIENDLY:

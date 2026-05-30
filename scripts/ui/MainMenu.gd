@@ -398,7 +398,8 @@ func _on_new_game(idx: int, size: int) -> void:
 	SoundManager.ui_click()
 	SaveManager.delete_save()
 	GameManager.new_campaign(size, randi())
-	get_node("/root/Main").go_to(GameManager.State.BASE)
+	# Persistent-hub flow: boot straight into the tactical view (HQ sector).
+	get_node("/root/Main").go_to(GameManager.State.TACTICAL)
 
 
 func _on_load_game() -> void:
@@ -406,7 +407,8 @@ func _on_load_game() -> void:
 		return
 	if SaveManager.load_game():
 		SoundManager.ui_click()
-		get_node("/root/Main").go_to(GameManager.State.BASE)
+		# Persistent-hub flow: resume into the carrier's current sector.
+		get_node("/root/Main").go_to(GameManager.State.TACTICAL)
 	else:
 		SoundManager.failure()
 		_load_failed_until = Time.get_ticks_msec() + LOAD_FLASH_MS

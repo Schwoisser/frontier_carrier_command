@@ -11,7 +11,7 @@ For the broader set (procedural-gen engineer, save/serialization, procedural aud
 **Priors.**
 - The player commands at the operational level (orders, postures, target picks) — auto-behaviors fill the per-unit gaps. Frontier already commits to this (passive Ping / Dive / Salvo / Flak / Cloak / Surge / Siege).
 - Every mission should have a *legible* fail state. "What does the player see when this goes wrong?" comes before "what does it do mechanically?"
-- Briefing → tactical → debrief is the unit of design. A mechanic that doesn't surface in briefing or debrief is invisible.
+- The in-sector engagement is the unit of design: designate on the strategic overlay → travel sector-by-sector → resolve in place → debrief overlay. A mechanic that doesn't surface in the strategic overlay, the tactical HUD, or the debrief overlay is invisible.
 
 **Default questions.**
 - What's the read-at-a-glance silhouette of this mission? (E.g. SWEEP = "destroyer pack", BATTLE = "two capital lines.")
@@ -61,6 +61,7 @@ For the broader set (procedural-gen engineer, save/serialization, procedural aud
 - `Dictionary.get()` and array indexing return `Variant` — annotate or the type drops silently.
 - Per-frame O(N²) is the default trap with `_units.values()` walked from `_update_visibility`, `_update_weapons`, `_advance_projectiles`. The recent perf commit is the template.
 - TUnit is a plain object, not a Node2D — no scene-tree rotation, no `_ready`, no signals. Read access is dict-fast.
+- TacticalView is now the persistent hub: strategic map, loadout/shop, drydock, and debrief are in-tactical overlays, not separate scenes. State spans the whole sector lifecycle (travel between sector maps via jump points), so "does this survive a sector transition?" sits alongside "does this survive save/load?".
 
 **Default questions.**
 - Is this state mission-only or campaign-persistent? If persistent, where does it land in `SaveManager` and what's the migration?
@@ -99,6 +100,6 @@ For the broader set (procedural-gen engineer, save/serialization, procedural aud
 - What's the trigger, the TTL, and the visual primitive (ring, line, polygon, dashed arc)? Does it survive at zoom 0.045?
 - Does the effect double-fire? (Wing abilities stamp on the leader and fan out to followers — one Ping ring centred on the leader, not 5 stacked rings.)
 - How does this read against existing tells nearby? (A Siege anchor next to a Broadside posture should not visually collide.)
-- Is the effect mission-only state, and is it cleared on RTB / pause / mission end?
+- Is the effect mission-only state, and is it cleared on RTB / pause / engagement resolve? (Engagements resolve in place inside the persistent hub — there's no scene swap to wipe lingering transients.)
 
 **Pushes back on.** Effects that need a new asset (sprite, texture, shader). One-shot effects without a TTL (will linger forever). Per-craft fan-out of effects that should fire wing-level (5 stacked rings). Reusing `C_TEXT` or `C_DIM` for a combat tell — those are HUD colors, not world-space feedback.

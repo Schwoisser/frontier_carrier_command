@@ -55,6 +55,11 @@ const C_HUD_BDR  := Color(0.14, 0.26, 0.20)
 const C_PRIMARY  := Color(1.00, 0.70, 0.10)    # primary target accent
 const C_FLASH     := Color(1.00, 0.55, 0.10, 0.75)
 const C_TRANSPORT := Color(0.38, 0.72, 1.00)
+# Galactic background — rare colour accents on the procedural starfield. Heavily
+# desaturated so they read as "hint of colour against the radar dark", not vivid
+# space art. See `Frontier Carrier Command Background.html` for the mockup.
+const C_GALAXY_WARM := Color(0.55, 0.36, 0.16, 0.22)
+const C_GALAXY_COOL := Color(0.28, 0.22, 0.46, 0.22)
 
 # ---------------------------------------------------------------------------
 # Weapon FX (variant differentiation)
@@ -294,6 +299,14 @@ const PANIC_DURATION          := 2.0
 # off the threat axis and pulls the brawl back into the carrier's gun arcs.
 const CARRIER_DRIFT_TRIGGER_RANGE := 1900.0  # ~ attack_range × 1.05 + buffer
 const CARRIER_DRIFT_MIN_DIST      := 1500.0  # below this distance, push harder
+
+# Player Carrier — Cruise Boost. With a waypoint and no visible enemy inside
+# CARRIER_CRUISE_CLEAR_RANGE, the carrier sails at CARRIER_CRUISE_MULT × its
+# base speed so empty-sector transit across the 19800-wide map isn't tedious.
+# The boost lapses the moment an enemy enters detection range, dropping the
+# carrier back to combat-deliberate speed.
+const CARRIER_CRUISE_MULT        := 2.4
+const CARRIER_CRUISE_CLEAR_RANGE := 2200.0
 
 # Player Carrier — Auto-Broadside posture. While anchored (no waypoint) the
 # carrier rotates to put a heavy enemy capital on its beam, then buffs the
@@ -829,6 +842,22 @@ const FIGHTER_REAR_ARC_HALF         := PI / 2.0   # 90° rear cone
 var _hazards: Array = []
 var _asteroid_hazards: Array = []   # cached subset of _hazards (kind == "asteroid"); rebuilt at _spawn_hazards
 
+# Galactic background — procedural starfield + galaxies, generated once per
+# mission, seeded from target_sector_idx (stable across save/load, varies by
+# sector). Mission-only state, not persisted. See
+# `Frontier Carrier Command Background.html` for the visual mockup.
+# _starfield: 3 parallax layers
+#   layer := {p: float, stars: Array[Dictionary]}
+#     star := {pos: Vector2, r: float, col: Color, twinkle: float}
+#       twinkle phase (0..TAU) is per-star; near-layer stars modulate alpha by
+#       _pulse + twinkle, deeper layers ignore it.
+# _galaxies: Array of {pos: Vector2, rx: float, ry: float, rot: float, tint: Color}
+const _STARFIELD_PARALLAX := [0.15, 0.45, 0.75]
+const _STARFIELD_COUNTS   := [80,   120,  80]
+const _GALAXY_PARALLAX    := 0.35
+var _starfield: Array = []
+var _galaxies: Array  = []
+
 # Spatial hash for nearest-unit queries. Rebuilt every frame in _update_visibility
 # from end-of-frame positions, then queried in the next frame's AI step (the same
 # 1-frame staleness already accepted by _visible_enemy_ids). Bucket size chosen so
@@ -907,6 +936,20 @@ var _friendly_killed_by_class: Dictionary = {
 	"carriers":         0,
 }
 
+# Streaming war-feedback ledgers (Part 4, decision #2). Every capital death
+# recorded into _enemy_killed_by_class / _friendly_killed_by_class also appends a
+# one-class delta here. A WAR_FLUSH_INTERVAL timer in _process flushes these to
+# the CURRENT sector via WarStateManager.apply_mission_kills/apply_friendly_losses
+# so the occupied sector thins (and can flip) mid-fight, then clears them.
+# IMPORTANT: only ACTUAL deaths from _apply_damage append here — escaped/erased
+# primaries (CARRIER_STRIKE jump-out, STRIKE escape) are NOT streamed (they
+# decrement _enemy_killed_by_class but never appended here, so they never reach
+# the war state as a kill).
+var _pending_war_kills: Dictionary = {}
+var _pending_war_losses: Dictionary = {}
+var _war_flush_timer: float = 0.0
+const WAR_FLUSH_INTERVAL := 2.0
+
 # Cannon tracers — short fading lines from shooter to target at fire-time.
 # Each: {from: Vector2, to: Vector2, ttl: float, life: float, col: Color}
 var _tracers: Array = []
@@ -920,11 +963,33 @@ var _projectiles: Array = []
 var _carrier_hit_flash: float = 0.0
 
 # Mission outcome
-var _mission_state := "active"  # "active" | "success" | "failure"
+# "active"   — mission objective live; per-type tickers run, _check_mission evals.
+# "success"  — objective met; the end-of-mission banner shows, _end_timer counts
+#              down to the debrief overlay (combat keeps running underneath).
+# "failure"  — objective failed; same banner→debrief path.
+# "resolved" — debrief dismissed (Part 8). The mission is OVER but the player
+#              stays in the live sector — combat (AI / weapons / projectiles)
+#              keeps running while ALL mission-specific tickers hard-stop.
+var _mission_state := "active"  # "active" | "success" | "failure" | "resolved"
 var _end_timer     := 0.0
 var _end_label     := ""
 
 var _mission: MissionData = null
+
+# Persistent-hub flow: the sector whose tactical map is currently loaded. Mirror
+# of GameManager.current_sector_idx; authoritative runtime value while playing.
+var _current_sector_idx: int = -1
+
+# Ambient sector-spawn policy (Part 4). Decides which side(s) of a sector's
+# garrison are painted onto the tactical map from its SectorData fleet dicts.
+# AMBIENT_NONE means the active mission mints its own complete composition, so
+# the ambient pass is skipped to avoid double-spawning.
+enum {
+	AMBIENT_FULL,           # both sides present (contested sector)
+	AMBIENT_ENEMY_ONLY,     # enemy garrison only (enemy-held sector)
+	AMBIENT_FRIENDLY_ONLY,  # allied garrison only (friendly-held sector)
+	AMBIENT_NONE,           # mission owns the spawn — skip ambient
+}
 
 # HUD order-button rects (set during _draw)
 var _order_btn_rects: Array = []   # Array[Rect2], indexed by WingOrder
@@ -996,6 +1061,69 @@ const SEARCH_REPATH_INTERVAL := 8.0  # hunter ai_state repath cadence
 # Encounter / jump points
 var _jump_points: Array = []   # Array[Vector2]
 var _encounter_timer: float = 0.0
+
+# Travel jump points (Part 2) — one per adjacent sector of the current sector,
+# placed on the tactical-map edge by strategic bearing. Distinct from
+# _jump_points (enemy-wave spawn origins) and _retreat_jp (back-jump anchor).
+# Each entry: {pos: Vector2, neighbor_idx: int}. Mission-only; rebuilt on every
+# sector load in _spawn_sector_contents.
+var _travel_jps: Array = []
+const TRAVEL_JP_RADIUS := 90.0
+const JUMP_FUEL_COST := 0.10
+var _btn_jump   := Rect2()
+var _jump_hover := false
+var _jumping: bool = false
+
+# ---------------------------------------------------------------------------
+# Overlay manager (Part 10). One overlay open at a time. The hosted node is
+# parented under a child CanvasLayer (layer 50, below Main's fade layer 100)
+# so existing Node2D / Control screens (WarMapDisplay / LoadoutScreen /
+# DebriefScreen) draw their own full-screen UI on top of a dim scrim — no
+# procedural rewrite (cross-cutting decision #4). Opening forces the sim to
+# pause; closing restores the prior pause state. Esc closes; while open, all
+# world input (selection / camera / zoom / rosette) is captured.
+enum OverlayKind { NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF }
+var _overlay_kind: int = OverlayKind.NONE
+var _overlay_node: Node = null
+var _overlay_layer: CanvasLayer = null
+var _was_paused_before_overlay := false
+var _btn_strategic := Rect2()
+var _strategic_hover := false
+
+# ---------------------------------------------------------------------------
+# Friendly base, shop & drydock (Part 6). The current sector spawns a base
+# station whenever it has_friendly_base(); the carrier docks by parking within
+# DOCK_RADIUS of _base_pos. Docking heals wings for free (replenish_wings_only,
+# once per dock via the _docked_at_base edge flag); the carrier HULL is repaired
+# only via the DRYDOCK action, which costs war ticks (decision #7). SHOP and
+# DRYDOCK context buttons enable only while docked.
+var _base_pos: Vector2 = Vector2.ZERO
+const DOCK_RADIUS := 90.0
+var _docked_at_base := false        # edge flag: true while parked at base this dock
+var _btn_shop    := Rect2()
+var _shop_hover  := false
+var _btn_drydock := Rect2()
+var _drydock_hover := false
+# Drydock target-hull selector (0.25 / 0.50 / 1.0 discrete options). Only read
+# while the drydock overlay is open; the commit reads back the chosen target.
+const DRYDOCK_TARGETS := [0.25, 0.50, 0.75, 1.0]
+
+# Jump FX (Part 10) — world-anchored hyperspace burst transient, ticked via
+# _decay_ttl_list and drawn in _draw_world. Each entry:
+#   {pos: Vector2, ttl: float, life: float, kind: String}  kind="arrival"/"departure"
+# Streak geometry mirrors JumpTransition; see _draw_jump_fx.
+var _jump_fx: Array = []
+const JUMP_FX_LIFE := 0.7
+
+# War-tick feedback chips (Part 10). Each entry:
+#   {msg: String, ttl: float, life: float, col: Color}
+# Sector control flips are buffered during a tick and flushed into a chip stack
+# when war_advanced fires. Capped so a multi-flip tick doesn't flood the HUD.
+var _wartick_chips: Array = []
+var _wartick_pending_flips: Array = []   # buffered [{idx, control}] within a tick
+const WARTICK_CHIP_LIFE := 4.5
+const WARTICK_CHIP_MAX_VISIBLE := 6
+const WARTICK_FLIP_CHIPS := 3            # explicit per-sector flips before "+N more"
 
 # CARRIER_STRIKE reinforcement progress — index into
 # CARRIER_STRIKE_REINFORCEMENT_TIMES; advances each time a wave fires.
@@ -1207,10 +1335,31 @@ func _perf_dump() -> void:
 # ---------------------------------------------------------------------------
 
 func _ready() -> void:
-	_mission = GameManager.current_mission
-	if _mission == null:
+	# Persistent-hub flow: the carrier boots into its current sector. Adopt the
+	# designated mission ONLY when standing in its target sector; otherwise this
+	# is an ambient sector and Part 4 (_spawn_sector_fleets) spawns its garrison
+	# from the sector's own fleet dicts — _mission stays null.
+	_current_sector_idx = GameManager.current_sector_idx
+	if _current_sector_idx < 0:
+		_current_sector_idx = WarStateManager.hq_index()
+	_mission = null
+	if GameManager.designated_mission != null \
+			and GameManager.designated_target_idx == _current_sector_idx:
+		_mission = GameManager.designated_mission
+	elif GameManager.current_mission != null:
+		# Legacy single-mission entry path (and standalone runs that pre-set it).
+		_mission = GameManager.current_mission
+	# Standalone fallback (no campaign loaded) — keep TacticalView runnable solo.
+	if _mission == null and WarStateManager.sectors.is_empty():
 		_mission = MissionGenerator.generate_mission()
+		_current_sector_idx = _mission.target_sector_idx
 	_ai_tuning = _enemy_ai_tuning(WarStateManager.supply_tier)
+	# War-tick feedback (Part 10) — buffer control flips during a tick and flush
+	# them into the chip stack when the tick completes.
+	if not WarStateManager.sector_control_changed.is_connected(_on_sector_control_changed):
+		WarStateManager.sector_control_changed.connect(_on_sector_control_changed)
+	if not WarStateManager.war_advanced.is_connected(_on_war_advanced):
+		WarStateManager.war_advanced.connect(_on_war_advanced)
 	_spawn_all()
 	# Center camera on carrier
 	if _carrier_id in _units:
@@ -1231,10 +1380,12 @@ func _process(delta: float) -> void:
 	_perf_begin("process_total")
 	_pulse = fmod(_pulse + delta * 2.0, TAU)
 
-	# Camera pan from held keys (allowed while paused)
-	var pd := _pan_dir()
-	if pd != Vector2.ZERO:
-		cam_pos += pd * PAN_SPEED * delta / cam_zoom
+	# Camera pan from held keys (allowed while paused, but suppressed while an
+	# overlay owns the screen — overlays freeze the sim AND the camera).
+	if not _overlay_active():
+		var pd := _pan_dir()
+		if pd != Vector2.ZERO:
+			cam_pos += pd * PAN_SPEED * delta / cam_zoom
 
 	if _paused:
 		queue_redraw()
@@ -1243,6 +1394,16 @@ func _process(delta: float) -> void:
 
 	if _mission_state == "active":
 		_mission_time += delta
+
+	# Optional periodic war tick (Part 5) — OFF by default. When enabled, the war
+	# breathes on a wall-clock cadence even while the player sits in a sector.
+	# Pause-aware (this runs after the _paused early-return) and gated so it never
+	# fires while an overlay is open.
+	if WarStateManager.periodic_tick_enabled and not _overlay_active():
+		WarStateManager.periodic_tick_elapsed += delta
+		if WarStateManager.periodic_tick_elapsed >= WarStateManager.periodic_tick_interval:
+			WarStateManager.periodic_tick_elapsed = 0.0
+			WarStateManager.advance_war(1, "periodic")
 
 	# Expire any active speed boost whose burn window has elapsed. Used by
 	# the Heavy Fighter Dive Boost and the enemy Frigate Phantom Veil — both
@@ -1285,27 +1446,40 @@ func _process(delta: float) -> void:
 	_advance_projectiles(delta)
 	_perf_end("projectiles")
 
+	# Streaming war feedback (Part 4): periodically settle capital deaths into the
+	# current sector so it thins / flips mid-fight. Runs only while unpaused (we
+	# returned early above on _paused).
+	_war_flush_timer += delta
+	if _war_flush_timer >= WAR_FLUSH_INTERVAL:
+		_war_flush_timer = 0.0
+		if not _pending_war_kills.is_empty() or not _pending_war_losses.is_empty():
+			_flush_pending_kills()
+
 	# Decay timed visual effects — single backwards pass per list,
 	# decrement-then-remove to avoid the per-frame .filter() allocation.
 	_decay_ttl_list(_tracers, delta)
 	_decay_ttl_list(_flashes, delta)
 	_decay_ttl_list(_explosions, delta)
 	_decay_ttl_list(_jump_flashes, delta)
+	_decay_ttl_list(_jump_fx, delta)
 	_decay_ttl_list(_pings, delta)
+	_decay_ttl_list(_wartick_chips, delta)
 
 	# Decay carrier hit flash
 	if _carrier_hit_flash > 0.0:
 		_carrier_hit_flash = maxf(0.0, _carrier_hit_flash - delta * 1.8)
 
-	# DEFEND wave timer
-	if not _all_waves_spawned and not _wave_data.is_empty():
+	# DEFEND wave timer — mission-only ticker; hard-stops once the mission
+	# resolves so a dismissed-debrief player isn't fed fresh DEFEND waves.
+	if _mission_state == "active" and not _all_waves_spawned and not _wave_data.is_empty():
 		_wave_timer -= delta
 		if _wave_timer <= 0.0:
 			_wave_timer = WAVE_INTERVAL
 			_spawn_next_wave()
 
-	# RECON scan progress (multi-node)
-	if not _scan_nodes.is_empty() and not _scan_done:
+	# RECON scan progress (multi-node) — mission-only ticker; hard-stops on
+	# resolution so nodes can't be scanned after the objective is over.
+	if _mission_state == "active" and not _scan_nodes.is_empty() and not _scan_done:
 		_update_scan_node_reveals()
 		var all_done := true
 		for node in _scan_nodes:
@@ -1350,6 +1524,19 @@ func _process(delta: float) -> void:
 
 	var carrier: TUnit = _units.get(_carrier_id) as TUnit
 
+	# Friendly-base dock (Part 6) — when the carrier first parks at a friendly
+	# base, replenish WINGS for free (refill craft / replace KIA pilots / model
+	# maintenance). The carrier HULL is NOT healed here — drydock-only repair, at
+	# the cost of war ticks (decision #7). Edge-flagged with _docked_at_base so it
+	# fires once per dock and rearms when the carrier leaves the dock zone.
+	var at_base_now := _carrier_at_friendly_base()
+	if at_base_now and not _docked_at_base:
+		_docked_at_base = true
+		GameManager.replenish_wings_only()
+		_notif("WINGS REPLENISHED — DOCK AT DRYDOCK TO REPAIR HULL", 3.0)
+	elif not at_base_now and _docked_at_base:
+		_docked_at_base = false
+
 	# Resupply dock check
 	var transport: TUnit = _units.get(_transport_id) as TUnit
 	if transport != null and carrier != null:
@@ -1380,10 +1567,12 @@ func _process(delta: float) -> void:
 		unit.hull = minf(1.0, unit.hull + Weapons.CAP_REPAIR_RATE * delta)
 	_perf_end("dock_repair")
 
-	# Auto-scramble: if the carrier just took damage, launch every ready wing
+	# Auto-scramble: if the carrier just took damage, launch every ready wing.
+	# A combat-survivability reflex (not a mission ticker) — keep it live while the
+	# mission is active OR resolved (combat continues in the persistent sector).
 	if _scramble_cooldown > 0.0:
 		_scramble_cooldown = maxf(0.0, _scramble_cooldown - delta)
-	if carrier != null and _mission_state == "active":
+	if carrier != null and _can_navigate():
 		var ch: float = carrier.hull
 		if ch < _carrier_prev_hull - 0.0001:
 			_scramble_ready_wings()
@@ -1396,7 +1585,9 @@ func _process(delta: float) -> void:
 	elif _mission_state in ["success", "failure"]:
 		_end_timer -= delta
 		if _end_timer <= 0.0:
-			_finish()
+			_resolve_and_show_debrief()
+	# "resolved": mission is over; no mission tickers, but combat keeps running
+	# (the live-sector loops above already executed regardless of _mission_state).
 	_perf_end("mission")
 
 	_perf_begin("fog")
@@ -1638,6 +1829,9 @@ func _draw() -> void:
 func _draw_world() -> void:
 	# Background
 	draw_rect(Rect2(0, 0, 1280, 720), C_BG)
+	_perf_begin("draw_starfield")
+	_draw_starfield()
+	_perf_end("draw_starfield")
 	_perf_begin("draw_grid")
 	_draw_grid()
 	_perf_end("draw_grid")
@@ -1761,6 +1955,112 @@ func _draw_world() -> void:
 			if carrier_in:
 				draw_string(ThemeDB.fallback_font, rjps + Vector2(-26, 32),
 					"[ CARRIER IN ZONE ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+
+	# Friendly base (Part 6) — station blip + dock-zone ring. Mirrors the
+	# retreat-zone world draw: C_ACCENT when the carrier is in dock range,
+	# C_DIM otherwise. A small concentric station glyph marks the dockable point.
+	if _base_pos != Vector2.ZERO:
+		var bsp := w2s(_base_pos)
+		if _on_screen(bsp, 80.0):
+			var docked: bool = _carrier_at_friendly_base()
+			var bpulse: float = 0.45 + abs(sin(_pulse * 1.2)) * 0.35
+			var bcol: Color = C_ACCENT if docked else C_DIM
+			var bring := Color(bcol.r, bcol.g, bcol.b, bpulse)
+			var bfaint := Color(bcol.r, bcol.g, bcol.b, bpulse * 0.45)
+			# Dock-zone activation radius (matches DOCK_RADIUS, scales with zoom).
+			var dr: float = DOCK_RADIUS * cam_zoom
+			draw_arc(bsp, dr, 0.0, TAU, 36, bfaint, 1.0)
+			# Station glyph — hexagon ring + inner hub (radar-station read).
+			var hex := PackedVector2Array()
+			for i in 6:
+				var a: float = float(i) / 6.0 * TAU + _pulse * 0.15
+				hex.append(bsp + Vector2(cos(a), sin(a)) * 14.0)
+			hex.append(hex[0])
+			draw_polyline(hex, bring, 1.6)
+			draw_arc(bsp, 6.0, 0.0, TAU, 16, bring, 1.4)
+			draw_circle(bsp, 1.8, bring)
+			# Four docking spokes
+			for i in 4:
+				var sa: float = float(i) / 4.0 * TAU + PI * 0.25
+				var sd := Vector2(cos(sa), sin(sa))
+				draw_line(bsp + sd * 7.0, bsp + sd * 13.0, bfaint, 1.2)
+			# Label — "FRIENDLY BASE" above, dock prompt below when docked.
+			draw_string(ThemeDB.fallback_font, bsp + Vector2(-32, -24),
+				"FRIENDLY BASE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bcol)
+			if docked:
+				draw_string(ThemeDB.fallback_font, bsp + Vector2(-30, 30),
+					"[ DOCKED — SHOP / DRYDOCK ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+
+	# Travel jump points (Part 2) — one per adjacent sector. Ring tinted by the
+	# DESTINATION sector's control color (friendly green / contested amber /
+	# enemy red), with the destination sector name. The carrier's parked-on JP
+	# highlights with a "[ JUMP READY ]" prompt (mirrors the retreat-zone prompt).
+	var on_travel_jp := _carrier_on_travel_jp()
+	# Objective routing (Part 3): the next-hop neighbour toward the designated
+	# mission target. The travel JP whose neighbor_idx == this hop gets a
+	# C_PRIMARY ring + "OBJECTIVE" tag so the player can see which jump advances
+	# the mission. -1 when no designation / unreachable.
+	var objective_hop := -1
+	if GameManager.designated_target_idx >= 0:
+		objective_hop = _next_hop_toward(GameManager.designated_target_idx)
+		if objective_hop < 0:
+			# Fall back to direct adjacency to the designated target.
+			objective_hop = GameManager.designated_target_idx
+	for jp in _travel_jps:
+		var n_idx: int = int(jp["neighbor_idx"])
+		var jp_world: Vector2 = jp["pos"]
+		var jsp := w2s(jp_world)
+		if not _on_screen(jsp, 80.0):
+			continue
+		var here: bool = (n_idx == on_travel_jp)
+		var is_objective: bool = (objective_hop >= 0 and n_idx == objective_hop)
+		var dest_col: Color = _sector_control_color(n_idx)
+		var pulse: float = 0.45 + abs(sin(_pulse * 1.4)) * 0.35
+		var ring_col := Color(dest_col.r, dest_col.g, dest_col.b, pulse if here else pulse * 0.7)
+		var faint_col := Color(dest_col.r, dest_col.g, dest_col.b, pulse * 0.40)
+		# Activation radius (matches TRAVEL_JP_RADIUS, scales with zoom).
+		var tr: float = TRAVEL_JP_RADIUS * cam_zoom
+		draw_arc(jsp, tr, 0.0, TAU, 36, faint_col, 1.0)
+		# Dashed outer ring (8 dashes), brighter when the carrier is parked here.
+		var outer_r: float = 18.0
+		for i in 16:
+			if i % 2 == 0:
+				var a0: float = float(i) / 16.0 * TAU - _pulse * 0.5
+				var a1: float = float(i + 1) / 16.0 * TAU - _pulse * 0.5
+				draw_arc(jsp, outer_r, a0, a1, 4, ring_col, 1.4)
+		# Solid inner ring + centre dot
+		draw_arc(jsp, 10.0, 0.0, TAU, 16, ring_col, 1.6)
+		draw_circle(jsp, 1.6, ring_col)
+		# Three forward chevrons (▸▸▸) pointing out of the sector toward the dest.
+		var dir: Vector2 = (jp_world - Vector2(WORLD_W * 0.5, WORLD_H * 0.5))
+		if dir.length() < 1.0:
+			dir = Vector2.RIGHT
+		dir = dir.normalized()
+		var perp := Vector2(-dir.y, dir.x)
+		for i in 3:
+			var base: Vector2 = jsp + dir * (22.0 + float(i) * 6.0)
+			var alpha: float = 1.0 - float(i) * 0.28
+			var c_col := Color(dest_col.r, dest_col.g, dest_col.b, pulse * alpha)
+			draw_line(base, base - dir * 4.0 + perp * 3.0, c_col, 1.4)
+			draw_line(base, base - dir * 4.0 - perp * 3.0, c_col, 1.4)
+		# Destination sector name label.
+		var dest_name := _sector_name_for(n_idx)
+		draw_string(ThemeDB.fallback_font, jsp + Vector2(-22, -26),
+			dest_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, dest_col)
+		if here:
+			draw_string(ThemeDB.fallback_font, jsp + Vector2(-22, 32),
+				"[ JUMP READY ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+		# Objective highlight — extra orange ring + "OBJECTIVE" tag on the JP that
+		# advances the designated mission, drawn on top of the destination ring.
+		if is_objective:
+			var obj_pulse: float = 0.55 + abs(sin(_pulse * 1.4)) * 0.4
+			var obj_col := Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, obj_pulse)
+			draw_arc(jsp, 23.0, 0.0, TAU, 36, obj_col, 2.0)
+			var obj_lbl := "OBJECTIVE"
+			var obj_w := ThemeDB.fallback_font.get_string_size(
+				obj_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			draw_string(ThemeDB.fallback_font, jsp + Vector2(-obj_w * 0.5, -38),
+				obj_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, obj_col)
 
 	# Station hull bar in world space
 	if _station_id in _units:
@@ -1890,6 +2190,9 @@ func _draw_world() -> void:
 			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.3 * t), 0.4)
 		draw_line(jp + Vector2( 2, -half), jp + Vector2( 2,  half),
 			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.3 * t), 0.4)
+
+	# Jump FX — world-anchored hyperspace burst (arrival / departure)
+	_draw_jump_fx()
 
 	# Units
 	_perf_begin("draw_units")
@@ -2120,10 +2423,38 @@ func _draw_hud() -> void:
 		var ihp_x := target_x + float(t_label.length()) * 6.6
 		_draw_resbar_track(ihp_x, 11, 70, 6, pt.hull, C_DANGER)
 
-	# Zoom indicator (row 1, sits in the empty band between the inline target
-	# hp bar and the RETREAT button at x=790; previous position x=880 visually
-	# overlapped the retreat button rect 790..946).
-	draw_string(font, Vector2(728, 16), "ZOOM %.1fx" % cam_zoom,
+	# ── Context-button cluster (Part 6 / Part 10) — STRATEGIC · SHOP · DRYDOCK
+	# share row 1 of the band 540..786 (just left of the JUMP/RETREAT column at
+	# x=790; does NOT disturb RESUPPLY). STRATEGIC is always enabled; SHOP and
+	# DRYDOCK enable only while the carrier is docked at a friendly base, else
+	# they dim with a "DOCK AT BASE" hint. The ZOOM readout drops to row 2.
+	var at_base := _carrier_at_friendly_base()
+
+	# STRATEGIC — always enabled.
+	_btn_strategic = Rect2(540, 2, 78, 19)
+	var st_bg: Color = Color(0.04, 0.16, 0.10) if _strategic_hover \
+		else Color(0.02, 0.10, 0.06)
+	draw_rect(_btn_strategic, st_bg)
+	draw_rect(_btn_strategic, C_ACCENT, false, 1.0)
+	var st_label := "[ STRATEGIC ]"
+	var st_label_w := float(st_label.length()) * 5.0
+	draw_string(font, Vector2(_btn_strategic.position.x + (78 - st_label_w) * 0.5,
+		_btn_strategic.position.y + 14),
+		st_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+
+	# SHOP — base-gated.
+	_btn_shop = Rect2(622, 2, 78, 19)
+	_draw_ctx_button(font, _btn_shop, "[ SHOP ]", "DOCK AT BASE",
+		at_base, _shop_hover)
+
+	# DRYDOCK — base-gated.
+	_btn_drydock = Rect2(704, 2, 82, 19)
+	_draw_ctx_button(font, _btn_drydock, "[ DRYDOCK ]", "DOCK AT BASE",
+		at_base, _drydock_hover)
+
+	# Zoom indicator — row 2, between the AMMO bar (ends ~692) and the
+	# JUMP/RETREAT column (x=790).
+	draw_string(font, Vector2(700, 40), "ZOOM %.1fx" % cam_zoom,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
 	# Row 2 — carrier resbar trio: HULL · FUEL · AMMO
@@ -2133,11 +2464,46 @@ func _draw_hud() -> void:
 		_draw_resbar(font, 290, 28, "FUEL", GameManager.fuel, _pct_col(GameManager.fuel))
 		_draw_resbar(font, 534, 28, "AMMO", GameManager.munitions, _pct_col(GameManager.munitions))
 
-	# ── RETREAT button — sits between resource bars and resupply panel.
+	# ── JUMP button — sits between resource bars and resupply panel, row 1 of
+	# the 790..946 column (RETREAT takes row 2). Active (accent) when the carrier
+	# is parked on a travel jump point and there's enough fuel; otherwise dim
+	# with a "MOVE TO JUMP POINT" / "LOW FUEL" hint. Mirrors RETREAT chrome.
+	var jump_neighbor := _carrier_on_travel_jp()
+	var low_fuel := GameManager.fuel < JUMP_FUEL_COST
+	var can_jump := jump_neighbor >= 0 and not low_fuel and _can_navigate()
+	_btn_jump = Rect2(790, 2, 156, 19)
+	var jp_bg: Color
+	var jp_bdr: Color
+	var jp_txt: Color
+	if can_jump:
+		jp_bg = Color(0.04, 0.16, 0.10) if _jump_hover else Color(0.02, 0.10, 0.06)
+		jp_bdr = C_ACCENT
+		jp_txt = C_ACCENT
+	else:
+		jp_bg = Color(0.06, 0.06, 0.08)
+		jp_bdr = Color(0.20, 0.28, 0.24)
+		jp_txt = C_DIM
+	draw_rect(_btn_jump, jp_bg)
+	draw_rect(_btn_jump, jp_bdr, false, 1.0)
+	var jp_label: String
+	if can_jump:
+		jp_label = "[ JUMP ▶ ]  -10% FUEL"
+	elif jump_neighbor >= 0 and low_fuel:
+		jp_label = "LOW FUEL"
+	else:
+		jp_label = "MOVE TO JUMP POINT"
+	var jp_label_w := float(jp_label.length()) * 5.4
+	draw_string(font, Vector2(_btn_jump.position.x + (156 - jp_label_w) * 0.5,
+		_btn_jump.position.y + 14),
+		jp_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, jp_txt)
+
+	# ── RETREAT button — sits between resource bars and resupply panel, row 2 of
+	# the 790..946 column (JUMP takes row 1).
 	# Active (accent) when the carrier is over the friendly exit jump
 	# point; otherwise dim with a "DOCK AT EXIT JP" hint.
-	var can_retreat := _carrier_in_retreat_zone() and _mission_state == "active"
-	_btn_retreat = Rect2(790, 4, 156, 36)
+	var can_retreat := _carrier_in_retreat_zone() and _mission_state == "active" \
+		and _mission != null
+	_btn_retreat = Rect2(790, 23, 156, 19)
 	var rt_bg: Color
 	var rt_bdr: Color
 	var rt_txt: Color
@@ -2152,10 +2518,10 @@ func _draw_hud() -> void:
 	draw_rect(_btn_retreat, rt_bg)
 	draw_rect(_btn_retreat, rt_bdr, false, 1.0)
 	var rt_label := "[ RETREAT ◂ ]" if can_retreat else "DOCK AT EXIT JP"
-	var rt_label_w := float(rt_label.length()) * 6.2
+	var rt_label_w := float(rt_label.length()) * 5.4
 	draw_string(font, Vector2(_btn_retreat.position.x + (156 - rt_label_w) * 0.5,
-		_btn_retreat.position.y + 23),
-		rt_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, rt_txt)
+		_btn_retreat.position.y + 14),
+		rt_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, rt_txt)
 
 	# ── CALL RESUPPLY panel (right, danger-tint per SVG topbar .right) ────
 	var can_resupply := _can_call_resupply()
@@ -2243,6 +2609,9 @@ func _draw_hud() -> void:
 			_notif_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
 			Color(C_WARN.r, C_WARN.g, C_WARN.b, n_alpha))
 
+	# War-tick feedback chips (Part 10) — flips/advance stacked below the bar.
+	_draw_wartick_chips(font)
+
 	# RECON — three node bars below top bar (only during RECON missions).
 	# Hidden nodes draw a faint dashed placeholder slot rather than a progress
 	# bar — the player can see the slot exists ("3 nodes total") but has no
@@ -2324,7 +2693,9 @@ func _draw_hud() -> void:
 			_draw_docked_wing_panel(su, font)
 
 	# ── Mission state overlay ─────────────────────────────────────────────
-	if _mission_state != "active":
+	# Only the brief success/failure flash before the debrief overlay opens —
+	# "resolved" (post-debrief, player back in the live sector) shows nothing.
+	if _mission_state == "success" or _mission_state == "failure":
 		var bg_col := Color(0.0, 0.28, 0.10, 0.82) if _mission_state == "success" \
 			else Color(0.28, 0.0, 0.0, 0.82)
 		draw_rect(Rect2(340, 290, 600, 80), bg_col)
@@ -2341,6 +2712,13 @@ func _draw_hud() -> void:
 	_perf_begin("draw_minimap")
 	_draw_minimap(font)
 	_perf_end("draw_minimap")
+
+	# ── Overlay scrim (Part 10) ───────────────────────────────────────────
+	# Dims the world + HUD behind an open overlay. The hosted overlay node lives
+	# on a child CanvasLayer (layer 50) and draws its opaque UI above this scrim.
+	if _overlay_active():
+		draw_rect(Rect2(0, 0, 1280, 720),
+			Color(C_BG.r, C_BG.g, C_BG.b, 0.82))
 
 
 func _draw_wing_panel(su: TUnit, font: Font) -> void:
@@ -2698,6 +3076,22 @@ func _draw_docked_wing_panel(su: TUnit, font: Font) -> void:
 # ---------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	# Overlay capture (Part 10). While an overlay owns the screen, the hosted
+	# child scene receives its own _input/_gui_input through the tree — we only
+	# handle Esc (close) here and otherwise swallow all world input so selection,
+	# camera, zoom and the rosette stay frozen behind the scrim.
+	if _overlay_active():
+		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			# The debrief overlay must clear the resolved mission on close (not just
+			# tear down the panel) so the player lands back in the live sector with
+			# _mission_state == "resolved". Other overlays close plainly.
+			if _overlay_kind == OverlayKind.DEBRIEF:
+				_on_debrief_dismissed()
+			else:
+				close_overlay()
+			get_viewport().set_input_as_handled()
+		return
+
 	# Scroll zoom
 	if event is InputEventMouseButton:
 		match event.button_index:
@@ -2775,6 +3169,17 @@ func _input(event: InputEvent) -> void:
 			# Retreat button hover
 			var prev_rt := _retreat_hover
 			_retreat_hover = _btn_retreat.has_point(event.position)
+			# Jump button hover
+			var prev_jp := _jump_hover
+			_jump_hover = _btn_jump.has_point(event.position)
+			# Strategic button hover
+			var prev_st := _strategic_hover
+			_strategic_hover = _btn_strategic.has_point(event.position)
+			# Shop / Drydock context-button hover (Part 6)
+			var prev_sh := _shop_hover
+			_shop_hover = _btn_shop.has_point(event.position)
+			var prev_dd := _drydock_hover
+			_drydock_hover = _btn_drydock.has_point(event.position)
 			# Order button hover
 			var prev := _order_btn_hover
 			_order_btn_hover = -1
@@ -2793,7 +3198,9 @@ func _input(event: InputEvent) -> void:
 			var prev_lw := _launch_wing_hover
 			_launch_wing_hover = _btn_launch_wing.has_point(event.position)
 			if prev != _order_btn_hover or prev_rs != _resupply_hover \
-					or prev_rt != _retreat_hover \
+					or prev_rt != _retreat_hover or prev_jp != _jump_hover \
+					or prev_st != _strategic_hover \
+					or prev_sh != _shop_hover or prev_dd != _drydock_hover \
 					or prev_hh != _hangar_hover_id or prev_lw != _launch_wing_hover:
 				queue_redraw()
 
@@ -3561,9 +3968,48 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 		queue_redraw()
 		return
 
-	# Retreat button — only fires when carrier is on the friendly exit JP
+	# STRATEGIC button — opens the strategic-map overlay (Part 3): WarMapDisplay
+	# + 3 mission candidates + sector intel. DESIGNATE sets the persistent target
+	# (no scene swap); the player then flies there via travel jump points. Always
+	# enabled.
+	if _btn_strategic.has_point(screen_pos):
+		_open_strategic_overlay()
+		queue_redraw()
+		return
+
+	# SHOP button (Part 6) — base-gated. Opens the loadout/shop overlay (Part 7)
+	# when that landing exists, else a placeholder overlay.
+	if _btn_shop.has_point(screen_pos):
+		if _carrier_at_friendly_base():
+			_open_shop_overlay()
+			queue_redraw()
+		return
+
+	# DRYDOCK button (Part 6) — base-gated. Opens the drydock repair overlay.
+	if _btn_drydock.has_point(screen_pos):
+		if _carrier_at_friendly_base():
+			_open_drydock_overlay()
+			queue_redraw()
+		return
+
+	# Jump button — only fires when the carrier is parked on a travel jump point
+	# with enough fuel; hands off to _begin_jump (war tick + sector load). Allowed
+	# while a mission is active OR after it has resolved (post-debrief jumping is
+	# pure navigation — Part 8). The brief success/failure banner window blocks it.
+	if _btn_jump.has_point(screen_pos):
+		var jn := _carrier_on_travel_jp()
+		if jn >= 0 and GameManager.fuel >= JUMP_FUEL_COST and _can_navigate():
+			_begin_jump(jn)
+			queue_redraw()
+		return
+
+	# Retreat button — abandoning a DESIGNATED mission mid-fight is a failure
+	# (50%-kill consolation + outcome_tier 0; RECON keeps its tiered partial
+	# credit in _resolve_mission_consequences). Only fires with a live mission on
+	# the friendly exit JP — an ambient sector (no designated mission) has no
+	# objective to fail, so jumping out is pure navigation (the JUMP button).
 	if _btn_retreat.has_point(screen_pos) and _carrier_in_retreat_zone() \
-		and _mission_state == "active":
+		and _mission_state == "active" and _mission != null:
 		_retreated = true
 		_end_mission("TACTICAL WITHDRAWAL", false)
 		queue_redraw()
@@ -3619,15 +4065,41 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 # ---------------------------------------------------------------------------
 
 func _spawn_all() -> void:
+	# Persistent entities — minted once on first boot; guarded against re-mint so
+	# a sector reload keeps the same carrier + wings (see _spawn_carrier/_wings).
 	_spawn_carrier()
 	_spawn_wings()
+	# Transient battlefield — rebuilt on every sector load.
+	_spawn_sector_contents()
+
+
+# The per-sector transient battlefield: jump points, hazards, starfield, and the
+# enemy / objective spawn. Called on first boot (via _spawn_all) and on every
+# sector reload (via _load_sector) — never spawns the persistent carrier / wings.
+func _spawn_sector_contents() -> void:
 	_setup_jump_points()
+	_setup_travel_jps()
+	_spawn_friendly_base()
 	_spawn_hazards()
+	_generate_starfield()
 	_encounter_timer = 180.0
 
-	var fleet := _mission.enemy_fleet_snapshot if _mission \
-		else {"cruisers": 1, "destroyers": 2, "frigates": 2}
-	var mtype: MissionData.MissionType = _mission.mission_type if _mission else MissionData.MissionType.STRIKE
+	# Ambient war presence (Part 4): paint the live sector garrison from the
+	# sector's enemy_fleet / friendly_fleet dicts BEFORE the mission match.
+	# Mission types that mint their own complete composition return AMBIENT_NONE
+	# from _sector_spawn_policy, so nothing double-spawns.
+	var policy: int = _sector_spawn_policy(_current_sector_idx)
+	if policy != AMBIENT_NONE:
+		_spawn_sector_fleets(_current_sector_idx, policy)
+
+	# With no active mission, the ambient garrison IS the battlefield — there is
+	# no objective spawn to run. (The Part 1/Part 3 designation handoff sets
+	# _mission when the player arrives at a designated target.)
+	if _mission == null:
+		return
+
+	var fleet := _mission.enemy_fleet_snapshot
+	var mtype: MissionData.MissionType = _mission.mission_type
 
 	match mtype:
 		MissionData.MissionType.STRIKE, MissionData.MissionType.CARRIER_STRIKE:
@@ -3654,7 +4126,357 @@ func _spawn_all() -> void:
 			_spawn_enemy_fleet(fleet)
 
 
+# ---------------------------------------------------------------------------
+# Ambient war presence (Part 4)
+# ---------------------------------------------------------------------------
+
+# Decide how the carrier's current sector should paint its standing garrison.
+# Mission types that already mint a complete composition (BATTLE / RELIEVE /
+# SWEEP / INTERCEPT / LOGISTIC_STRIKE / RECON / DEFEND) return AMBIENT_NONE so
+# the ambient pass doesn't double-spawn on top of the scripted mission set.
+# Otherwise the policy keys off the sector's control state: contested sectors
+# show both garrisons (AMBIENT_FULL), enemy-held sectors show the enemy garrison,
+# friendly-held sectors show the allied garrison.
+func _sector_spawn_policy(sector_idx: int) -> int:
+	if sector_idx < 0 or sector_idx >= WarStateManager.sectors.size():
+		return AMBIENT_NONE
+	# A designated/active mission that builds its own fleet owns the spawn.
+	if _mission != null:
+		match _mission.mission_type:
+			MissionData.MissionType.BATTLE, \
+			MissionData.MissionType.RELIEVE, \
+			MissionData.MissionType.SWEEP, \
+			MissionData.MissionType.INTERCEPT, \
+			MissionData.MissionType.LOGISTIC_STRIKE, \
+			MissionData.MissionType.RECON, \
+			MissionData.MissionType.DEFEND:
+				return AMBIENT_NONE
+	var s: SectorData = WarStateManager.sectors[sector_idx]
+	match s.control:
+		SectorData.SectorControl.CONTESTED:
+			return AMBIENT_FULL
+		SectorData.SectorControl.ENEMY:
+			return AMBIENT_ENEMY_ONLY
+		SectorData.SectorControl.FRIENDLY:
+			return AMBIENT_FRIENDLY_ONLY
+		_:
+			return AMBIENT_NONE
+
+
+# Paint a sector's standing garrison onto the tactical map from its SectorData
+# fleet dicts. Reads enemy_fleet / friendly_fleet, caps each side at
+# SECTOR_FLEET_CAP, and lays them via the shared _lay_fleet_line primitive
+# (enemy on the right anchor, friendly NPC on the left). Aggression by control:
+#   FRIENDLY  — allied garrison quiet/defensive (patrol; enemies absent)
+#   CONTESTED — both sides aggressive (the front is live)
+#   ENEMY     — enemy garrison defensive (patrol; allies absent)
+# Ambient spawns set NO is_primary_target — there is no objective here, just the
+# living war. RNG is seeded from hash(sector_idx) for replay stability.
+func _spawn_sector_fleets(sector_idx: int, policy: int) -> void:
+	if sector_idx < 0 or sector_idx >= WarStateManager.sectors.size():
+		return
+	var s: SectorData = WarStateManager.sectors[sector_idx]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(sector_idx)
+
+	# Enemy garrison — right anchor, same column geometry as _spawn_enemy_fleet.
+	if policy == AMBIENT_FULL or policy == AMBIENT_ENEMY_ONLY:
+		var efleet: Dictionary = _cap_sector_fleet(s.enemy_fleet)
+		var ex := WORLD_W - 1700.0
+		var ey := WORLD_H * 0.5
+		var enemies := _lay_fleet_line(efleet, "enemy", [
+			["carriers",         ex + 150.0, ey, 200.0],
+			["support_carriers", ex +  75.0, ey, 200.0],
+			["cruisers",         ex,         ey, 200.0],
+			["destroyers",       ex - 300.0, ey, 200.0],
+			["frigates",         ex - 550.0, ey, 200.0],
+		], rng)
+		# Contested = the enemy garrison presses; enemy-held = it patrols (the
+		# default ai_state from _new_enemy), defending the sector.
+		if policy == AMBIENT_FULL:
+			for u: TUnit in enemies:
+				_make_aggressive(u)
+
+	# Friendly NPC garrison — left anchor, mirror geometry of the BATTLE line.
+	if policy == AMBIENT_FULL or policy == AMBIENT_FRIENDLY_ONLY:
+		var ffleet: Dictionary = _cap_sector_fleet(s.friendly_fleet)
+		var fx := 5380.0
+		var fy := WORLD_H * 0.5
+		var allies := _lay_fleet_line(ffleet, "friendly", [
+			["carriers",         fx - 150.0, fy, 200.0],
+			["support_carriers", fx -  75.0, fy, 200.0],
+			["cruisers",         fx,         fy, 200.0],
+			["destroyers",       fx + 250.0, fy, 200.0],
+			["frigates",         fx + 500.0, fy, 200.0],
+		], rng)
+		# Friendly-held = the allied garrison holds quiet/defensive (patrol);
+		# contested = it engages. _new_npc_friendly defaults to advance/aggressive,
+		# so quiet down the friendly-only case explicitly.
+		if policy == AMBIENT_FRIENDLY_ONLY:
+			for u: TUnit in allies:
+				u.ai_state = "patrol"
+				u.is_aggressive = false
+
+
+# ---------------------------------------------------------------------------
+# Persistent-hub sector load / unload lifecycle (Part 1)
+# ---------------------------------------------------------------------------
+
+# Travel to an adjacent sector. Pauses the sim, settles + advances the war for
+# the sector being left, tears down the transient battlefield (keeping the
+# carrier + wings), loads the destination sector's contents, and repositions
+# the carrier at the arrival anchor. War repair is NOT performed here (drydock
+# only). The reciprocal-arrival geometry and jump FX are refined by Part 2/10.
+func _load_sector(dest_idx: int) -> void:
+	if dest_idx < 0 or dest_idx >= WarStateManager.sectors.size():
+		return
+	if not (_carrier_id in _units):
+		return
+	_paused = true
+
+	# Capture the origin sector before it's overwritten — the destination places
+	# the carrier at the jump point pointing back here (reciprocal arrival).
+	var origin_idx: int = _current_sector_idx
+
+	# Part 4 kill-boundary: kills now STREAM during play (_flush_pending_kills via
+	# the _process timer), so the departing sector has already been decremented as
+	# capitals died. Flush any residual un-flushed deltas here, then advance the
+	# war with EMPTY kill dicts — re-passing the cumulative _enemy/_friendly_killed
+	# tallies would double-subtract already-streamed kills.
+	_flush_pending_kills()
+	GameManager.tick_war_for_jump(dest_idx, _current_sector_idx, {}, {})
+
+	_unload_sector()
+	_reset_kill_ledgers()
+
+	_current_sector_idx = dest_idx
+
+	# Arrival handoff (Part 3): if the carrier just arrived at the sector the
+	# player designated, adopt the designated mission as the live _mission and
+	# clear the designation so it can't re-trigger on a future pass through this
+	# sector. Otherwise the destination has no objective — the ambient sector
+	# garrison (Part 4) is the battlefield.
+	if GameManager.designated_target_idx == dest_idx \
+			and GameManager.designated_mission != null:
+		_mission = GameManager.designated_mission
+		# Part 8 objective entry — objective resolution in place hooks here;
+		# for now adopting _mission + clearing designation is enough.
+		GameManager.clear_designation()
+	else:
+		_mission = null
+	_ai_tuning = _enemy_ai_tuning(WarStateManager.supply_tier)
+
+	_spawn_sector_contents()
+
+	# Arrive at the reciprocal jump point — the destination's travel JP whose
+	# neighbor_idx points back at the sector just left — offset ~250 px inward so
+	# the carrier doesn't immediately re-trigger _carrier_on_travel_jp. Falls back
+	# to the friendly-edge anchor when no reciprocal exists.
+	var arrival := Vector2(1415.0, WORLD_H * 0.5)
+	var arrival_facing := 0.0
+	var center := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	for jp in _travel_jps:
+		if int(jp["neighbor_idx"]) == origin_idx:
+			var jp_pos: Vector2 = jp["pos"]
+			var inward: Vector2 = (center - jp_pos)
+			if inward.length() > 1.0:
+				inward = inward.normalized()
+			else:
+				inward = Vector2.RIGHT
+			arrival = jp_pos + inward * 250.0
+			# Face into the sector (away from the edge we arrived through).
+			arrival_facing = inward.angle()
+			break
+	# Reposition carrier + re-form airborne wings around it.
+	_reset_carrier_for_arrival(arrival, arrival_facing)
+
+	if _carrier_id in _units:
+		cam_pos = _units[_carrier_id].position
+	# Arrival FX — world-anchored hyperspace burst at the drop-in point. Replaces
+	# the legacy thin jump-in flash; the richer burst reads as a real jump.
+	spawn_jump_fx(_units[_carrier_id].position, "arrival")
+	_mission_state = "active"
+	_mission_time = 0.0
+	# Re-select first airborne wing.
+	_selected_id = -1
+	for u: TUnit in _units.values():
+		if u.is_wing and u.team == 0 and not u.docked:
+			_selected_id = u.id
+			break
+	_paused = false
+	queue_redraw()
+
+
+# Single tuning site for the jump fuel debit.
+func _apply_jump_cost() -> void:
+	GameManager.consume_resources(JUMP_FUEL_COST, 0.0, 0.0, 0.0)
+
+
+# Inter-sector travel (Part 2). Guards (valid neighbour, carrier alive, no
+# overlay/jump in flight, enough fuel), debits fuel, stamps the pending-jump
+# record so the destination arrives at the reciprocal jump point, then hands off
+# to _load_sector (which advances the war one tick and saves — we do NOT tick
+# the war ourselves here).
+func _begin_jump(neighbor_idx: int) -> void:
+	if _jumping:
+		return
+	if neighbor_idx < 0 or neighbor_idx >= WarStateManager.sectors.size():
+		return
+	if not (_carrier_id in _units) or _units[_carrier_id].hull <= 0.0:
+		return
+	# Travel is allowed while the mission is active OR resolved (post-debrief
+	# navigation); the brief success/failure banner window blocks it.
+	if not _can_navigate():
+		return
+	if GameManager.fuel < JUMP_FUEL_COST:
+		return
+	_jumping = true
+	_apply_jump_cost()
+	# Departure FX at the carrier's current position before the sector unloads.
+	if _carrier_id in _units:
+		spawn_jump_fx(_units[_carrier_id].position, "departure")
+	WarStateManager.pending_jump_from = _current_sector_idx
+	WarStateManager.pending_jump_to = neighbor_idx
+	_load_sector(neighbor_idx)
+	_jumping = false
+
+
+# Tear down the transient battlefield: free every non-persistent unit (keeping
+# the player carrier + player wings), clear projectiles / fog / hazards, and
+# zero every objective tracker (all hold freed unit ids — a stale id would crash
+# _check_mission). The persistent carrier + wings stay in _units.
+func _unload_sector() -> void:
+	var keep: Dictionary = {}
+	for id in _units:
+		var u: TUnit = _units[id]
+		if u.team == 0 and (u.is_carrier or u.is_wing):
+			keep[id] = u
+	_units = keep
+	# Rebuild the wing index from survivors.
+	_wing_index.clear()
+	for u: TUnit in _units.values():
+		if u.is_wing:
+			_register_wing_craft(u)
+	# Transient visual / projectile lists — a shot must not cross sectors.
+	_projectiles.clear()
+	_tracers.clear()
+	_flashes.clear()
+	_explosions.clear()
+	_jump_flashes.clear()
+	_pings.clear()
+	# Fog of war is per-sector.
+	_last_known.clear()
+	_visible_enemy_ids.clear()
+	_scout_seen_capitals.clear()
+	# Hazards are per-sector.
+	_hazards.clear()
+	_asteroid_hazards.clear()
+	# Objective trackers — all reference now-freed unit ids.
+	_station_id = -1
+	_escort_id = -1
+	_escort_dest = Vector2.ZERO
+	_wave_data.clear()
+	_wave_num = 0
+	_wave_timer = 0.0
+	_all_waves_spawned = false
+	_depot_ids.clear()
+	_depot_initial_count = 0
+	_command_target_id = -1
+	_logistic_transport_ids.clear()
+	_logistic_initial_count = 0
+	_logistic_escaped = 0
+	_logistic_jump_out = Vector2.ZERO
+	_resupply_transport_ids.clear()
+	_resupply_delivered = 0
+	_resupply_lost = 0
+	_intercept_initial = 0
+	_intercept_escaped = 0
+	_intercept_border_sector = -1
+	_intercept_outcome_tier = -1
+	_scan_nodes.clear()
+	_scan_done = false
+	_jump_points.clear()
+	_travel_jps.clear()
+	_carrier_strike_reinforce_idx = 0
+	_encounter_timer = 0.0
+	_primary_id = -1
+	_inspect_id = -1
+	_resupply_called = false
+	_resupply_done = false
+	_transport_id = -1
+
+
+# Zero the per-mission kill ledgers for a fresh sector. Called after the jump
+# war tick has consumed the departing sector's tallies.
+func _reset_kill_ledgers() -> void:
+	for k in _enemy_killed_by_class:
+		_enemy_killed_by_class[k] = 0
+	for k in _friendly_killed_by_class:
+		_friendly_killed_by_class[k] = 0
+	# Drop any un-flushed streaming deltas too — the kills they represent were
+	# already settled at the jump boundary (see _load_sector).
+	_pending_war_kills.clear()
+	_pending_war_losses.clear()
+	_war_flush_timer = 0.0
+
+
+# Flush the streaming war-feedback ledgers to the CURRENT sector (Part 4,
+# decision #2). Applies the un-flushed capital deaths to enemy_fleet /
+# friendly_fleet directly — each call runs WarStateManager._evaluate_flip, so the
+# occupied sector can thin and flip mid-fight even though _is_exempt keeps the
+# GLOBAL production / flip-away pass off it. Clears the pending dicts after.
+func _flush_pending_kills() -> void:
+	if _current_sector_idx < 0:
+		_pending_war_kills.clear()
+		_pending_war_losses.clear()
+		return
+	if not _pending_war_kills.is_empty():
+		WarStateManager.apply_mission_kills(_current_sector_idx, _pending_war_kills)
+		_pending_war_kills.clear()
+	if not _pending_war_losses.is_empty():
+		WarStateManager.apply_friendly_losses(_current_sector_idx, _pending_war_losses)
+		_pending_war_losses.clear()
+
+
+# Reposition the persistent carrier at the arrival anchor and re-form airborne
+# wings around it. Docked wings stay docked (preserve dock_timer). Clears
+# combat momentum + AI engagement state so no stale enemy id is carried over.
+func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
+	if not (_carrier_id in _units):
+		return
+	var carrier: TUnit = _units[_carrier_id]
+	carrier.position = pos
+	carrier.facing = facing
+	carrier.velocity = Vector2.ZERO
+	carrier.waypoints.clear()
+	# Friendly retreat / back-jump anchor sits behind the arrival point.
+	_retreat_jp = pos - Vector2(795.0, 0.0)
+	# Re-form airborne wings around the carrier; clear engagement state.
+	var slot := 0
+	for u: TUnit in _units.values():
+		if not (u.is_wing and u.team == 0):
+			continue
+		u.velocity = Vector2.ZERO
+		u.order = WingOrder.ESCORT
+		u.strike_target_id = -1
+		u.target_id = -1
+		u.ai_state = "patrol"
+		u.patrol_center = carrier.position
+		if u.docked:
+			continue  # stays in the bay; dock_timer preserved
+		var foff: Vector2 = _formation_offset(u.craft_idx)
+		var slot_y: float = (float(slot % 6) - 3.0) * 70.0
+		u.position = carrier.position + Vector2(
+			randf_range(-80.0, -20.0) + foff.x, slot_y + foff.y)
+		u.facing = 0.0
+		slot += 1
+
+
 func _spawn_carrier() -> void:
+	# Persistent: if the carrier already exists (sector reload), keep it — never
+	# re-mint. Position / facing are reset by _reset_carrier_for_arrival instead.
+	if _carrier_id in _units and _units[_carrier_id].hull > 0.0:
+		return
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = 0
@@ -3685,6 +4507,12 @@ func _spawn_carrier() -> void:
 
 
 func _spawn_wings() -> void:
+	# Persistent: if player wings already exist (sector reload), keep them — they
+	# carry hull / ordnance / dock state across the jump. _reset_carrier_for_arrival
+	# re-forms airborne craft around the carrier.
+	for existing: TUnit in _units.values():
+		if existing.team == 0 and existing.is_wing:
+			return
 	var carrier: TUnit = _units[_carrier_id]
 	# Reset per-mission WingData flags. Iron Gut (rank-5 pilot perk) is one
 	# use per mission — not persisted, cleared on every mission spawn.
@@ -3866,33 +4694,22 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 	var cy := WORLD_H * 0.5
 	var primary_set := false
 
-	for entry in [
-		["carriers",         cx + 150.0, cy,          120.0],
-		["support_carriers", cx +  75.0, cy,          150.0],
-		["cruisers",         cx,         cy,           180.0],
-		["destroyers",       cx - 300.0, cy,           280.0],
-		["frigates",         cx - 550.0, cy,           400.0],
-	]:
-		var count: int = fleet.get(entry[0], 0)
-		for i in count:
-			var spread := float(i) - float(count - 1) * 0.5
-			var pos := Vector2(
-				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
-			)
-			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
-			var key: String = entry[0]
-			var type: String
-			if key == "support_carriers":
-				type = "support_carrier"
-			else:
-				type = key.rstrip("s")
-			var u := _new_enemy(type, pos, rng)
-			_make_aggressive(u)
-			if not primary_set:
-				u.is_primary_target = true
-				_primary_id = u.id
-				primary_set = true
+	# Legacy column layout: every class spread at a constant 200 px (the old loop
+	# ignored its 4th column). _lay_fleet_line takes the spread per entry, so all
+	# five rows pass 200 — preserving the original silhouette exactly.
+	var spawned := _lay_fleet_line(fleet, "enemy", [
+		["carriers",         cx + 150.0, cy, 200.0],
+		["support_carriers", cx +  75.0, cy, 200.0],
+		["cruisers",         cx,         cy, 200.0],
+		["destroyers",       cx - 300.0, cy, 200.0],
+		["frigates",         cx - 550.0, cy, 200.0],
+	], rng)
+	for u: TUnit in spawned:
+		_make_aggressive(u)
+		if not primary_set:
+			u.is_primary_target = true
+			_primary_id = u.id
+			primary_set = true
 
 	# Guaranteed primary target fallback
 	if not primary_set:
@@ -4493,7 +5310,12 @@ func _move_carrier(carrier: TUnit, delta: float) -> void:
 	# Ease off thrust as we close the last few hundred units so we don't overshoot.
 	var slow := clampf(dist / 200.0, 0.25, 1.0)
 	var thrust_dir := Vector2.RIGHT.rotated(carrier.facing)
-	var desired_vel := thrust_dir * carrier.speed * align * slow
+	# Cruise Boost — sail faster when the sector is clear. Drops back to base
+	# speed the instant a visible enemy enters detection range.
+	var cruise := CARRIER_CRUISE_MULT \
+		if _nearest_enemy_to_carrier(carrier, CARRIER_CRUISE_CLEAR_RANGE) == null \
+		else 1.0
+	var desired_vel := thrust_dir * carrier.speed * cruise * align * slow
 	carrier.velocity = carrier.velocity.move_toward(desired_vel, carrier.accel * delta)
 	carrier.position += carrier.velocity * delta
 
@@ -6021,11 +6843,15 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 		if defender.team == 1 and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
 			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
 			_enemy_killed_by_class[k] = int(_enemy_killed_by_class[k]) + 1
+			# Stream the same one-class delta to the current sector (Part 4).
+			_pending_war_kills[k] = int(_pending_war_kills.get(k, 0)) + 1
 		elif defender.is_npc_capital and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
 			# Same lowercase keys (frigate / destroyer / cruiser / carrier)
 			# regardless of team — sector friendly_fleet uses the same schema.
 			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
 			_friendly_killed_by_class[k] = int(_friendly_killed_by_class[k]) + 1
+			# Stream the same one-class delta to the current sector (Part 4).
+			_pending_war_losses[k] = int(_pending_war_losses.get(k, 0)) + 1
 		# Carrier-class enemy down: any wings still in its hangar burn with it.
 		if defender.team == 1 and ENEMY_HANGAR_COMPOSITION.has(defender.unit_type):
 			for child: TUnit in _units.values():
@@ -6838,6 +7664,9 @@ func _tick_carrier_strike_jump_out(carrier: TUnit) -> void:
 		# carrier escaped. Belt-and-braces: the carrier is a primary target
 		# with hull > 0.0 here, so it can't have been counted in
 		# _enemy_killed_by_class via the _apply_damage death path.
+		# Part 4: this is an ERASE, not a kill — the carrier never died in
+		# _apply_damage, so it was never appended to _pending_war_kills and is
+		# never streamed to the war state. Nothing to roll back here.
 		if carrier.is_primary_target and _ENEMY_TYPE_TO_CLASS.has(carrier.unit_type):
 			var k: String = _ENEMY_TYPE_TO_CLASS[carrier.unit_type]
 			var cur: int = int(_enemy_killed_by_class.get(k, 0))
@@ -7082,18 +7911,29 @@ func _check_mission() -> void:
 				_resolve_logistic_strike(destroyed_real)
 
 
-func _finish() -> void:
-	# ── 1. Snapshot sector control before war ticks ───────────────────────
-	var ctrl_before: Array[int] = []
-	var tier_before := WarStateManager.supply_tier
-	for s in WarStateManager.sectors:
-		ctrl_before.append(s.control)
+# ===========================================================================
+#  Mission resolution in place (Part 8)
+#
+#  The legacy one-shot `_finish()` is decomposed into three pieces:
+#    * _evaluate_wing_reports()       — wing/pilot aggregation + apply_wing_result
+#    * _resolve_mission_consequences()— score ladder + discretionary war-state
+#                                       side-effects (intel / debit / reinforce /
+#                                       INTERCEPT leaks). NO kill batch (Part 4
+#                                       streams capital deaths to the sector
+#                                       during play); NO war tick; NO repair.
+#    * _resolve_and_show_debrief()    — orchestrator: evaluate → consequences →
+#                                       apply_mission_outcome (hull as-is, save) →
+#                                       host the debrief overlay → arm the
+#                                       designated-mission clear on dismiss.
+#  The player stays in the live sector throughout — no scene swap to DEBRIEF.
+# ===========================================================================
 
-	# ── 2. Collect wing / pilot reports and apply results ─────────────────
-	# Multi-craft wings: aggregate per wing_idx so each wing is reported once.
-	# craft_lost = pre-mission count - live count at mission end (wd.craft_count
-	# was the launch count; surviving = TUnits with hull > 0). Pilot KIA only
-	# when *every* craft of the wing is dead.
+# Aggregate per-wing performance, apply the results to GameManager, and return
+# the display reports. Multi-craft wings aggregate per wing_idx so each wing is
+# reported once. craft_lost = launch count - live count at mission end; pilot KIA
+# only when every craft of the wing is dead. Returns
+# {pilot_reports: Array, wing_reports: Array}.
+func _evaluate_wing_reports() -> Dictionary:
 	var pilot_reports: Array = []
 	var wing_reports:  Array = []
 	var processed_wings: Dictionary = {}
@@ -7152,6 +7992,20 @@ func _finish() -> void:
 		GameManager.apply_wing_result(unit.wing_idx, craft_lost,
 			pilot_kia, pilot_wounded, wing_kills, xp)
 
+	return {"pilot_reports": pilot_reports, "wing_reports": wing_reports}
+
+
+# Apply the score ladder and the discretionary war-state side-effects, returning
+# the score gained. Persistent-hub kill-boundary (decision #2): capital deaths
+# STREAM to the current sector during play (_flush_pending_kills) — this function
+# must NOT re-apply _enemy/_friendly_killed_by_class to the sector (no double
+# count), and does NOT tick the war or repair the carrier. It owns only:
+#   * score / missions_succeeded / outcome_tier,
+#   * intel reveal (RECON / SWEEP), production debit (LOGISTIC_STRIKE),
+#     friendly reinforcement (RELIEVE / INTERCEPT clean sweep), and INTERCEPT
+#     escape leaks — none of which are map deaths, so they don't double-count.
+# May mutate _mission_state (RECON resolves its own success/failure by tier).
+func _resolve_mission_consequences() -> int:
 	# RECON tier — for retreats on a RECON mission, count whatever was
 	# scanned. _check_mission stamps tier 3 on full success; tier 1/2 only get
 	# stamped here when the player resolved the mission via RETREAT.
@@ -7160,7 +8014,7 @@ func _finish() -> void:
 	if is_recon and _mission.outcome_tier == 0:
 		_mission.outcome_tier = _nodes_done()
 
-	# ── 3. Score ──────────────────────────────────────────────────────────
+	# ── Score ──────────────────────────────────────────────────────────────
 	# Outcome tier gates score and missions_succeeded:
 	#   2 = full success (default).
 	#   1 = partial success (CARRIER_STRIKE: carrier escaped, escort smashed.
@@ -7250,11 +8104,7 @@ func _finish() -> void:
 		if score_gained > 0:
 			GameManager.add_score(score_gained)
 
-	# ── 4. War ticks + full repair ────────────────────────────────────────
-	var final_hull := clampf(
-		_units[_carrier_id].hull if _carrier_id in _units else 0.2,
-		0.05, 1.0
-	)
+	# ── Discretionary war-state side-effects (NOT map deaths) ──────────────
 	var sector_idx: int = _mission.target_sector_idx if _mission else -1
 	# RECON tiered reward — all three branches feed the strategic layer:
 	#   tier 3 (full clear): unlock roster (mark_scanned) AND reveal current
@@ -7274,8 +8124,8 @@ func _finish() -> void:
 				pass
 	# LOGISTIC_STRIKE — stall the sector's production for the next war tick(s).
 	# Tier 3 (full convoy wipe) doubles the debit; tier 2 lands the standard
-	# 1-tick stall; tiers 0–1 grant none. Applied *before* return_to_base
-	# ticks the war state so the upcoming tick(s) are the ones skipped.
+	# 1-tick stall; tiers 0–1 grant none. The debit is consumed by the next jump
+	# war tick (persistent-hub) — production is skipped for that many ticks.
 	if sector_idx >= 0 and is_logistic_strike:
 		var debit_ticks: int = 0
 		match _mission.outcome_tier:
@@ -7286,7 +8136,9 @@ func _finish() -> void:
 	# RELIEVE outcome — set the tier and, on success, feed surviving NPC capitals
 	# back into the sector's friendly_fleet so a successful relief entrenches the
 	# sector. Counted by unit_type from team-0 NPC capitals still alive at
-	# mission end (excludes the player carrier and player capital wings).
+	# mission end (excludes the player carrier and player capital wings). This is
+	# a reinforcement edit, not a map-death rollback, so it does NOT double-count
+	# against the streamed kills.
 	if _mission and _mission.mission_type == MissionData.MissionType.RELIEVE:
 		_mission.outcome_tier = 2 if _mission_state == "success" else 0
 		if sector_idx >= 0 and _mission_state == "success":
@@ -7302,8 +8154,8 @@ func _finish() -> void:
 				WarStateManager.apply_friendly_reinforcement(sector_idx, by_class)
 	# SWEEP full-clear — the destroyer screen is gone and our scouts walked
 	# the corridor. Mark the sector intel-revealed for the next 2 war ticks
-	# so BriefingScreen surfaces the live enemy roster instead of the stale
-	# snapshot. outcome_tier=2 flags the bonus tier for downstream consumers.
+	# so the strategic overlay surfaces the live enemy roster instead of the
+	# stale snapshot. outcome_tier=2 flags the bonus tier for downstream consumers.
 	if sector_idx >= 0 and _mission_state == "success" \
 			and _mission and _mission.mission_type == MissionData.MissionType.SWEEP:
 		WarStateManager.apply_intel_reveal(sector_idx, 2)
@@ -7311,9 +8163,9 @@ func _finish() -> void:
 	# INTERCEPT war-state feedback. Each escaped probe leaks intel — apply as
 	# one frigate of friendly losses on the friendly border sector the probe
 	# was reporting back to. A clean sweep (tier 3, zero escapes) instead
-	# scrambles a recon screen of one frigate as a small reinforcement. Both
-	# edits land before return_to_base ticks the war state so the next tick
-	# sees the updated sector roster.
+	# scrambles a recon screen of one frigate as a small reinforcement. These
+	# are border-sector edits (not the occupied-sector map deaths Part 4
+	# streams), so they don't double-count.
 	if _mission and _mission.mission_type == MissionData.MissionType.INTERCEPT \
 			and _intercept_border_sector >= 0:
 		if _intercept_escaped > 0:
@@ -7322,11 +8174,34 @@ func _finish() -> void:
 		if _intercept_outcome_tier == 3:
 			WarStateManager.apply_friendly_reinforcement(
 				_intercept_border_sector, {"frigates": 1})
-	GameManager.return_to_base(final_hull, sector_idx,
-		_enemy_killed_by_class.duplicate(),
-		_friendly_killed_by_class.duplicate())   # also sets hull → 1.0
 
-	# ── 5. Diff sector changes ────────────────────────────────────────────
+	return score_gained
+
+
+# Orchestrator (Part 8). Resolves a mission in place: evaluate the wing reports,
+# apply the scoring + war-state consequences, record the outcome (hull as-is — NO
+# repair, NO war tick, decision #2/#3/#7), build the debrief payload, and host the
+# debrief overlay. The player stays in the live sector — dismissing the debrief
+# (DebriefScreen.dismissed) closes the overlay and clears the designation.
+func _resolve_and_show_debrief() -> void:
+	# Snapshot control + supply tier BEFORE the consequence hooks (which can flip
+	# a sector via reinforcement / friendly-loss edits) so the WAR UPDATE panel
+	# diffs against the pre-resolution state.
+	var ctrl_before: Array[int] = []
+	var tier_before := WarStateManager.supply_tier
+	for s in WarStateManager.sectors:
+		ctrl_before.append(s.control)
+
+	var reports: Dictionary = _evaluate_wing_reports()
+	var score_gained: int = _resolve_mission_consequences()
+
+	# Hull as-is — no auto-repair anywhere except drydock (decision #7).
+	var final_hull := clampf(
+		_units[_carrier_id].hull if _carrier_id in _units else 0.2,
+		0.05, 1.0
+	)
+
+	# Diff sector changes against the pre-resolution snapshot.
 	var sector_changes: Array = []
 	for i in WarStateManager.sectors.size():
 		if ctrl_before[i] != WarStateManager.sectors[i].control:
@@ -7336,25 +8211,111 @@ func _finish() -> void:
 				"to":   WarStateManager.sectors[i].control,
 			})
 
-	# ── 6. Write debrief data ─────────────────────────────────────────────
-	GameManager.debrief_data = {
+	var debrief := {
 		"mission_type":    _mission.type_label() if _mission else "UNKNOWN",
 		"sector_name":     WarStateManager.sectors[_mission.target_sector_idx].sector_name \
 			if _mission else "—",
 		"outcome":         _mission_state,
 		"score_gained":    score_gained,
 		"total_score":     GameManager.score,
-		"pilot_reports":   pilot_reports,
-		"wing_reports":    wing_reports,
+		"pilot_reports":   reports.get("pilot_reports", []),
+		"wing_reports":    reports.get("wing_reports", []),
 		"sector_changes":  sector_changes,
 		"supply_tier":     WarStateManager.supply_tier,
 		"supply_tier_before": tier_before,
 		"war_ticks":       WarStateManager.war_tick_count,
+		"hull_pct_at_rtb": final_hull,
 		"enemy_killed":    _enemy_killed_by_class.duplicate(),
 		"friendly_killed": _friendly_killed_by_class.duplicate(),
 	}
 
-	get_node("/root/Main").go_to(GameManager.State.DEBRIEF)
+	# Record hull as-is + debrief + save (no war tick, no state change, no repair).
+	GameManager.apply_mission_outcome(final_hull, debrief)
+
+	_show_debrief_overlay()
+
+
+# Host the DebriefScreen via the Part 10 overlay manager. The `dismissed` signal
+# replaces the legacy go_to(BASE) Continue handler — dismissing closes the overlay
+# and leaves the player in the live sector (mission cleared, designation cleared).
+func _show_debrief_overlay() -> void:
+	var panel := DebriefScreenScene.instantiate()
+	panel.dismissed.connect(_on_debrief_dismissed)
+	open_overlay(OverlayKind.DEBRIEF, panel)
+
+
+# Debrief dismissed — tear down the overlay and stay in the live sector. The
+# mission is over: clear the designated-mission tracker, null _mission, and set
+# _mission_state = "resolved" so every mission-specific ticker hard-stops while
+# combat (AI / weapons / projectiles) keeps running.
+func _on_debrief_dismissed() -> void:
+	close_overlay()
+	_clear_designated_mission()
+
+
+# Clear the just-resolved mission: null the designation + _mission, mark the
+# mission resolved, and despawn mission-only props (scan nodes, depots, station,
+# escort / transport / convoy units, primary tag). Generic combatants — the
+# ambient sector garrison and enemy carrier-launched wings — are LEFT in _units;
+# the sector persists and stays live.
+func _clear_designated_mission() -> void:
+	GameManager.clear_designation()
+	_mission = null
+	_mission_state = "resolved"
+	_end_timer = 0.0
+
+	# Despawn mission-prop units (station, depots, escort target, transports).
+	# These are objective entities with no place in the persistent sector once the
+	# mission is over; generic ambient combatants are preserved.
+	var prop_ids: Dictionary = {}
+	if _station_id >= 0:
+		prop_ids[_station_id] = true
+	for did in _depot_ids:
+		prop_ids[did] = true
+	if _escort_id >= 0:
+		prop_ids[_escort_id] = true
+	for tid in _logistic_transport_ids:
+		prop_ids[tid] = true
+	for tid in _resupply_transport_ids:
+		prop_ids[tid] = true
+	for pid in prop_ids:
+		_units.erase(pid)
+
+	# Strip the primary-target tag from any surviving objective hull so the HUD
+	# stops drawing the PRIMARY chip / jump-out ring; the unit itself stays as a
+	# generic combatant.
+	if _primary_id in _units:
+		var pu: TUnit = _units[_primary_id]
+		pu.is_primary_target = false
+
+	# Zero the mission-prop trackers (their unit ids are now stale).
+	_station_id = -1
+	_escort_id = -1
+	_escort_dest = Vector2.ZERO
+	_wave_data.clear()
+	_wave_num = 0
+	_wave_timer = 0.0
+	_all_waves_spawned = false
+	_depot_ids.clear()
+	_depot_initial_count = 0
+	_command_target_id = -1
+	_logistic_transport_ids.clear()
+	_logistic_initial_count = 0
+	_logistic_escaped = 0
+	_logistic_jump_out = Vector2.ZERO
+	_resupply_transport_ids.clear()
+	_resupply_delivered = 0
+	_resupply_lost = 0
+	_intercept_initial = 0
+	_intercept_escaped = 0
+	_intercept_border_sector = -1
+	_intercept_outcome_tier = -1
+	_scan_nodes.clear()
+	_scan_done = false
+	_carrier_strike_reinforce_idx = 0
+	_primary_id = -1
+	_retreated = false
+	queue_redraw()
 
 
 # ---------------------------------------------------------------------------
@@ -8259,6 +9220,30 @@ func _draw_resbar_track(x: float, y: float, w: float, h: float,
 
 
 # Full resbar row: [LABEL][120 × 8 track][pct%]
+# Draw a context button (Part 6) — accent chrome when enabled (hover lightens
+# the fill), dim chrome + disabled-hint label when not. Mirrors the JUMP/RETREAT
+# button styling so the whole cluster reads uniformly.
+func _draw_ctx_button(font: Font, rect: Rect2, label: String, hint: String,
+		enabled: bool, hover: bool) -> void:
+	var bg: Color
+	var bdr: Color
+	var txt: Color
+	if enabled:
+		bg = Color(0.04, 0.16, 0.10) if hover else Color(0.02, 0.10, 0.06)
+		bdr = C_ACCENT
+		txt = C_ACCENT
+	else:
+		bg = Color(0.06, 0.06, 0.08)
+		bdr = Color(0.20, 0.28, 0.24)
+		txt = C_DIM
+	draw_rect(rect, bg)
+	draw_rect(rect, bdr, false, 1.0)
+	var lbl := label if enabled else hint
+	var lbl_w := float(lbl.length()) * 5.0
+	draw_string(font, Vector2(rect.position.x + (rect.size.x - lbl_w) * 0.5,
+		rect.position.y + 14), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, txt)
+
+
 func _draw_resbar(font: Font, x: float, y: float, label: String,
 		pct: float, col: Color) -> void:
 	draw_string(font, Vector2(x, y + 8), label,
@@ -8453,6 +9438,15 @@ func _draw_minimap(font: Font) -> void:
 			draw_circle(Vector2(mx, my), mr, Color(0.70, 0.58, 0.38, 0.30))
 			draw_arc(Vector2(mx, my), mr, 0.0, TAU, 16,
 				Color(0.70, 0.58, 0.38, 0.65), 0.6)
+
+	# Travel jump points — small ring tinted by destination control color.
+	for jp in _travel_jps:
+		var jpos: Vector2 = jp["pos"]
+		var jx := MM_X + (jpos.x / WORLD_W) * MM_W
+		var jy := MM_Y + (jpos.y / WORLD_H) * MM_H
+		var jcol: Color = _sector_control_color(int(jp["neighbor_idx"]))
+		draw_arc(Vector2(jx, jy), 2.6, 0.0, TAU, 10,
+			Color(jcol.r, jcol.g, jcol.b, 0.85), 0.8)
 
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
@@ -8846,6 +9840,240 @@ func _setup_jump_points() -> void:
 		_jump_points.append(Vector2(flank_x, WORLD_H - 80.0))      # bottom edge
 
 
+# Travel jump points (Part 2) — derive one edge anchor per adjacent sector of
+# the current sector, placed by the *strategic* bearing from this sector to the
+# neighbour (ray-box projection onto an inset rectangle). Deterministic — no
+# RNG — so the same map always lays jump points at the same edge positions.
+# Neighbours whose bearings land within ~2*radius are nudged apart by a fixed
+# arc step in a stable (sorted-by-neighbour-index) order.
+# Next-hop sector index on the shortest path from the current sector toward
+# `target`. Returns the adjacent neighbour to jump to first (or `target` itself
+# if it's directly adjacent), or -1 when unreachable / invalid. Used by the
+# travel-JP objective highlight so the JP leading toward the designated mission
+# reads as the route. BFS over WarStateManager.sectors[].adjacent_indices.
+func _next_hop_toward(target: int) -> int:
+	var sectors: Array = WarStateManager.sectors
+	var root := _current_sector_idx
+	if root < 0 or root >= sectors.size() or target < 0 or target >= sectors.size():
+		return -1
+	if root == target:
+		return target
+	# BFS recording predecessors, then walk back to the first hop off `root`.
+	var prev: Dictionary = {root: -1}
+	var queue: Array[int] = [root]
+	var found := false
+	while queue.size() > 0:
+		var cur: int = queue.pop_front()
+		if cur == target:
+			found = true
+			break
+		for nb in sectors[cur].adjacent_indices:
+			if not prev.has(nb):
+				prev[nb] = cur
+				queue.append(nb)
+	if not found and not prev.has(target):
+		return -1
+	# Walk predecessors back from target until the node whose pred is root.
+	var node: int = target
+	while int(prev.get(node, -1)) != root and int(prev.get(node, -1)) != -1:
+		node = int(prev[node])
+	return node
+
+
+func _setup_travel_jps() -> void:
+	_travel_jps.clear()
+	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
+		return
+	var s: SectorData = WarStateManager.sectors[_current_sector_idx]
+	if s.adjacent_indices.is_empty():
+		return
+	var center := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	# Inset rectangle half-extents (margin keeps points off the literal edge so
+	# blips + labels stay on the map).
+	const MARGIN := 220.0
+	var half_w: float = WORLD_W * 0.5 - MARGIN
+	var half_h: float = WORLD_H * 0.5 - MARGIN
+	# Stable ordering so the de-collision nudge is deterministic.
+	var neighbors: Array = s.adjacent_indices.duplicate()
+	neighbors.sort()
+	# First pass: raw bearing per neighbour.
+	var bearings: Array = []   # Array[float], parallel to `neighbors`
+	for n_idx: int in neighbors:
+		var ni: int = int(n_idx)
+		var ang: float
+		if ni >= 0 and ni < WarStateManager.sectors.size():
+			var dir: Vector2 = (WarStateManager.sectors[ni].position - s.position)
+			if dir.length_squared() < 0.001:
+				dir = Vector2.RIGHT
+			ang = atan2(dir.y, dir.x)
+		else:
+			ang = 0.0
+		bearings.append(ang)
+	# De-collision: any neighbour whose edge point would land within ~2*radius
+	# of an already-placed one is bumped by a fixed arc step. Walk in stable
+	# order so results don't depend on traversal randomness.
+	const ARC_STEP := 0.18   # rad — fixed nudge increment
+	const MIN_SEP := TRAVEL_JP_RADIUS * 2.0
+	var placed: Array = []   # Array[Vector2]
+	for i in neighbors.size():
+		var ang: float = bearings[i]
+		var pos := _edge_point_for_bearing(center, ang, half_w, half_h)
+		# Nudge until clear of every previously-placed point (bounded retries).
+		var tries := 0
+		while tries < 32:
+			var collided := false
+			for p: Vector2 in placed:
+				if pos.distance_to(p) < MIN_SEP:
+					collided = true
+					break
+			if not collided:
+				break
+			ang += ARC_STEP
+			pos = _edge_point_for_bearing(center, ang, half_w, half_h)
+			tries += 1
+		placed.append(pos)
+		_travel_jps.append({"pos": pos, "neighbor_idx": int(neighbors[i])})
+
+
+# Ray-box edge projection: cast a ray from `center` at `ang` onto the inset
+# rectangle (half-extents half_w/half_h) and return the boundary hit point.
+func _edge_point_for_bearing(center: Vector2, ang: float, half_w: float, half_h: float) -> Vector2:
+	var d := Vector2(cos(ang), sin(ang))
+	# Guard against axis-aligned division by zero.
+	var tx: float = half_w / absf(d.x) if absf(d.x) > 0.0001 else INF
+	var ty: float = half_h / absf(d.y) if absf(d.y) > 0.0001 else INF
+	var t: float = minf(tx, ty)
+	return center + d * t
+
+
+# ---------------------------------------------------------------------------
+# Starfield background
+# ---------------------------------------------------------------------------
+
+func _generate_starfield() -> void:
+	_starfield.clear()
+	_galaxies.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(str(_mission.target_sector_idx if _mission else 31))
+
+	for i in _STARFIELD_PARALLAX.size():
+		var p: float = _STARFIELD_PARALLAX[i]
+		var n: int = _STARFIELD_COUNTS[i]
+		var span_w := WORLD_W * p
+		var span_h := WORLD_H * p
+		var stars: Array = []
+		stars.resize(n)
+		var is_near := (i == _STARFIELD_PARALLAX.size() - 1)
+		var is_deep := (i == 0)
+		for k in n:
+			var pos := Vector2(rng.randf() * span_w, rng.randf() * span_h)
+			var r: float
+			var col: Color
+			if is_deep:
+				r = 1.0
+				col = Color(C_GRID.r, C_GRID.g, C_GRID.b, 0.22)
+			elif is_near:
+				r = rng.randf_range(1.4, 2.0)
+				col = Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, rng.randf_range(0.45, 0.75))
+			else:
+				r = 1.0 if rng.randf() < 0.7 else 1.4
+				col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.36)
+			stars[k] = {
+				"pos": pos,
+				"r": r,
+				"col": col,
+				"twinkle": rng.randf() * TAU,
+			}
+		_starfield.append({"p": p, "stars": stars, "near": is_near})
+
+	var galaxy_count := rng.randi_range(4, 8)
+	var gp := _GALAXY_PARALLAX
+	var g_span_w := WORLD_W * gp
+	var g_span_h := WORLD_H * gp
+	for _gi in galaxy_count:
+		var roll := rng.randf()
+		var tint: Color
+		if roll < 0.125:
+			tint = C_GALAXY_WARM
+		elif roll < 0.25:
+			tint = C_GALAXY_COOL
+		else:
+			tint = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.18)
+		_galaxies.append({
+			"pos": Vector2(rng.randf() * g_span_w, rng.randf() * g_span_h),
+			"rx":  rng.randf_range(620.0, 1180.0),
+			"ry":  rng.randf_range(160.0, 320.0),
+			"rot": rng.randf() * TAU,
+			"tint": tint,
+		})
+
+
+func _draw_starfield() -> void:
+	# Galaxies (mid-depth, p = _GALAXY_PARALLAX). Hidden at strategic zoom — they
+	# turn to noise at full-map view. Drawn UNDER stars so the bright cores +
+	# near-layer stars sit on top of any galaxy they overlap.
+	if cam_zoom >= LOW_ZOOM_GATE and not _galaxies.is_empty():
+		var gp := _GALAXY_PARALLAX
+		var off := cam_pos * gp
+		var center := Vector2(HALF_W, HALF_H)
+		for g: Dictionary in _galaxies:
+			var sp: Vector2 = (g.pos - off) * cam_zoom + center
+			# Cull if galaxy bbox is fully offscreen (use rx as conservative radius).
+			var r_screen: float = g.rx * cam_zoom
+			if sp.x + r_screen < -32 or sp.x - r_screen > 1280 + 32 \
+				or sp.y + r_screen < -32 or sp.y - r_screen > 720 + 32:
+				continue
+			var tint: Color = g.tint
+			var rx: float = g.rx * cam_zoom
+			var ry: float = g.ry * cam_zoom
+			var rot: float = g.rot
+			# 4 concentric ellipses, rising alpha. Use line polygons since Godot
+			# lacks a direct draw_ellipse; 32 segments reads smooth at all zooms.
+			_draw_galaxy_ellipse(sp, rx,        ry,        rot, Color(tint.r, tint.g, tint.b, tint.a * 0.3))
+			_draw_galaxy_ellipse(sp, rx * 0.74, ry * 0.72, rot, Color(tint.r, tint.g, tint.b, tint.a * 0.55))
+			_draw_galaxy_ellipse(sp, rx * 0.48, ry * 0.50, rot, Color(tint.r, tint.g, tint.b, tint.a * 0.85))
+			_draw_galaxy_ellipse(sp, rx * 0.24, ry * 0.27, rot, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.28))
+			# Bright core (only at moderate+ zoom — disappears into a smear otherwise).
+			if cam_zoom > 0.20:
+				draw_circle(sp, 2.4, Color(1, 1, 1, 0.32))
+
+	# Star layers (deep → mid → near). Per-layer parallax: deep barely moves
+	# under camera pan; near tracks ~75% of cam motion.
+	var center2 := Vector2(HALF_W, HALF_H)
+	for layer: Dictionary in _starfield:
+		var p: float = layer.p
+		var is_near: bool = layer.near
+		var off2 := cam_pos * p
+		# Near-layer alpha modulates with _pulse for slow twinkle.
+		for s: Dictionary in layer.stars:
+			var sp2: Vector2 = (s.pos - off2) * cam_zoom + center2
+			if sp2.x < -2 or sp2.x > 1282 or sp2.y < -2 or sp2.y > 722:
+				continue
+			var col: Color = s.col
+			if is_near and not _paused:
+				# 0.0 ± 0.18 alpha shimmer, per-star phase offset. Frozen on
+				# pause so a paused frame reads as "stopped time".
+				var t: float = sin(_pulse * 0.6 + s.twinkle) * 0.18
+				col = Color(col.r, col.g, col.b, clampf(col.a + t, 0.0, 1.0))
+			draw_circle(sp2, s.r, col)
+
+
+func _draw_galaxy_ellipse(center: Vector2, rx: float, ry: float, rot: float, col: Color) -> void:
+	# Draw a filled ellipse as a triangle fan via draw_colored_polygon. 28
+	# segments — smooth enough at any zoom, cheap.
+	var pts := PackedVector2Array()
+	var cos_r := cos(rot)
+	var sin_r := sin(rot)
+	var seg := 28
+	pts.resize(seg)
+	for i in seg:
+		var a := TAU * float(i) / float(seg)
+		var x := cos(a) * rx
+		var y := sin(a) * ry
+		pts[i] = center + Vector2(x * cos_r - y * sin_r, x * sin_r + y * cos_r)
+	draw_colored_polygon(pts, col)
+
+
 # ---------------------------------------------------------------------------
 # Hazards (nebulas + asteroid fields)
 # ---------------------------------------------------------------------------
@@ -8945,6 +10173,424 @@ func _decay_ttl_list(list: Array, delta: float) -> void:
 			list.remove_at(i)
 		else:
 			item["ttl"] = t
+
+
+# ===========================================================================
+#  Overlay manager (Part 10)
+#  Hosts an existing screen (WarMapDisplay / LoadoutScreen / DebriefScreen) as
+#  a child CanvasLayer node added on open and freed on close (decision #4).
+#  One overlay at a time; opening freezes the sim and dims the world.
+# ===========================================================================
+
+func _overlay_active() -> bool:
+	return _overlay_kind != OverlayKind.NONE
+
+
+# Open an overlay of the given kind, hosting `scene_or_node`. Accepts either a
+# PackedScene / scene-path String to instantiate, or an already-built Node to
+# host directly. Closes any open overlay first, then parents the hosted node
+# under a fresh CanvasLayer (layer 50, below Main's fade layer 100), forces the
+# sim to pause (saving the prior pause state), and plays the UI click.
+func open_overlay(kind: int, scene_or_node) -> void:
+	if kind == OverlayKind.NONE:
+		return
+	if _overlay_active():
+		close_overlay()
+
+	var node: Node = null
+	if scene_or_node is PackedScene:
+		node = (scene_or_node as PackedScene).instantiate()
+	elif scene_or_node is String:
+		var ps: PackedScene = load(scene_or_node) as PackedScene
+		if ps != null:
+			node = ps.instantiate()
+	elif scene_or_node is Node:
+		node = scene_or_node as Node
+	if node == null:
+		return
+
+	_overlay_layer = CanvasLayer.new()
+	_overlay_layer.layer = 50
+	add_child(_overlay_layer)
+	_overlay_layer.add_child(node)
+	_overlay_node = node
+	_overlay_kind = kind
+
+	_was_paused_before_overlay = _paused
+	_paused = true
+	if SoundManager:
+		SoundManager.ui_click()
+	queue_redraw()
+
+
+# Tear down the open overlay: free the hosted node + its CanvasLayer, reset the
+# overlay kind, and restore the pause state that was in effect before opening.
+func close_overlay() -> void:
+	if not _overlay_active():
+		return
+	if _overlay_layer != null:
+		_overlay_layer.queue_free()
+	_overlay_layer = null
+	_overlay_node = null
+	_overlay_kind = OverlayKind.NONE
+	_paused = _was_paused_before_overlay
+	queue_redraw()
+
+
+# Build and host the strategic-map overlay (Part 3). Constructs a
+# StrategicOverlay (which mounts its own WarMapDisplay + regenerates the 3
+# mission candidates in _ready), wires DESIGNATE → GameManager.designate_mission
+# + close, and CLOSE/dismissed → close_overlay. No scene transition — the player
+# flies to the designated target via travel jump points.
+#
+# BaseScreen is RETIRED by this overlay: mission designation no longer routes
+# through State.BASE → BRIEFING. BaseScreen.tscn/gd are left in the tree but
+# unused by the gameplay loop; final removal is a later cleanup pass.
+const StrategicOverlayScene = preload("res://scripts/ui/StrategicOverlay.gd")
+const DrydockOverlayScene = preload("res://scripts/ui/DrydockOverlay.gd")
+
+func _open_strategic_overlay() -> void:
+	var panel := StrategicOverlayScene.new()
+	panel.designated.connect(_on_strategic_designated)
+	panel.dismissed.connect(close_overlay)
+	panel.quit_to_menu.connect(_on_strategic_quit_to_menu)
+	open_overlay(OverlayKind.STRATEGIC, panel)
+
+
+# SAVE & QUIT TO MENU handler — persist the campaign at the strategic overlay
+# (a settled, mission-not-mid-resolution state), then exit to MainMenu. Mirrors
+# the auto-save points (jump / drydock / shop / resolution) but here it's an
+# explicit player-driven checkpoint before leaving the session.
+func _on_strategic_quit_to_menu() -> void:
+	SaveManager.save_game()
+	close_overlay()
+	get_node("/root/Main").go_to(GameManager.State.MENU)
+
+
+# DESIGNATE handler — stamp the persistent target on GameManager and close the
+# overlay. Objective resolution happens on arrival (see _load_sector handoff).
+func _on_strategic_designated(mission: MissionData) -> void:
+	GameManager.designate_mission(mission)
+	close_overlay()
+	queue_redraw()
+
+
+# ===========================================================================
+#  Base services (Part 6) — SHOP + DRYDOCK overlays
+#  Reachable only while the carrier is docked at a friendly base. SHOP hands off
+#  to the loadout/shop overlay (Part 7) when that landing exists, else a thin
+#  placeholder. DRYDOCK repairs the carrier hull at the cost of war ticks.
+# ===========================================================================
+
+# SHOP — open the loadout/shop overlay (Part 7) if present, else a placeholder.
+# Thin wrapper so the Part 6 button works before Part 7 lands.
+func _open_shop_overlay() -> void:
+	if has_method("open_loadout_overlay"):
+		call("open_loadout_overlay")
+		return
+	# Placeholder Control until Part 7 wires the real LoadoutScreen overlay.
+	var ph := Control.new()
+	ph.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ph.mouse_filter = Control.MOUSE_FILTER_STOP
+	var lbl := Label.new()
+	lbl.text = "SHOP — (Part 7)\n\nEsc to close"
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.set_anchors_preset(Control.PRESET_CENTER)
+	lbl.add_theme_color_override("font_color", C_ACCENT)
+	ph.add_child(lbl)
+	open_overlay(OverlayKind.SHOP, ph)
+
+
+# ===========================================================================
+#  Loadout / shop / armory overlay (Part 7)
+#  Reuses the existing full-screen LoadoutScreen verbatim (loadout / buy /
+#  armory / carrier-upgrade), hosted as a child CanvasLayer via the overlay
+#  manager. The screen reads/writes only GameManager state; on close we
+#  reconcile the LIVE sector's player TUnits to the edited deploy/reserve
+#  selection. Healing is NOT done here — base-docking already replenished
+#  wings (Part 6); the overlay is loadout/buy/armory/upgrade only.
+# ===========================================================================
+const LoadoutScreenScene = preload("res://scenes/LoadoutScreen.tscn")
+const DebriefScreenScene = preload("res://scenes/DebriefScreen.tscn")
+
+func open_loadout_overlay() -> void:
+	var panel := LoadoutScreenScene.instantiate()
+	panel.closed.connect(_on_loadout_closed)
+	open_overlay(OverlayKind.SHOP, panel)
+
+
+# closed(launched): LAUNCH commits the loadout (reconcile live wings to match),
+# BACK cancels (no reconcile). Either way the overlay tears down.
+func _on_loadout_closed(launched: bool) -> void:
+	if launched:
+		_reconcile_wings_to_loadout()
+	close_overlay()
+	queue_redraw()
+
+
+# Reconcile the live sector's player wing TUnits to the persistent loadout
+# (GameManager.deployed_wing_indices / reserve_wing_indices) after the player
+# edited the loadout / bought wings in the overlay. Robust to: wings already
+# airborne (leave them), wings just bought (spawn their craft), and the carrier
+# being mid-sector. Counts only ever grow (carrier upgrade adds bays) so no
+# unit is stranded.
+#
+#   DEPLOY  — ensure craft exist (spawn airborne if freshly bought), and launch
+#             any that are docked + ready.
+#   RESERVE — ensure craft exist (spawn docked if freshly bought) and dock them.
+#   STANDBY — (index in neither list) if live craft exist, dock them; never
+#             spawn. STANDBY == docked + not auto-scrambled — same on-map state
+#             as RESERVE, distinguished only by exclusion from the deploy set.
+func _reconcile_wings_to_loadout() -> void:
+	if not (_carrier_id in _units):
+		return
+	var deploy: Array  = GameManager.deployed_wing_indices
+	var reserve: Array = GameManager.reserve_wing_indices
+
+	for i in GameManager.wings.size():
+		var wdata: WingData = GameManager.wings[i]
+		if not wdata.is_operational():
+			continue
+		var in_deploy: bool  = deploy.has(i)
+		var in_reserve: bool = reserve.has(i)
+		var live: Array = _wing_craft(i, 0)
+
+		if live.is_empty():
+			# No live TUnits yet — freshly bought (or never spawned) wing.
+			# STANDBY wings are not spawned. DEPLOY spawns airborne, RESERVE
+			# spawns docked.
+			if not in_deploy and not in_reserve:
+				continue
+			_spawn_wing_craft_for_loadout(i, wdata, not in_deploy)
+			continue
+
+		# Wing already has live craft on the map.
+		if in_deploy:
+			# Launch any docked + ready craft; leave airborne craft alone.
+			var leader: TUnit = _wing_leader(i, 0)
+			if leader != null and leader.docked \
+					and _wing_all_ready_to_launch(i, 0):
+				_launch_wing(leader)
+		else:
+			# RESERVE or STANDBY — dock every airborne craft so it sits in the
+			# bay. Dead craft are skipped by _wing_craft (hull > 0 filter).
+			for c: TUnit in live:
+				if not c.docked:
+					_dock_wing_craft_for_loadout(c)
+
+
+# Mint the TUnits for a wing that has no live craft yet (freshly bought in the
+# overlay). Mirrors the per-craft mint loop in _spawn_wings. `start_docked`
+# spawns the flight in the bay (RESERVE / STANDBY); otherwise airborne (DEPLOY).
+func _spawn_wing_craft_for_loadout(wing_idx: int, wdata: WingData,
+		start_docked: bool) -> void:
+	var carrier: TUnit = _units[_carrier_id]
+	var type_key: String = WingData.WingType.keys()[wdata.wing_type]
+	var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
+	wdata.mission_iron_gut_used = false
+	var craft_n: int = maxi(1, wdata.craft_count)
+	for ci in craft_n:
+		var u := _spawn_player_craft(wdata, wing_idx, type_key, stats, ci,
+			0, 1, carrier, start_docked)
+		_units[u.id] = u
+		_register_wing_craft(u)
+
+
+# Park a single airborne craft back in the bay — mirror the RTB dock landing so
+# the craft becomes immediately relaunchable (no rearm penalty: the loadout edit
+# is a between-engagement refit, not a combat RTB). Hull/ordnance already topped
+# at base; just reset combat/momentum state.
+func _dock_wing_craft_for_loadout(c: TUnit) -> void:
+	c.docked = true
+	c.dock_timer = 0.0
+	c.repair_rate = 0.0
+	c.velocity = Vector2.ZERO
+	c.order = WingOrder.ESCORT
+	c.strike_target_id = -1
+
+
+# DRYDOCK — open the hull-repair overlay. CONFIRM raises the hull and advances
+# the war; CANCEL / Esc just closes.
+func _open_drydock_overlay() -> void:
+	var panel := DrydockOverlayScene.new()
+	panel.confirmed.connect(_on_drydock_confirmed)
+	panel.dismissed.connect(close_overlay)
+	open_overlay(OverlayKind.DRYDOCK, panel)
+
+
+func _on_drydock_confirmed(target_hull: float) -> void:
+	close_overlay()
+	_commit_drydock(target_hull)
+	queue_redraw()
+
+
+# Repair the carrier to target_hull and advance the war in proportion to the
+# hull restored (decision #7 — drydock is the ONLY carrier repair path, and it
+# costs war time). Surfaces a "+N TICKS — DRYDOCK" note; sector-flip chips fire
+# automatically off the war_advanced subscription (Part 10). Saves after commit
+# (advance_war does not save on its own).
+func _commit_drydock(target_hull: float) -> void:
+	var before: float = GameManager.carrier_hull_pct
+	if target_hull <= before + 0.0001:
+		return
+	var ticks: int = WarStateManager.ticks_for_repair(before, target_hull)
+	GameManager.carrier_hull_pct = target_hull
+	if _carrier_id in _units:
+		(_units[_carrier_id] as TUnit).hull = target_hull
+	WarStateManager.advance_war(ticks, "drydock")
+	SaveManager.save_game()
+	_notif("HULL REPAIRED %.0f%% — WAR +%d TICK%s" % [
+		target_hull * 100.0, ticks, ("" if ticks == 1 else "S")], 3.5)
+	if SoundManager:
+		SoundManager.success()
+
+
+# ===========================================================================
+#  Jump FX (Part 10) — world-anchored hyperspace burst
+#  Reuses JumpTransition's radial-streak idea as a lightweight TTL transient.
+# ===========================================================================
+
+# Spawn a jump FX burst at a world position. kind="departure" (carrier leaving)
+# or "arrival" (carrier dropping in). Plays the shared jump tone.
+func spawn_jump_fx(world_pos: Vector2, kind: String) -> void:
+	_jump_fx.append({
+		"pos": world_pos,
+		"ttl": JUMP_FX_LIFE,
+		"life": JUMP_FX_LIFE,
+		"kind": kind,
+	})
+	if SoundManager:
+		SoundManager.jump_tone()
+
+
+# Radial streak burst + expanding ring, world-anchored and scaled by cam_zoom.
+# Mirrors the JumpTransition streak field (rays from a small central radius);
+# arrival converges inward, departure flies outward. Drawn from _draw_world.
+func _draw_jump_fx() -> void:
+	for fx in _jump_fx:
+		var sp := w2s(fx["pos"] as Vector2)
+		if not _on_screen(sp, 220.0):
+			continue
+		var t: float = clampf(float(fx["ttl"]) / float(fx["life"]), 0.0, 1.0)  # 1→0
+		var prog := 1.0 - t                                                    # 0→1
+		var kind := String(fx["kind"])
+		var col := C_ACCENT
+		var z := cam_zoom
+		# Radial streaks — 24 rays. Departure: streaks fly outward as prog rises.
+		# Arrival: streaks rush inward (start far, converge on the point).
+		var rays := 24
+		var swirl := prog * 0.6
+		for i in rays:
+			var ang: float = (float(i) / float(rays)) * TAU + swirl
+			var dir := Vector2(cos(ang), sin(ang))
+			var inner_r: float
+			var outer_r: float
+			if kind == "arrival":
+				# Rush in: outer edge collapses toward the centre.
+				inner_r = (60.0 + (1.0 - prog) * 520.0) * z
+				outer_r = inner_r + (140.0 * t + 30.0) * z
+			else:
+				# Fly out: streaks extend away from the centre.
+				inner_r = (40.0 + prog * 420.0) * z
+				outer_r = inner_r + (160.0 * t + 30.0) * z
+			var a: float = t * (0.16 + float(i % 4) * 0.12)
+			var p1 := sp + dir * inner_r
+			var p2 := sp + dir * outer_r
+			draw_line(p1, p2, Color(col.r, col.g, col.b, a), maxf(0.8, 1.4 * z * 6.0))
+		# Expanding ring — bright early, fades out.
+		var ring_r: float = (24.0 + prog * 220.0) * z
+		draw_arc(sp, ring_r, 0.0, TAU, 40,
+			Color(col.r, col.g, col.b, 0.55 * t), maxf(0.8, 1.2))
+		# White core flash, strongest at spawn.
+		draw_circle(sp, maxf(2.0, 14.0 * z) * (0.4 + t * 0.6),
+			Color(1, 1, 1, 0.5 * t))
+
+
+# ===========================================================================
+#  War-tick feedback (Part 10)
+#  Buffer sector control flips during a tick; flush a chip stack when the war
+#  advances. Chips decay on the standard TTL path and stack below the top bar.
+# ===========================================================================
+
+func _on_sector_control_changed(sector_idx: int, new_control: int) -> void:
+	_wartick_pending_flips.append({"idx": sector_idx, "control": new_control})
+
+
+func _on_war_advanced(count: int, reason: String) -> void:
+	var col := C_WARN
+	var reason_lbl: String = reason.to_upper() if reason != "" else "WAR"
+	_push_wartick_chip("WAR ADVANCED (%s)" % reason_lbl, col)
+
+	# Up to WARTICK_FLIP_CHIPS explicit per-sector flip chips, then "+N more".
+	var flips := _wartick_pending_flips
+	var shown: int = mini(flips.size(), WARTICK_FLIP_CHIPS)
+	for i in shown:
+		var f: Dictionary = flips[i]
+		var idx: int = int(f["idx"])
+		var name := "SECTOR"
+		if idx >= 0 and idx < WarStateManager.sectors.size():
+			name = String(WarStateManager.sectors[idx].sector_name).to_upper()
+		var ctrl_lbl := _control_label(int(f["control"]))
+		var ctrl_col := _control_color(int(f["control"]))
+		_push_wartick_chip("%s → %s" % [name, ctrl_lbl], ctrl_col)
+	if flips.size() > shown:
+		_push_wartick_chip("+%d MORE SECTOR CHANGES" % (flips.size() - shown), C_DIM)
+	_wartick_pending_flips.clear()
+	if SoundManager:
+		SoundManager.wave_alarm()
+	queue_redraw()
+
+
+func _push_wartick_chip(msg: String, col: Color) -> void:
+	_wartick_chips.append({
+		"msg": msg,
+		"ttl": WARTICK_CHIP_LIFE,
+		"life": WARTICK_CHIP_LIFE,
+		"col": col,
+	})
+	# Cap the buffer so a flood doesn't accumulate; keep the most recent.
+	while _wartick_chips.size() > WARTICK_CHIP_MAX_VISIBLE:
+		_wartick_chips.remove_at(0)
+
+
+func _control_label(control: int) -> String:
+	match control:
+		SectorData.SectorControl.FRIENDLY:  return "FRIENDLY"
+		SectorData.SectorControl.CONTESTED: return "CONTESTED"
+		SectorData.SectorControl.ENEMY:     return "ENEMY"
+	return "UNKNOWN"
+
+
+func _control_color(control: int) -> Color:
+	match control:
+		SectorData.SectorControl.FRIENDLY:  return C_FRIENDLY
+		SectorData.SectorControl.ENEMY:     return C_ENEMY
+	return C_WARN
+
+
+# War-tick chip stack — drawn below the top bar (and below the existing
+# notification chips). Reuses the §11 chip chrome (slab + left stripe + text).
+func _draw_wartick_chips(font: Font) -> void:
+	if _wartick_chips.is_empty():
+		return
+	var y := 102.0   # below the general-notification chip band (76..98)
+	for chip in _wartick_chips:
+		var a: float = clampf(float(chip["ttl"]) / float(chip["life"]), 0.0, 1.0)
+		var col: Color = chip["col"]
+		var msg: String = chip["msg"]
+		var size := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+		var w := size.x + 30.0
+		var x := 640.0 - w * 0.5
+		draw_rect(Rect2(x, y, w, 20),
+			Color(0.04, 0.06, 0.10, 0.82 * a))
+		draw_rect(Rect2(x, y, w, 20),
+			Color(col.r, col.g, col.b, a), false, 1.0)
+		draw_line(Vector2(x, y), Vector2(x, y + 20),
+			Color(col.r, col.g, col.b, a), 2.0)
+		draw_string(font, Vector2(x + 16, y + 14),
+			msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
+			Color(col.r, col.g, col.b, a))
+		y += 24.0
 
 
 # ---------------------------------------------------------------------------
@@ -9566,7 +11212,7 @@ func _spawn_battle() -> void:
 	var archetype: int = _mission.archetype if _mission else BATTLE_MIXED_SCRAP
 
 	# Enemy side — same layout as _spawn_enemy_fleet, primary = first capital.
-	var efleet := _cap_battle_fleet(_mission.enemy_fleet_snapshot if _mission \
+	var efleet := _cap_sector_fleet(_mission.enemy_fleet_snapshot if _mission \
 		else {"cruisers": 1, "destroyers": 2, "frigates": 2})
 
 	# Per-archetype anchor x. CARRIER_DUEL pushes the enemy carrier far back so
@@ -9611,32 +11257,16 @@ func _spawn_battle() -> void:
 	# CARRIER_DUEL forces the carrier itself to be the primary target —
 	# overrides the default "first capital spawned wins primary" pick.
 	var force_primary_carrier := (archetype == BATTLE_CARRIER_DUEL)
-	for entry in enemy_layout:
-		var count: int = efleet.get(entry[0], 0)
-		for i in count:
-			var spread := float(i) - float(count - 1) * 0.5
-			var pos := Vector2(
-				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
-			)
-			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
-			var ekey: String = entry[0]
-			var etype: String
-			if ekey == "support_carriers":
-				etype = "support_carrier"
-			else:
-				etype = ekey.rstrip("s")
-			var u := _new_enemy(etype, pos, rng)
-			u.ai_state = "advance"   # close the gap and engage the friendly line
-			u.is_aggressive = true
-			if etype == "carrier":
-				enemy_carriers.append(u)
-			# Default primary pick: first capital. CARRIER_DUEL skips this so
-			# the carrier itself can claim the slot below.
-			if not primary_set and not force_primary_carrier:
-				u.is_primary_target = true
-				_primary_id = u.id
-				primary_set = true
+	for u: TUnit in _lay_fleet_line(efleet, "enemy", enemy_layout, rng):
+		_make_aggressive(u)   # close the gap and engage the friendly line
+		if u.unit_type == "carrier":
+			enemy_carriers.append(u)
+		# Default primary pick: first capital. CARRIER_DUEL skips this so
+		# the carrier itself can claim the slot below.
+		if not primary_set and not force_primary_carrier:
+			u.is_primary_target = true
+			_primary_id = u.id
+			primary_set = true
 	# CARRIER_DUEL: promote the (first) enemy carrier to primary target.
 	if force_primary_carrier and not enemy_carriers.is_empty():
 		var carrier: TUnit = enemy_carriers[0]
@@ -9651,7 +11281,7 @@ func _spawn_battle() -> void:
 		_primary_id = u.id
 
 	# Friendly NPC line — staged ahead of carrier corridor (x ~1900 default).
-	var ffleet: Dictionary = _cap_battle_fleet(
+	var ffleet: Dictionary = _cap_sector_fleet(
 		_mission.friendly_fleet_snapshot if _mission else {})
 	var fx: float
 	match archetype:
@@ -9679,22 +11309,7 @@ func _spawn_battle() -> void:
 			["destroyers",       fx + 250.0, fy, 200.0],
 			["frigates",         fx + 500.0, fy, 200.0],
 		]
-	for entry in friendly_layout:
-		var count: int = ffleet.get(entry[0], 0)
-		for i in count:
-			var spread := float(i) - float(count - 1) * 0.5
-			var pos := Vector2(
-				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
-			)
-			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
-			var fkey: String = entry[0]
-			var ftype: String
-			if fkey == "support_carriers":
-				ftype = "support_carrier"
-			else:
-				ftype = fkey.rstrip("s")
-			_new_npc_friendly(ftype, pos, rng)
+	_lay_fleet_line(ffleet, "friendly", friendly_layout, rng)
 
 	# CARRIER_DUEL: force every enemy carrier to launch its full hangar at
 	# t=0 instead of waiting for the standard trigger-range gate. The player
@@ -9725,25 +11340,26 @@ func _force_launch_enemy_hangar(parent: TUnit) -> void:
 	parent.launch_cooldown = ENEMY_LAUNCH_INTERVAL
 
 
-# Per-side ship cap on BATTLE missions. Sector fleets can climb past 40 in
-# a long campaign; spawning all of them turns a 30-fps tactical scene into a
-# slideshow and drowns the player's intent. Cap each side at 40 ships,
-# preserving capitals first (heaviest → lightest) and trimming the frigate
-# swarm to fit. Win/loss conditions still key off the capital roster, so the
-# strategic layer's bookkeeping is unaffected.
-const BATTLE_FLEET_CAP := 40
+# Per-side ship cap on populated sector maps (BATTLE missions and ambient
+# sector garrisons alike). Sector fleets can climb past 40 in a long campaign;
+# spawning all of them turns a 30-fps tactical scene into a slideshow and drowns
+# the player's intent. Cap each side at 40 ships, preserving capitals first
+# (heaviest → lightest) and trimming the frigate swarm to fit. Win/loss
+# conditions still key off the capital roster, so the strategic layer's
+# bookkeeping is unaffected.
+const SECTOR_FLEET_CAP := 40
 
-func _cap_battle_fleet(fleet: Dictionary) -> Dictionary:
+func _cap_sector_fleet(fleet: Dictionary) -> Dictionary:
 	var total: int = 0
 	for k in fleet:
 		total += int(fleet.get(k, 0))
-	if total <= BATTLE_FLEET_CAP:
+	if total <= SECTOR_FLEET_CAP:
 		return fleet
 	var capped := {
 		"carriers": 0, "support_carriers": 0, "cruisers": 0,
 		"destroyers": 0, "frigates": 0,
 	}
-	var remaining: int = BATTLE_FLEET_CAP
+	var remaining: int = SECTOR_FLEET_CAP
 	for k in ["carriers", "support_carriers", "cruisers", "destroyers", "frigates"]:
 		var have: int = int(fleet.get(k, 0))
 		var take: int = mini(have, remaining)
@@ -9752,6 +11368,50 @@ func _cap_battle_fleet(fleet: Dictionary) -> Dictionary:
 		if remaining <= 0:
 			break
 	return capped
+
+
+# Lay a fleet's capital line into the arena from a per-class layout table and
+# mint one TUnit per ship. Extracted from the (previously triplicated) class→
+# position loop in _spawn_enemy_fleet / _spawn_battle so ambient sector spawns
+# (Part 4) reuse the exact same geometry.
+#
+#   fleet  — class-key → count dict (frigates / destroyers / cruisers /
+#            support_carriers / carriers)
+#   side   — "enemy" mints team-1 capitals via _new_enemy; "friendly" mints
+#            team-0 is_npc_capital mirrors via _new_npc_friendly
+#   layout — Array of [class_key, anchor_x, anchor_y, row_spread_y] entries; the
+#            caller controls ordering (heaviest-first sets the primary pick) and
+#            per-class anchors / spreads, preserving each call site's formation.
+#   rng    — seeded generator shared with the caller for replay-stable jitter.
+#
+# Returns the spawned units in layout order (the caller decides primary /
+# aggression / posture). Position jitter and the world-edge clamp match the
+# legacy loop exactly so existing mission silhouettes are unchanged.
+func _lay_fleet_line(fleet: Dictionary, side: String, layout: Array,
+		rng: RandomNumberGenerator) -> Array:
+	var spawned: Array = []   # Array[TUnit] — plain Array because TUnit is inner
+	for entry in layout:
+		var count: int = fleet.get(entry[0], 0)
+		for i in count:
+			var spread := float(i) - float(count - 1) * 0.5
+			var pos := Vector2(
+				float(entry[1]) + rng.randf_range(-60, 60),
+				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
+			)
+			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
+			var key: String = entry[0]
+			var type: String
+			if key == "support_carriers":
+				type = "support_carrier"
+			else:
+				type = key.rstrip("s")
+			var u: TUnit
+			if side == "friendly":
+				u = _new_npc_friendly(type, pos, rng)
+			else:
+				u = _new_enemy(type, pos, rng)
+			spawned.append(u)
+	return spawned
 
 
 func _spawn_relieve() -> void:
@@ -10384,6 +12044,84 @@ func _carrier_in_retreat_zone() -> bool:
 	if c.hull <= 0.0:
 		return false
 	return c.position.distance_to(_retreat_jp) <= RETREAT_RADIUS
+
+
+# Friendly-base anchor for the current sector (Part 6). When the current sector
+# has_friendly_base(), place a dockable base near the friendly map edge —
+# DISTINCT from _retreat_jp so the back-jump anchor and the base don't overlap.
+# Cleared (ZERO) on non-friendly sectors so _carrier_at_friendly_base() reads
+# false. Called from _spawn_sector_contents on every sector load.
+func _spawn_friendly_base() -> void:
+	_base_pos = Vector2.ZERO
+	_docked_at_base = false
+	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
+		return
+	var sec: SectorData = WarStateManager.sectors[_current_sector_idx]
+	if not sec.has_friendly_base():
+		return
+	# Near the friendly edge but offset from _retreat_jp (which sits at
+	# x≈620, WORLD_H*0.5) so the dock zone and the back-jump anchor read as
+	# two separate map fixtures.
+	_base_pos = Vector2(900.0, WORLD_H * 0.5)
+
+
+# True when the live carrier is parked within DOCK_RADIUS of the friendly base.
+# Gate for the SHOP / DRYDOCK context buttons + the free wing-replenish dock.
+# Mirrors _carrier_in_retreat_zone.
+func _carrier_at_friendly_base() -> bool:
+	if _base_pos == Vector2.ZERO:
+		return false
+	if not (_carrier_id in _units):
+		return false
+	var c: TUnit = _units[_carrier_id]
+	if c.hull <= 0.0:
+		return false
+	return c.position.distance_to(_base_pos) <= DOCK_RADIUS
+
+
+# Return the neighbour sector index of the travel jump point the live carrier is
+# currently parked on (within TRAVEL_JP_RADIUS), or -1 if none. Mirrors
+# _carrier_in_retreat_zone — proximity gate for the JUMP affordance.
+# Travel/navigation gate (Part 8). Jumping between sectors is allowed while a
+# mission is live ("active") OR after it has resolved ("resolved", post-debrief —
+# pure navigation, no failure, no debrief). The brief success/failure banner
+# window ("success" / "failure", before the debrief overlay opens) blocks travel.
+func _can_navigate() -> bool:
+	return _mission_state == "active" or _mission_state == "resolved"
+
+
+func _carrier_on_travel_jp() -> int:
+	if not (_carrier_id in _units):
+		return -1
+	var c: TUnit = _units[_carrier_id]
+	if c.hull <= 0.0:
+		return -1
+	for jp in _travel_jps:
+		var jp_pos: Vector2 = jp["pos"]
+		if c.position.distance_to(jp_pos) <= TRAVEL_JP_RADIUS:
+			return int(jp["neighbor_idx"])
+	return -1
+
+
+# Control-state tint for a sector index — friendly green / contested amber /
+# enemy red. Used to colour travel jump-point blips by destination.
+func _sector_control_color(idx: int) -> Color:
+	if idx < 0 or idx >= WarStateManager.sectors.size():
+		return C_DIM
+	match WarStateManager.sectors[idx].control:
+		SectorData.SectorControl.FRIENDLY:
+			return C_FRIENDLY
+		SectorData.SectorControl.CONTESTED:
+			return C_WARN
+		_:
+			return C_ENEMY
+
+
+# Display name for a sector index (fallback when out of range).
+func _sector_name_for(idx: int) -> String:
+	if idx < 0 or idx >= WarStateManager.sectors.size():
+		return "???"
+	return WarStateManager.sectors[idx].sector_name
 
 
 func _depots_lost() -> int:

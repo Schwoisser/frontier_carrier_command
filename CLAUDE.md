@@ -10,11 +10,16 @@ The blip geometry, palette, and effect rules are specified in `SPRITES.md` and v
 
 ## Core Loop
 
+Persistent tactical hub — **no scene chain**. The campaign boots straight into `TacticalView` (one instance per campaign, entered from MainMenu) at the HQ sector. Every strategic sector *is* its own tactical map; the carrier persists and physically travels between sectors via **travel jump points** derived from `SectorData.adjacent_indices` (`-10% FUEL` per hop). The flow is: designate a mission on the strategic overlay → fly sector-by-sector to the target → resolve the mission **in place** → debrief overlay → stay in the sector.
+
 ```
-BASE → BRIEFING → LOADOUT → JUMP → TACTICAL → DEBRIEF → BASE
+[ TacticalView hub ] ── travel JP ──> [ next sector ] ── ... ──> [ target sector: resolve in place ]
+		▲ STRATEGIC / SHOP / DRYDOCK / LOADOUT / DEBRIEF overlays ▲
 ```
 
-Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (alongside LOADOUT/SHOP) whenever `GameManager.can_upgrade_carrier()` returns true. There is no standalone upgrade screen — the player accepts or skips the upgrade in the same pre-mission screen.
+Strategic map, loadout/shop, drydock, and debrief are **in-tactical overlays** hosted on a child CanvasLayer by an overlay manager in `TacticalView.gd` (`open_overlay` / `close_overlay` / `_overlay_active`; force-pause, scrim, Esc-to-close, one at a time — `OverlayKind {NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF}`). Context buttons STRATEGIC / SHOP / DRYDOCK / JUMP sit on the top-bar; SHOP and DRYDOCK enable only while docked at a friendly base. War ticks fire via `WarStateManager.advance_war(n, reason)` — 1 per jump, `ticks_for_repair()` on drydock repair, optional periodic (off by default). Carrier repair is **drydock-only** (costs war ticks); wings heal and refill **free** on docking at a friendly base.
+
+Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (alongside LOADOUT/SHOP) whenever `GameManager.can_upgrade_carrier()` returns true — `LoadoutScreen` is now an in-tactical overlay reached near a friendly base, not a standalone screen. The player accepts or skips the upgrade in the same loadout overlay.
 
 ## Autoloads
 
@@ -32,13 +37,15 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | Scene | Script | Role |
 |---|---|---|
 | `Main.tscn` | `Main.gd` | State machine, fade overlay, scene swaps |
-| `BaseScreen.tscn` | `BaseScreen.gd` | War map, resources, mission accept, NEW GAME |
-| `BriefingScreen.tscn` | `BriefingScreen.gd` | Sector zoom, blips, objectives, launch |
-| `LoadoutScreen.tscn` | `LoadoutScreen.gd` | Wing selection (DEPLOY/RESERVE/STANDBY), bay budget |
-| `JumpTransition.tscn` | `JumpTransition.gd` | 2.5 s hyperspace animation |
-| `TacticalView.tscn` | `TacticalView.gd` | Real-time RTS combat (main gameplay) |
-| `DebriefScreen.tscn` | `DebriefScreen.gd` | Mission debrief and war update (refit/shop lives in LoadoutScreen) |
-| *(node)* | `WarMapDisplay.gd` | Reusable war map renderer (used by BaseScreen) |
+| `TacticalView.tscn` | `TacticalView.gd` | **Persistent hub** — real-time RTS combat + overlay manager (`open_overlay` / `close_overlay`); single instance per campaign |
+| *(overlay)* | `StrategicOverlay.gd` | In-tactical strategic map / mission designation overlay |
+| *(overlay)* | `DrydockOverlay.gd` | In-tactical carrier-repair overlay (repair costs war ticks via `ticks_for_repair`) |
+| *(overlay)* | `LoadoutScreen.gd` | Hosted overlay — wing selection (DEPLOY/RESERVE/STANDBY), bay budget, UPGRADE tab; emits `closed(launched)` |
+| *(overlay)* | `DebriefScreen.gd` | Hosted overlay — mission debrief and war update; emits `dismissed` (refit/shop lives in LoadoutScreen) |
+| `BaseScreen.tscn` | `BaseScreen.gd` | RETIRED from flow — replaced by StrategicOverlay (file left in place) |
+| `BriefingScreen.tscn` | `BriefingScreen.gd` | RETIRED from flow — mission designation now on StrategicOverlay (file left in place) |
+| `JumpTransition.tscn` | `JumpTransition.gd` | RETIRED from flow — kept only as optional opening animation; in-sector jumps use a TTL FX transient (`JUMP_FX_LIFE`) |
+| *(node)* | `WarMapDisplay.gd` | Reusable war map renderer (used by StrategicOverlay) |
 
 ## Data Classes
 

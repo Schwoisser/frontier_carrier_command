@@ -36,6 +36,8 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
   Why: declaring `enum Control { ... }` shadows the global `Control` class and breaks any subsequent `extends Control` or `class_name Control` in the same scope. Prefix with the domain — `SectorControl`, not `Control`. Watch for Node-hierarchy names: `Control`, `Node`, `Path`, `Object`, `RID`, `Tween`, `Window`. Value types (`Color`, `Rect2`, `Vector2`) aren't subclassed via `extends`/`class_name` so they don't collide the same way.
 - **Single source of truth for canonical enums.**
   Why: e.g. `MissionData.MissionType` is *the* mission-type enum — every screen, mission generator, and save/load path imports it. Defining a parallel enum elsewhere drifts silently and corrupts saves. Each game enum has one canonical home, listed in `CLAUDE.md` § Data Classes.
+- **Reference a newly-added `class_name` via `const X = preload(...)`, not its bare global name.**
+  Why: the editor populates `.godot/global_script_class_cache.cfg` (gitignored) on import — that cache is what makes a bare `class_name` resolvable globally. A headless / CLI run from a clean checkout may not have regenerated it yet, so a bare-name reference to a *brand-new* class can fail to resolve on a cold boot. `const Foo = preload("res://path/Foo.gd")` (or preload the `.tscn`) resolves deterministically regardless of the cache. See `TacticalView.gd`'s `StrategicOverlayScene` / `DrydockOverlayScene` preloads (the classes declare `class_name`, but `TacticalView` preloads them rather than naming them globally).
 
 ## Misc Built-ins
 
@@ -48,6 +50,13 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
   Why: `@onready var x = $Path` resolves at scene-tree entry. If the target node is added later (instantiated dynamically), `@onready` returns `null` silently. For dynamic children, look up in `_ready()` or later.
 - **`@export var x: Type` requires a type annotation to appear in the inspector.**
   Why: untyped `@export var x` shows up but with no editor widget. Always annotate the type — `@export var speed: float = 1.0` — so Godot can render the right control.
+
+### Overlays / CanvasLayer hosting
+
+- **Host an existing full-screen Control/Node2D screen as an in-game overlay on a child `CanvasLayer` instead of rewriting it as procedural `draw_*`.**
+  Why: a large screen (LoadoutScreen ~2200 lines, DebriefScreen, WarMapDisplay) shouldn't be re-authored as `draw_*` calls inside another scene just to surface it mid-mission. Instantiate it and parent it under a `CanvasLayer` added on open and `queue_free()`d on close (`TacticalView` uses layer 50, below Main's fade layer 100, over a dim scrim). The hosted scene keeps its own `_input` / `_draw` through the scene tree — one source of truth for that UI. See `TacticalView.open_overlay` / `close_overlay` / `_overlay_active`, hosting `StrategicOverlay.gd` / `DrydockOverlay.gd`.
+- **Gate the host's world input while an overlay is active, and have the overlay signal its own exit.**
+  Why: without an early `if _overlay_active(): return` in the host's `_input` (plus suppressing camera pan), clicks and hotkeys leak through to the world behind the overlay. The hosted screen should emit an exit signal (e.g. `closed(launched)` / `dismissed`) that the host connects to `close_overlay`, rather than calling a global scene-swap (`Main.go_to`) — the host owns teardown and stays the single point that resumes the sim and tears down the `CanvasLayer`.
 
 ## Signals (Godot 4 callable form)
 

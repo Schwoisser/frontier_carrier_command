@@ -3,6 +3,12 @@ extends Node2D
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 
+# Emitted when the player leaves this screen.  `launched == true` means the
+# LAUNCH button was pressed (commit the loadout); `false` means BACK (cancel).
+# When hosted as a TacticalView overlay (Part 7) the host listens for this and
+# tears the overlay down; the legacy linear scene flow used Main.go_to instead.
+signal closed(launched: bool)
+
 # =============================================================================
 #  LoadoutScreen — select which wings deploy on the current mission.
 #  Flow: BRIEFING → LOADOUT → JUMP
@@ -255,11 +261,14 @@ func _draw() -> void:
 
 func _draw_title(font: Font) -> void:
 	draw_rect(Rect2(0, 0, 1280, TITLE_H), C_HEADER)
-	draw_string(font, Vector2(14, 23), "MISSION LOADOUT",
+	# At a friendly base (no active mission) this is the carrier hangar / shop;
+	# in the legacy linear flow it's the pre-mission loadout screen.
+	var title := "MISSION LOADOUT" if _mission else "CARRIER HANGAR"
+	draw_string(font, Vector2(14, 23), title,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 16, C_ACCENT)
-	var mt := _mission.type_label() if _mission else "UNKNOWN"
-	draw_string(font, Vector2(240, 23), "— %s" % mt,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_TEXT)
+	if _mission:
+		draw_string(font, Vector2(240, 23), "— %s" % _mission.type_label(),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_TEXT)
 	draw_string(font, Vector2(850, 23),
 		"SELECT WINGS FOR DEPLOYMENT",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
@@ -1053,7 +1062,8 @@ func _draw_bottom_bar(font: Font) -> void:
 		lbdr = Color(C_LCH_BDR.r, C_LCH_BDR.g, C_LCH_BDR.b, pa)
 	draw_rect(_btn_launch, lbg)
 	draw_rect(_btn_launch, lbdr, false, 1.5)
-	var lbl := "[ LAUNCH MISSION ]" if can_launch else "[ SELECT AT LEAST ONE WING ]"
+	var commit_lbl := "[ LAUNCH MISSION ]" if _mission else "[ CONFIRM LOADOUT ]"
+	var lbl := commit_lbl if can_launch else "[ SELECT AT LEAST ONE WING ]"
 	var lbl_w: float = font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
 	var lx: float = _btn_launch.position.x + (_btn_launch.size.x - lbl_w) * 0.5
 	draw_string(font, Vector2(lx, by + 31), lbl,
@@ -1208,9 +1218,11 @@ func _input(event: InputEvent) -> void:
 		var can_launch := not (GameManager.deployed_wing_indices.is_empty() \
 			and GameManager.reserve_wing_indices.is_empty())
 		if _btn_launch.has_point(p) and can_launch:
-			get_node("/root/Main").go_to(GameManager.State.JUMP)
+			# Hosted-overlay exit (Part 7). Legacy flow: Main.go_to(State.JUMP).
+			closed.emit(true)
 		elif _btn_back.has_point(p):
-			get_node("/root/Main").go_to(GameManager.State.BRIEFING)
+			# Hosted-overlay exit (Part 7). Legacy flow: Main.go_to(State.BRIEFING).
+			closed.emit(false)
 		elif _upgrade_mode and _upgrade_accept_btn.has_point(p):
 			GameManager.upgrade_carrier()
 			_upgrade_mode = false

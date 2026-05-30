@@ -44,6 +44,25 @@ var reserve_wing_indices:  Array = []   # Array[int] — start docked, launch on
 var current_mission: MissionData = null # set on accept, read by BriefingScreen
 var debrief_data: Dictionary   = {}    # populated by TacticalView, read by DebriefScreen
 
+# ---------------------------------------------------------------------------
+# Persistent-hub flow state (refactor: TacticalView is the persistent scene)
+# ---------------------------------------------------------------------------
+# The sector the carrier physically occupies. Canonical owner of carrier
+# location; WarStateManager.current_sector_idx mirrors it for tick exemption.
+# Seeded to the HQ sector on new_campaign; persisted (save v10).
+var current_sector_idx: int = -1
+
+# Designated mission target — chosen on the strategic overlay, then reached by
+# flying sector-by-sector. designated_mission is the regenerated MissionData
+# (runtime); designated_target_idx + type are the persisted scalars.
+var designated_mission: MissionData = null
+var designated_target_idx: int = -1
+var designated_mission_type: int = 0
+
+# True while a drydock repair cycle is mid-resolution (persisted defensively;
+# a save landing mid-drydock loads as cancelled).
+var drydock_in_progress: bool = false
+
 # Mods bought once at the shop and then freely slotted/unslotted on wings via
 # the armory. Stored as a flat list of MOD_DEFS ids (scripts/data/Weapons.gd) — one
 # entry per purchase. A wing's mods array references these by id.
@@ -98,7 +117,17 @@ func new_campaign(sector_count: int, seed_val: int) -> void:
 	munitions       = 1.0
 	owned_mods.clear()
 	owned_variants.clear()
-	state           = State.BASE
+	# Persistent-hub flow: carrier starts in the HQ sector.
+	current_sector_idx      = WarStateManager.hq_index()
+	designated_mission      = null
+	designated_target_idx   = -1
+	designated_mission_type = 0
+	drydock_in_progress     = false
+	WarStateManager.set_current_sector(current_sector_idx)
+	WarStateManager.periodic_tick_elapsed = 0.0
+	# Persistent-hub flow: the campaign begins in the tactical view (the HQ
+	# sector), not the retired BaseScreen.
+	state           = State.TACTICAL
 	_generate_starting_wings(seed_val)
 	print("[GameMgr] Campaign started. %d wings, %d bay slots used / %d total." % [
 		wings.size(), _bays_used(), carrier_bay_count()
@@ -109,6 +138,11 @@ func new_campaign(sector_count: int, seed_val: int) -> void:
 # Flow control
 # ---------------------------------------------------------------------------
 
+# DEPRECATED (legacy linear flow). The persistent-hub refactor splits this:
+#   war tick      → WarStateManager.advance_war (jump / drydock / periodic)
+#   carrier repair + wing replenish → replenish_at_base (drydock / base docking)
+#   mission outcome record          → apply_mission_outcome
+# Retained as a shim until every caller migrates, then removed.
 func return_to_base(hull_pct: float, sector_idx: int = -1,
 		enemy_killed: Dictionary = {},
 		friendly_killed: Dictionary = {}) -> void:
@@ -121,12 +155,76 @@ func return_to_base(hull_pct: float, sector_idx: int = -1,
 		debrief_data["friendly_killed"] = friendly_killed.duplicate()
 	var ticks := WarStateManager.ticks_for_damage(hull_pct)
 	WarStateManager.tick(ticks)
-	carrier_hull_pct = 1.0   # full repair at base
-	_replenish_wings()
-	_tick_wound_timers()
-	_maybe_degrade_models()
+	replenish_at_base()
 	state = State.BASE
 	SaveManager.save_game()
+
+
+# Full carrier repair + wing replenishment + wound/model maintenance. Fired on
+# base docking / drydock in the persistent-hub flow (no scene swap, no war tick
+# — the war tick is the drydock's separate cost). The single source of truth for
+# the "heal at base" behaviour the old return_to_base bundled.
+func replenish_at_base() -> void:
+	carrier_hull_pct = 1.0
+	replenish_wings_only()
+
+
+# Wings-only replenishment — refill craft, replace KIA pilots, tick wound timers,
+# maintain model variants. Does NOT touch the carrier hull (drydock-only repair in
+# the persistent-hub flow, decision #7). Fired free when the carrier docks at a
+# friendly base; the carrier hull is repaired separately (and at the cost of war
+# ticks) via the DRYDOCK action.
+func replenish_wings_only() -> void:
+	# Docking at a friendly base ALWAYS fully refills lost craft (rate 1.0),
+	# regardless of supply tier — a friendly base is a full resupply. Pilot
+	# replacement stays supply-gated inside _replenish_wings (so KIA pilots can
+	# still cost the paid shop slot when supply is thin).
+	_replenish_wings(1.0)
+	_tick_wound_timers()
+	_maybe_degrade_models()
+
+
+# Persistent-hub: advance the carrier's location by one jump. Settles any
+# leftover mission casualties for the sector being left, advances the war by one
+# tick, updates the current-sector mirror, and saves. Repair is NOT performed
+# here (drydock only). Called from the tactical jump act (Part 2).
+func tick_war_for_jump(target_idx: int, from_sector_idx: int = -1,
+		enemy_killed: Dictionary = {},
+		friendly_killed: Dictionary = {}) -> void:
+	if from_sector_idx >= 0 and not enemy_killed.is_empty():
+		WarStateManager.apply_mission_kills(from_sector_idx, enemy_killed)
+	if from_sector_idx >= 0 and not friendly_killed.is_empty():
+		WarStateManager.apply_friendly_losses(from_sector_idx, friendly_killed)
+	WarStateManager.advance_war(1, "jump")
+	current_sector_idx = target_idx
+	WarStateManager.set_current_sector(target_idx)
+	SaveManager.save_game()
+
+
+# Persistent-hub: record a resolved mission's outcome without leaving the
+# tactical scene. Sets hull as-is (NO repair — drydock only), stores the debrief
+# payload for the debrief overlay, and saves. Does not tick the war or change
+# state (Part 8).
+func apply_mission_outcome(final_hull: float, debrief: Dictionary) -> void:
+	carrier_hull_pct = final_hull
+	debrief_data = debrief
+	SaveManager.save_game()
+
+
+# ---------------------------------------------------------------------------
+# Mission designation (strategic overlay → fly there → resolve in place)
+# ---------------------------------------------------------------------------
+
+func designate_mission(m: MissionData) -> void:
+	designated_mission     = m
+	designated_target_idx  = m.target_sector_idx if m != null else -1
+	designated_mission_type = int(m.mission_type) if m != null else 0
+
+
+func clear_designation() -> void:
+	designated_mission      = null
+	designated_target_idx   = -1
+	designated_mission_type = 0
 
 
 func carrier_bay_count() -> int:
@@ -340,12 +438,17 @@ func _new_captain(rng: RandomNumberGenerator, used_names: Dictionary,
 # Private — base maintenance
 # ---------------------------------------------------------------------------
 
-func _replenish_wings() -> void:
-	var rate := _replacement_rate()
+func _replenish_wings(craft_rate: float = -1.0) -> void:
+	# craft_rate < 0 → use the supply-tier replacement rate (legacy return_to_base
+	# path). Base docking passes 1.0 for a full free craft refill. Pilot
+	# replacement always uses the supply-tier rate so KIA pilots stay a real loss
+	# at low supply even when craft refill is free.
+	var pilot_rate := _replacement_rate()
+	var rate := craft_rate if craft_rate >= 0.0 else pilot_rate
 	for w in wings:
 		w.replenish(rate)
 		# Assign a fresh pilot if slot is empty and we have supply
-		if w.pilot == null and rate > 0.3:
+		if w.pilot == null and pilot_rate > 0.3:
 			var used_names: Dictionary = {}
 			var used_callsigns: Dictionary = {}
 			for ow in wings:

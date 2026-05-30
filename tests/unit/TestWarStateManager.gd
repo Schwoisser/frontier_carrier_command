@@ -13,6 +13,10 @@ func run() -> void:
 	_test_count_control()
 	_test_mark_scanned()
 	_test_flip_unlocks_intel()
+	_test_ticks_for_repair()
+	_test_advance_war()
+	_test_hq_index()
+	_test_occupied_sector_exempt()
 
 
 func _make_sectors(controls: Array) -> Array:
@@ -175,4 +179,75 @@ func _test_flip_unlocks_intel() -> void:
 	wsm.sectors = [s]
 	wsm._evaluate_flip(0)
 	ok("flip away from ENEMY scans the sector", s.scanned)
+	wsm.free()
+
+
+func _test_ticks_for_repair() -> void:
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	eq("no repair = 0 ticks",          wsm.ticks_for_repair(1.0, 1.0), 0)
+	eq("negative repair = 0 ticks",    wsm.ticks_for_repair(0.8, 0.5), 0)
+	eq("tiny repair = 1 tick",         wsm.ticks_for_repair(0.95, 1.0), 1)
+	eq("0.15 repair = 1 tick",         wsm.ticks_for_repair(0.5, 0.65), 1)
+	eq("0.30 repair = 2 ticks",        wsm.ticks_for_repair(0.5, 0.8), 2)
+	eq("full-from-zero caps at 7",     wsm.ticks_for_repair(0.0, 1.0), 7)
+	wsm.free()
+
+
+func _test_advance_war() -> void:
+	# advance_war wraps tick() and emits war_advanced; n<1 is a no-op.
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	wsm.sectors = _make_sectors([SectorData.SectorControl.FRIENDLY])
+	var before: int = wsm.war_tick_count
+	wsm.advance_war(0, "noop")
+	eq("advance_war(0) is a no-op", wsm.war_tick_count, before)
+	wsm.advance_war(2, "jump")
+	eq("advance_war(2) ticks twice", wsm.war_tick_count, before + 2)
+	wsm.free()
+
+
+func _test_hq_index() -> void:
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	var a := SectorData.new()
+	var b := SectorData.new()
+	b.is_hq = true
+	wsm.sectors = [a, b]
+	eq("hq_index finds the HQ sector", wsm.hq_index(), 1)
+	# No HQ flagged → fall back to 0
+	var wsm2: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	wsm2.sectors = _make_sectors([SectorData.SectorControl.FRIENDLY])
+	eq("hq_index falls back to 0", wsm2.hq_index(), 0)
+	wsm.free()
+	wsm2.free()
+
+
+func _test_occupied_sector_exempt() -> void:
+	# The occupied sector is skipped by global production AND flip resolution,
+	# but combat (apply_mission_kills) still flips it directly.
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	var occupied := SectorData.new()
+	occupied.control = SectorData.SectorControl.ENEMY
+	occupied.strategic_value = 5
+	occupied.enemy_fleet = {"frigates": 1, "destroyers": 0, "cruisers": 0,
+		"support_carriers": 0, "carriers": 0}
+	occupied.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0,
+		"support_carriers": 0, "carriers": 0}
+	occupied.recompute_strength()
+	wsm.sectors = [occupied]
+	wsm.set_current_sector(0)
+
+	# Production is skipped for the occupied sector.
+	wsm._produce_fleets()
+	eq("occupied sector produces nothing", int(occupied.enemy_fleet["frigates"]), 1)
+
+	# Global flip resolution skips it even under overwhelming friendly strength.
+	occupied.friendly_strength = 100.0
+	occupied.enemy_strength = 1.0
+	wsm._resolve_pressure()
+	eq("occupied sector exempt from global flip", occupied.control,
+		SectorData.SectorControl.ENEMY)
+
+	# But a direct combat hook still flips it.
+	wsm._evaluate_flip(0)
+	ok("direct _evaluate_flip still flips occupied sector",
+		occupied.control != SectorData.SectorControl.ENEMY)
 	wsm.free()

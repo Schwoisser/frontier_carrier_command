@@ -24,7 +24,14 @@ const SAVE_PATH    := "user://save.json"
 # v9: adds WarStateManager.supply_credit (ESCORT_RESUPPLY logistics nudge,
 # decay 1/tick) and intel_reveal (sector_idx -> remaining ticks). Missing in
 # v1–v8 → 0.0 / {} respectively.
-const SAVE_VERSION := 9
+# v10: persistent-hub refactor. Adds GameManager.current_sector_idx (carrier
+# location → HQ on legacy load), designated_target_idx / designated_mission_type
+# (mission designation → -1 / 0), drydock_in_progress (→ false), and the
+# now-persistent deployed_wing_indices / reserve_wing_indices (→ default loadout
+# if both empty), plus WarStateManager.periodic_tick_elapsed (→ 0.0). All missing
+# in v1–v9 fall back to these defaults; current/target indices are clamped
+# against the loaded sector count.
+const SAVE_VERSION := 10
 
 
 func has_save() -> bool:
@@ -64,6 +71,13 @@ func save_game() -> void:
 			"owned_mods":          GameManager.owned_mods.duplicate(),
 			"owned_variants":      _ser_owned_variants(GameManager.owned_variants),
 			"wings":               wings_data,
+			# v10 — persistent-hub flow
+			"current_sector_idx":      GameManager.current_sector_idx,
+			"designated_target_idx":   GameManager.designated_target_idx,
+			"designated_mission_type": GameManager.designated_mission_type,
+			"drydock_in_progress":     GameManager.drydock_in_progress,
+			"deployed_wing_indices":   Array(GameManager.deployed_wing_indices),
+			"reserve_wing_indices":    Array(GameManager.reserve_wing_indices),
 		},
 		"war": {
 			"supply_tier":    WarStateManager.supply_tier,
@@ -72,6 +86,7 @@ func save_game() -> void:
 			"campaign_size":  WarStateManager.campaign_size,
 			"supply_credit":  WarStateManager.supply_credit,
 			"intel_reveal":   _ser_intel_reveal(WarStateManager.intel_reveal),
+			"periodic_tick_elapsed": WarStateManager.periodic_tick_elapsed,
 			"sectors":        sectors_data,
 		},
 	}
@@ -112,7 +127,7 @@ func load_game() -> bool:
 	var data: Dictionary = parsed
 	var ver: int = int(data.get("version", 0))
 	if ver != SAVE_VERSION and ver != 1 and ver != 2 and ver != 3 and ver != 4 \
-			and ver != 5 and ver != 6 and ver != 8:
+			and ver != 5 and ver != 6 and ver != 8 and ver != 9:
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
 			ver, SAVE_VERSION])
 		return false
@@ -132,6 +147,18 @@ func load_game() -> bool:
 	GameManager.owned_mods         = (g.get("owned_mods", []) as Array).duplicate()
 	GameManager.owned_variants     = _des_owned_variants(g.get("owned_variants", {}))
 
+	# v10 persistent-hub fields — lenient defaults for v1–v9. current_sector_idx
+	# and designated_target_idx are clamped against the loaded sector count below
+	# (after WarStateManager.sectors is populated).
+	GameManager.current_sector_idx      = int(g.get("current_sector_idx", -1))
+	GameManager.designated_target_idx   = int(g.get("designated_target_idx", -1))
+	GameManager.designated_mission_type = int(g.get("designated_mission_type", 0))
+	# A save landing mid-drydock loads as cancelled.
+	GameManager.drydock_in_progress     = false
+	GameManager.designated_mission      = null
+	GameManager.deployed_wing_indices   = _des_int_array(g.get("deployed_wing_indices", []))
+	GameManager.reserve_wing_indices    = _des_int_array(g.get("reserve_wing_indices",  []))
+
 	GameManager.wings.clear()
 	for wd in g.get("wings", []):
 		GameManager.wings.append(_des_wing(wd))
@@ -144,12 +171,29 @@ func load_game() -> bool:
 	# v9 fields — lenient defaults for v1–v8.
 	WarStateManager.supply_credit  = float(w.get("supply_credit", 0.0))
 	WarStateManager.intel_reveal   = _des_intel_reveal(w.get("intel_reveal", {}))
+	# v10 — periodic war-tick accumulator.
+	WarStateManager.periodic_tick_elapsed = float(w.get("periodic_tick_elapsed", 0.0))
 
 	WarStateManager.sectors.clear()
 	for sd in w.get("sectors", []):
 		var s := _des_sector(sd)
 		s.recompute_strength()
 		WarStateManager.sectors.append(s)
+
+	# ── Persistent-hub post-restore reconciliation (needs sectors populated) ──
+	var n := WarStateManager.sectors.size()
+	# Carrier location: default to / clamp onto HQ for legacy or out-of-range.
+	if GameManager.current_sector_idx < 0 or GameManager.current_sector_idx >= n:
+		GameManager.current_sector_idx = WarStateManager.hq_index()
+	WarStateManager.set_current_sector(GameManager.current_sector_idx)
+	# Designated target: drop if stale/out-of-range.
+	if GameManager.designated_target_idx >= n:
+		GameManager.designated_target_idx = -1
+	# Loadout indices: drop stale entries; fall back to default if none survive.
+	GameManager.deployed_wing_indices = _valid_wing_indices(GameManager.deployed_wing_indices)
+	GameManager.reserve_wing_indices  = _valid_wing_indices(GameManager.reserve_wing_indices)
+	if GameManager.deployed_wing_indices.is_empty() and GameManager.reserve_wing_indices.is_empty():
+		GameManager.set_default_loadout()
 
 	print("[Save] Loaded — tick %d  score %d  %d sectors  %d wings" % [
 		WarStateManager.war_tick_count,
@@ -183,6 +227,24 @@ func _des_intel_reveal(d: Dictionary) -> Dictionary:
 	var out: Dictionary = {}
 	for k in d:
 		out[int(k)] = int(d[k])
+	return out
+
+
+func _des_int_array(a) -> Array:
+	var out: Array = []
+	if a is Array:
+		for v in a:
+			out.append(int(v))
+	return out
+
+
+# Keep only indices that point at an operational wing in the current roster.
+func _valid_wing_indices(a: Array) -> Array:
+	var out: Array = []
+	for idx in a:
+		var i := int(idx)
+		if i >= 0 and i < GameManager.wings.size():
+			out.append(i)
 	return out
 
 
