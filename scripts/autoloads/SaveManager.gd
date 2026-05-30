@@ -4,8 +4,9 @@ extends Node
 #  SaveManager — serialises / deserialises all persistent game state to JSON.
 #
 #  Save file: user://save.json
-#  Auto-save: triggered by GameManager.return_to_base()
-#  Auto-load: attempted by BaseScreen._ready() on first boot
+#  Auto-save: persistent-hub milestones — jump (tick_war_for_jump), drydock
+#             repair, shop purchase, and mission resolution (apply_mission_outcome).
+#  Auto-load: explicit only — MainMenu's LOAD GAME button calls load_game().
 # =============================================================================
 
 const SAVE_PATH    := "user://save.json"

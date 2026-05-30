@@ -47,6 +47,11 @@ const C_BUY_BDR  := Color(0.28, 0.65, 1.00)
 const C_BUY_TXT  := Color(0.55, 0.85, 1.00)
 const C_BUY_CANT := Color(0.20, 0.22, 0.24)
 
+# §UI-pass elevation + intel tokens (procedural fill tiers — no shadows).
+const C_PANEL    := Color(0.039, 0.086, 0.125)
+const C_PANEL_HI := Color(0.071, 0.133, 0.184)
+const C_INTEL    := Color(0.310, 0.769, 0.878)
+
 # ---------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------
@@ -96,7 +101,6 @@ func _draw_head(font: Font) -> float:
 	var outcome: String      = _data.get("outcome", "unknown")
 	var won := outcome == "success"
 	var vc := C_SUCCESS if won else C_FAILURE
-	var verdict := "VICTORY" if won else "DEFEAT"
 
 	# Title: SECTOR · MISSION_TYPE (accent, large)
 	var title := "%s · %s" % [sector.to_upper(), mission.to_upper()]
@@ -108,16 +112,24 @@ func _draw_head(font: Font) -> float:
 	draw_string(font, Vector2(20, y + 42), sub,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
 
-	# Verdict badge — right-aligned, accent or danger box
+	# Verdict badge — right-aligned, accent (success) or danger (failure) box
+	# with a GLOW-RING pulse (three concentric draw_arc rings, alpha 0.20/0.40/0.85).
+	var v_label := "VICTORY" if won else "DEFEAT"
 	var v_w := 180.0
 	var v_x := 1280.0 - 20.0 - v_w
 	var v_rect := Rect2(v_x, y + 6, v_w, 40)
 	var pulse_a: float = 0.65 + abs(sin(_pulse)) * 0.35
 	draw_rect(v_rect, Color(vc.r, vc.g, vc.b, 0.12))
-	draw_rect(v_rect, Color(vc.r, vc.g, vc.b, pulse_a), false, 1.4)
-	var v_size := font.get_string_size(verdict, HORIZONTAL_ALIGNMENT_LEFT, -1, 18)
-	draw_string(font, Vector2(v_x + (v_w - v_size.x) * 0.5, y + 32),
-		verdict, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, vc)
+	draw_rect(v_rect, Color(vc.r, vc.g, vc.b, pulse_a), false, 1.5)
+	# Glow ring centred on the badge's left margin — concentric alpha arcs.
+	var ring_c := Vector2(v_x + 22.0, v_rect.position.y + v_rect.size.y * 0.5)
+	var rb: float = 0.55 + abs(sin(_pulse)) * 0.45
+	draw_arc(ring_c, 16.0, 0.0, TAU, 28, Color(vc.r, vc.g, vc.b, 0.20 * rb), 1.0)
+	draw_arc(ring_c, 11.0, 0.0, TAU, 24, Color(vc.r, vc.g, vc.b, 0.40 * rb), 1.0)
+	draw_arc(ring_c, 6.5, 0.0, TAU, 20, Color(vc.r, vc.g, vc.b, 0.85 * rb), 1.4)
+	var v_size := font.get_string_size(v_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18)
+	draw_string(font, Vector2(v_x + 40.0 + (v_w - 40.0 - v_size.x) * 0.5, y + 32),
+		v_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, vc)
 
 	y += 60
 	# Dashed bottom rule — segments of 6 px on, 4 off
@@ -147,8 +159,9 @@ func _draw_left(font: Font, y: float) -> void:
 	var pw := LEFT_W - 24.0
 	var outcomes_h := 168.0
 	_draw_panel_chrome(px, y, pw, outcomes_h)
-	_draw_kv_band(px, y, pw, "OUTCOMES")
+	_draw_section_band(font, px, y, pw, "OUTCOMES")
 	var sy := y + 22.0
+	var ri := 0   # zebra index
 	var st: int = _data.get("supply_tier", 1)
 	var st_bef: int = _data.get("supply_tier_before", 1)
 	var st_col := C_ACCENT if st >= st_bef else C_DANGER
@@ -156,17 +169,23 @@ func _draw_left(font: Font, y: float) -> void:
 	var won: bool = str(_data.get("outcome", "")) == "success"
 	var primary: String = "DESTROYED" if won else "SURVIVED"
 	var primary_col := C_ACCENT if won else C_DANGER
+	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "PRIMARY TARGET", primary, primary_col); sy += 18
+	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "SCORE GAINED",
 		"+%d" % int(_data.get("score_gained", 0)), C_ACCENT); sy += 18
+	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "TOTAL SCORE",
 		"%d PTS" % int(_data.get("total_score", 0)), C_TEXT); sy += 18
+	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "SUPPLY TIER", st_str, st_col); sy += 18
 	var hull_pct := float(_data.get("hull_pct_at_rtb", 1.0))
 	var hull_col := C_ACCENT if hull_pct >= 0.6 else (C_WARN if hull_pct >= 0.3 else C_DANGER)
+	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "CARRIER HULL",
 		"%.0f%%" % (hull_pct * 100.0), hull_col); sy += 18
 	var losses: int = int(_data.get("friendly_losses", 0))
+	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "FRIENDLY LOSSES",
 		"%d" % losses, C_DANGER if losses > 0 else C_TEXT); sy += 18
 	var killed: Dictionary = _data.get("enemy_killed", {})
@@ -186,6 +205,7 @@ func _draw_left(font: Font, y: float) -> void:
 		if int(killed.get("support_carriers", 0)) > 0: parts.append("%dS" % int(killed["support_carriers"]))
 		if int(killed.get("carriers", 0))         > 0: parts.append("%dK" % int(killed["carriers"]))
 		k_str = " ".join(parts)
+	_zebra_fill(px, sy, pw, 18.0, ri)
 	_stat_line(font, px, sy, pw, "ENEMY DESTROYED", k_str,
 		C_ACCENT if k_total > 0 else C_DIM)
 
@@ -193,7 +213,7 @@ func _draw_left(font: Font, y: float) -> void:
 	var wp_y := y + outcomes_h + 12.0
 	var wp_h := 220.0
 	_draw_panel_chrome(px, wp_y, pw, wp_h)
-	_draw_kv_band(px, wp_y, pw, "WING PERFORMANCE")
+	_draw_section_band(font, px, wp_y, pw, "WING PERFORMANCE")
 	var ry := wp_y + 22.0
 	var pilot_reps: Array = _data.get("pilot_reports", [])
 	var wing_reps:  Array = _data.get("wing_reports",  [])
@@ -205,6 +225,8 @@ func _draw_left(font: Font, y: float) -> void:
 		for i in mini(pilot_reps.size(), wing_reps.size()):
 			if ry + 22.0 > wp_y + wp_h - 6.0:
 				break
+			# Zebra fill behind the full 22 px row.
+			_zebra_fill(px, ry, pw, 22.0, i)
 			var pr: Dictionary = pilot_reps[i]
 			var wr: Dictionary = wing_reps[i]
 			var dead   := bool(pr.get("kia", false))
@@ -257,7 +279,7 @@ func _draw_left(font: Font, y: float) -> void:
 	var war_y := wp_y + wp_h + 12.0
 	var war_h := SCREEN_H - 56 - war_y - 12.0
 	_draw_panel_chrome(px, war_y, pw, war_h)
-	_draw_kv_band(px, war_y, pw, "WAR UPDATE")
+	_draw_section_band(font, px, war_y, pw, "WAR UPDATE")
 	var wy := war_y + 22.0
 	var changes: Array = _data.get("sector_changes", [])
 	if changes.is_empty():
@@ -265,23 +287,35 @@ func _draw_left(font: Font, y: float) -> void:
 			"// NO CONTROL CHANGES",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
 	else:
+		var wi := 0   # zebra index
+		var row_h := 22.0
 		for ch: Dictionary in changes:
-			if wy + 16.0 > war_y + war_h - 4.0:
+			if wy + row_h > war_y + war_h - 4.0:
 				break
+			_zebra_fill(px, wy, pw, row_h, wi); wi += 1
 			var from_col: Color  = _ctrl_col(ch.get("from", 0))
 			var to_col: Color    = _ctrl_col(ch.get("to", 0))
 			var from_lbl: String = _ctrl_lbl(ch.get("from", 0))
 			var to_lbl: String   = _ctrl_lbl(ch.get("to", 0))
-			draw_string(font, Vector2(px + 12, wy + 12),
+			# Sector name — left, label tier.
+			draw_string(font, Vector2(px + 12, wy + 15),
 				str(ch.get("name", "?")).to_upper(),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-			draw_string(font, Vector2(px + pw - 200, wy + 12),
-				from_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, from_col)
-			draw_string(font, Vector2(px + pw - 110, wy + 12),
-				"→", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-			draw_string(font, Vector2(px + pw - 92, wy + 12),
-				to_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, to_col)
-			wy += 16
+			# Control shift as two pills + arrow, right-aligned in the row.
+			var pill_h := 16.0
+			var pill_y := wy + (row_h - pill_h) * 0.5
+			var to_w := maxf(font.get_string_size(to_lbl,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x + 22.0, 60.0)
+			var from_w := maxf(font.get_string_size(from_lbl,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x + 22.0, 60.0)
+			var to_x := px + pw - 12.0 - to_w
+			var arrow_x := to_x - 24.0
+			var from_x := arrow_x - 12.0 - from_w
+			_draw_pill(font, from_x, pill_y, from_w, pill_h, from_lbl, from_col)
+			draw_string(font, Vector2(arrow_x, wy + 15),
+				"▸", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+			_draw_pill(font, to_x, pill_y, to_w, pill_h, to_lbl, to_col)
+			wy += row_h
 
 
 # ---------------------------------------------------------------------------
@@ -297,14 +331,22 @@ func _draw_continue(font: Font) -> void:
 	# Persistent-hub: no auto-repair. Surface the carrier's current hull and a
 	# drydock hint on the left of the footer so the player knows to repair at a
 	# friendly base — the mission ending no longer heals the carrier.
+	# Hull status is colour-coded; the repair hint is promoted to C_INTEL.
 	var hull_pct := float(_data.get("hull_pct_at_rtb", GameManager.carrier_hull_pct))
 	var hull_col: Color = C_ACCENT if hull_pct >= 0.6 else (C_WARN if hull_pct >= 0.3 else C_DANGER)
+	var hull_tag: String
+	if hull_pct >= 0.6:
+		hull_tag = "NOMINAL"
+	elif hull_pct >= 0.3:
+		hull_tag = "BELOW NOMINAL"
+	else:
+		hull_tag = "CRITICAL"
 	draw_string(font, Vector2(20, fy + 23),
-		"CARRIER HULL %.0f%%" % (hull_pct * 100.0),
+		"CARRIER HULL %.0f%% — %s" % [hull_pct * 100.0, hull_tag],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, hull_col)
 	draw_string(font, Vector2(20, fy + 40),
-		"// REPAIR AT DRYDOCK (FRIENDLY BASE)",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		"▸ REPAIR AT DRYDOCK (FRIENDLY BASE) BEFORE THE NEXT STRIKE",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_INTEL)
 
 	# Continue / resume button — stays in the live sector (no scene swap).
 	_btn_cont = Rect2(420, fy + 8, 540, 40)
@@ -360,6 +402,35 @@ func _draw_panel_chrome(x: float, y: float, w: float, h: float) -> void:
 func _draw_kv_band(x: float, y: float, w: float, label: String,
 		text_col: Color = C_ACCENT) -> void:
 	UIChrome.draw_kv_band(self, x, y, w, label, text_col)
+
+
+# §UI-pass section header band — C_PANEL_HI fill + 3 px left accent stripe.
+func _draw_section_band(font: Font, x: float, y: float, w: float,
+		label: String) -> void:
+	draw_rect(Rect2(x, y, w, 18.0), C_PANEL_HI)
+	draw_rect(Rect2(x, y, 3.0, 18.0), C_ACCENT)
+	draw_string(font, Vector2(x + 12.0, y + 13.0), label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
+
+
+# §UI-pass zebra-row fill — alternating C_PANEL / C_PANEL_HI per index.
+func _zebra_fill(x: float, y: float, w: float, h: float, idx: int) -> void:
+	draw_rect(Rect2(x, y, w, h), C_PANEL_HI if (idx % 2 == 0) else C_PANEL)
+
+
+# §UI-pass stadium pill — stroked capsule with semantic tint + centred label 9.
+func _draw_pill(font: Font, x: float, y: float, w: float, h: float,
+		label: String, tint: Color) -> void:
+	var r := h * 0.5
+	var cy := y + r
+	# Stroked capsule outline — two side arcs + top/bottom lines (fill: none).
+	draw_arc(Vector2(x + r, cy), r, PI * 0.5, PI * 1.5, 14, tint, 1.0)
+	draw_arc(Vector2(x + w - r, cy), r, -PI * 0.5, PI * 0.5, 14, tint, 1.0)
+	draw_line(Vector2(x + r, y), Vector2(x + w - r, y), tint, 1.0)
+	draw_line(Vector2(x + r, y + h), Vector2(x + w - r, y + h), tint, 1.0)
+	var s := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+	draw_string(font, Vector2(x + (w - s.x) * 0.5, cy + 3.5),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, tint)
 
 
 # Stat-line is +2 px lower in DebriefScreen than the shared default;

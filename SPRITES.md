@@ -18,10 +18,23 @@ Prompt-ready visual specs for Claude Design (or any image generator). Every spri
 - Danger / enemy: `#EB3838`
 - Header band: `#3D6651`
 - Button idle: `#10381F`, hover: `#1A6138`, border: `#38EB7B`
+- **Panel fill · tier 1** (`C_PANEL` `#0A1620`) — base overlay/panel background
+- **Panel fill · tier 2** (`C_PANEL_HI` `#12222F`) — raised row / selected card (elevation = fill step, not drop-shadow)
+- **Intel / scan / info** (`C_INTEL` `#4FC4E0`) — RECON reveals, intel tags, ability-charge readouts, transaction (BUY) accents
+
+**UI system (added in the UI pass — see `Frontier Carrier Command UI.html`)**
+- **Elevation** reads from the 3-step fill ladder (`#0A0F1A` world → `C_PANEL` panel → `C_PANEL_HI` raised/selected), never from shadows.
+- **Button states** (never signalled by alpha alone): idle = `C_PANEL` + 1 px border · hover = faint green fill + `#38EB7B` border · active/selected = `C_PANEL_HI` + 3 px accent left-stripe + 1.5 px border · disabled = darker fill + dim border + inline reason hint.
+- **Header band**: `C_PANEL_HI` filled bar + 3 px accent left-stripe + label, dashed rule beneath.
+- **Pill / badge**: 1 px stroked stadium capsule (rect body + arc end-caps), tinted by semantic colour, centred all-caps label.
+- **Segmented gauge** (budgets): one filled rect per used slot + one stroked rect per free slot — replaces tiny tick markers.
+- **Zebra rows**: alternate `C_PANEL` / `C_PANEL_HI` row fill so dense lists track horizontally.
+- **Glow ring** (emphasis / pulse): three concentric `draw_arc` at rising alpha (0.20 / 0.40 / 0.85).
+- **Corner reticle**: 1 px accent L-brackets framing map / overlay edges.
 
 **Line work**: 1–2 px hard strokes. Dashed strokes (4 on / 3 off) for fog-of-war / stealth. No anti-aliasing softening — keep edges crisp.
 
-**Type**: monospaced terminal font (e.g. Berkeley Mono, IBM Plex Mono, JetBrains Mono). All caps for labels.
+**Type**: monospaced terminal font (e.g. Berkeley Mono, IBM Plex Mono, JetBrains Mono). All caps for labels. Role ramp: 9 meta · 10 label · 11 value · 13 action · 16 section/button · 22 screen header · 56 title. Measure widths with `font.get_string_size()` — no magic-number text-width math.
 
 **Composition rules for blips**
 - Always centered on a tiny pixel-cross "origin" mark

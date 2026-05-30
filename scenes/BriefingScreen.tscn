@@ -1,6 +1,0 @@
-[gd_scene format=3 uid="uid://b2kxfuadq7wmj"]
-
-[ext_resource type="Script" uid="uid://ck3nwr7qp4tav" path="res://scripts/ui/BriefingScreen.gd" id="1_brief"]
-
-[node name="BriefingScreen" type="Node2D" unique_id=971014498]
-script = ExtResource("1_brief")

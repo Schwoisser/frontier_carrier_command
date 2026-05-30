@@ -3,13 +3,12 @@ extends Node
 # ---------------------------------------------------------------------------
 # Scene paths
 # ---------------------------------------------------------------------------
+# Persistent-tactical-hub flow: only MENU and TACTICAL are real scene swaps.
+# Loadout / shop / drydock / debrief are in-tactical overlays on a CanvasLayer
+# hosted by TacticalView, not go_to() states. (The old BASE / BRIEFING / JUMP
+# scene-chain screens were removed in the dead-flow cleanup.)
 const SCENE_MENU     := "res://scenes/MainMenu.tscn"
-const SCENE_BASE     := "res://scenes/BaseScreen.tscn"
-const SCENE_BRIEFING := "res://scenes/BriefingScreen.tscn"
-const SCENE_LOADOUT  := "res://scenes/LoadoutScreen.tscn"
 const SCENE_TACTICAL := "res://scenes/TacticalView.tscn"
-const SCENE_DEBRIEF  := "res://scenes/DebriefScreen.tscn"
-const SCENE_JUMP     := "res://scenes/JumpTransition.tscn"
 
 # Fade durations
 const FADE_OUT := 0.12
@@ -51,12 +50,7 @@ func go_to(new_state: GameManager.State) -> void:
 func _finish_go_to(new_state: GameManager.State) -> void:
 	match new_state:
 		GameManager.State.MENU:     _load_screen(SCENE_MENU)
-		GameManager.State.BASE:     _load_screen(SCENE_BASE)
-		GameManager.State.BRIEFING: _load_screen(SCENE_BRIEFING)
-		GameManager.State.LOADOUT:  _load_screen(SCENE_LOADOUT)
-		GameManager.State.JUMP:     _load_screen(SCENE_JUMP)
 		GameManager.State.TACTICAL: _load_screen(SCENE_TACTICAL)
-		GameManager.State.DEBRIEF:  _load_screen(SCENE_DEBRIEF)
 
 
 func _load_screen(path: String) -> void:

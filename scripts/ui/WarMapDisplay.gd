@@ -12,10 +12,12 @@ const DISP_W := 840.0
 const DISP_H := 680.0
 const MARGIN  := 20.0
 
-# Geometry — hex node per SVG sprite sheet (sector blips S1–S5)
-const BLIP_R      := 10.0   # hex circumradius (SVG 20 × 0.5 game scale)
-const HIT_R       := 16.0   # click hit radius
-const RING_R      := 13.0   # dashed selection / HQ ring (SVG 26 × 0.5)
+# Geometry — hex node per SVG sprite sheet (sector blips S1–S5).
+# Hexes are scaled up from the legacy 10 px for distance legibility (board 11):
+# bigger silhouettes + ~1.8 px strokes read across the full map.
+const BLIP_R      := 14.0   # hex circumradius
+const HIT_R       := 20.0   # click hit radius
+const RING_R      := 18.0   # dashed selection / HQ ring
 
 # Palette
 const C_BG        := Color(0.04, 0.06, 0.10)
@@ -27,6 +29,10 @@ const C_LANE      := Color(0.14, 0.22, 0.28, 0.55)
 const C_TEXT      := Color(0.65, 0.88, 0.75)
 const C_SELECTED  := Color(1.00, 1.00, 0.55)
 const C_DIM       := Color(0.30, 0.45, 0.38)
+# Elevation-fill + intel tokens (board palette additions — draw-trivial tints).
+const C_PANEL     := Color(0.039, 0.086, 0.125)
+const C_PANEL_HI  := Color(0.071, 0.133, 0.184)
+const C_INTEL     := Color(0.310, 0.769, 0.878)
 
 # Hex fills (semantic per SVG)
 const HEX_FILL_FRIENDLY  := Color(0.04, 0.06, 0.10)        # near-black
@@ -90,22 +96,24 @@ func _draw() -> void:
 
 		var hex := _hex_points(sp, BLIP_R)
 		draw_colored_polygon(hex, fill_col)
-		# Stroke
+		# Stroke — ~1.8 px for distance legibility (board 11)
 		var hex_loop := hex.duplicate()
 		hex_loop.append(hex_loop[0])
-		draw_polyline(hex_loop, stroke_col, 1.4)
+		draw_polyline(hex_loop, stroke_col, 1.8)
 
 		# Contested overlay: two arcs forming infinity pattern
 		if s.control == SectorData.SectorControl.CONTESTED:
-			draw_arc(sp + Vector2(0, -2), 4.0, PI, TAU, 12, C_CONTESTED, 1.0)
-			draw_arc(sp + Vector2(0,  2), 4.0, 0.0, PI, 12, C_CONTESTED, 1.0)
+			draw_arc(sp + Vector2(0, -3), 5.0, PI, TAU, 12, C_CONTESTED, 1.2)
+			draw_arc(sp + Vector2(0,  3), 5.0, 0.0, PI, 12, C_CONTESTED, 1.2)
 
 		# HQ overlay: dashed outer ring + "HQ" text centered
 		if s.is_hq:
-			_draw_dashed_ring(sp, RING_R, C_FRIENDLY, 1.4, 3.0, 3.0)
+			_draw_dashed_ring(sp, RING_R, C_FRIENDLY, 1.6, 3.0, 3.0)
+			var hq_sz := ThemeDB.fallback_font.get_string_size(
+				"HQ", HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
 			draw_string(ThemeDB.fallback_font,
-				sp + Vector2(-7, 3),
-				"HQ", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_FRIENDLY)
+				sp + Vector2(-hq_sz.x * 0.5, 3),
+				"HQ", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_FRIENDLY)
 		# Enemy origin X (kept distinct from skull glyph)
 		elif s.is_enemy_origin:
 			_draw_x_marker(sp, C_ENEMY)
@@ -135,9 +143,9 @@ func _draw() -> void:
 		var thr := s.threat_level()
 		if thr == "CRITICAL" or thr == "HIGH":
 			var pulse_col: Color = C_ENEMY.lerp(Color.WHITE, float(abs(sin(_pulse))) * 0.45)
-			var br := BLIP_R + 9.0
-			draw_arc(sp, br, -0.45, 0.45, 6, pulse_col, 1.2)
-			draw_arc(sp, br, PI - 0.45, PI + 0.45, 6, pulse_col, 1.2)
+			var br := BLIP_R + 11.0
+			draw_arc(sp, br, -0.45, 0.45, 6, pulse_col, 1.3)
+			draw_arc(sp, br, PI - 0.45, PI + 0.45, 6, pulse_col, 1.3)
 
 		# Sector name (right of hex, kept compact for war-map density)
 		draw_string(ThemeDB.fallback_font,
@@ -224,31 +232,41 @@ func _draw_dashed(a: Vector2, b: Vector2, col: Color,
 		on = !on
 
 
-# "YOU ARE HERE" — carrier location marker. Two solid concentric rings in
-# friendly green plus four outward chevrons, gently pulsing. Distinct from the
-# dashed selection ring (single dashed yellow loop) so location and target read
-# apart even when stacked on one hex.
+# "YOU ARE HERE" — carrier location marker. Glow-ring motif (three concentric
+# arcs at 0.20 / 0.40 / 0.85 alpha) plus four outward chevrons, gently pulsing.
+# Distinct from the dashed selection ring (single dashed yellow loop) and the
+# dashed HQ ring so location vs target vs HQ read apart even when stacked.
 func _draw_current_marker(center: Vector2) -> void:
+	_draw_glow_ring(center, BLIP_R + 6.0, C_FRIENDLY)
 	var pulse: float = 0.6 + abs(sin(_pulse)) * 0.4
 	var col := Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, pulse)
-	var r_in := BLIP_R + 4.0
-	var r_out := BLIP_R + 8.0
-	draw_arc(center, r_in, 0.0, TAU, 24, col, 1.6)
-	draw_arc(center, r_out, 0.0, TAU, 24, Color(col.r, col.g, col.b, pulse * 0.55), 1.0)
 	# Four chevrons at the cardinal points, pointing inward at the hex.
+	var r_out := BLIP_R + 11.0
 	for k in 4:
 		var a: float = float(k) * (PI * 0.5)
 		var dir := Vector2(cos(a), sin(a))
 		var perp := Vector2(-dir.y, dir.x)
 		var tip: Vector2 = center + dir * (r_out + 2.0)
-		draw_line(tip, tip - dir * 4.0 + perp * 3.0, col, 1.3)
-		draw_line(tip, tip - dir * 4.0 - perp * 3.0, col, 1.3)
+		draw_line(tip, tip - dir * 5.0 + perp * 4.0, col, 1.4)
+		draw_line(tip, tip - dir * 5.0 - perp * 4.0, col, 1.4)
 
 
+# Glow-ring motif — three concentric arcs at rising alpha (0.20 / 0.40 / 0.85)
+# and shrinking radius (r / r-5 / r-10). Shared depth tell across the UI.
+func _draw_glow_ring(center: Vector2, r: float, col: Color) -> void:
+	draw_arc(center, r,        0.0, TAU, 28, Color(col.r, col.g, col.b, 0.20), 1.0)
+	draw_arc(center, r - 5.0,  0.0, TAU, 24, Color(col.r, col.g, col.b, 0.40), 1.0)
+	draw_arc(center, r - 10.0, 0.0, TAU, 20, Color(col.r, col.g, col.b, 0.85), 1.4)
+
+
+# Enemy-origin starburst (✶) — six radial spokes, kept distinct from the
+# ordinary-enemy skull glyph so the war's source reads at a glance.
 func _draw_x_marker(pos: Vector2, col: Color) -> void:
-	var r := BLIP_R + 6.0
-	draw_line(pos + Vector2(-r, -r), pos + Vector2(r,  r), col, 1.5)
-	draw_line(pos + Vector2( r, -r), pos + Vector2(-r, r), col, 1.5)
+	var r := BLIP_R * 0.5
+	for k in 6:
+		var a: float = float(k) * (PI / 3.0)
+		var dir := Vector2(cos(a), sin(a))
+		draw_line(pos - dir * r, pos + dir * r, col, 1.5)
 
 
 # Pointy-top hexagon (first vertex straight up), matches SVG hex(r) helper.
@@ -338,16 +356,18 @@ func _draw_corner_reticles(w: float, h: float) -> void:
 	draw_line(Vector2(w - inset, h - inset - arm), Vector2(w - inset, h - inset), col, 0.8)
 
 
-# Top-left ops label chip — kv-band styling (header bg + accent text)
+# Top-left ops label chip — header-band motif (C_PANEL_HI fill + 3 px accent
+# left stripe + label).
 func _draw_header_chip() -> void:
 	var x := MARGIN
 	var y := MARGIN
-	var chip_w := 192.0
+	var chip_w := 200.0
 	var chip_h := 18.0
-	draw_rect(Rect2(x, y, chip_w, chip_h), Color(0.24, 0.40, 0.32))
+	draw_rect(Rect2(x, y, chip_w, chip_h), C_PANEL_HI)
+	draw_rect(Rect2(x, y, 3.0, chip_h), C_FRIENDLY)
 	var ticks := WarStateManager.supply_tier
 	var label := "FRONTIER MAP // OPS-%02d" % ticks
-	draw_string(ThemeDB.fallback_font, Vector2(x + 8, y + 13),
+	draw_string(ThemeDB.fallback_font, Vector2(x + 10, y + 13),
 		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_FRIENDLY)
 
 
@@ -393,26 +413,29 @@ func _draw_active_route(sectors: Array) -> void:
 	for i in path.size() - 1:
 		var a: Vector2 = _map_to_screen(sectors[path[i]].position)
 		var b: Vector2 = _map_to_screen(sectors[path[i + 1]].position)
-		_draw_dashed(a, b, route_col, 2.0, 8.0, 4.0)
+		_draw_dashed(a, b, route_col, 2.2, 8.0, 4.0)
 
 
-# Bottom-left legend chrome box
+# Bottom-left legend chrome box — C_PANEL fill, header-band title, control
+# swatches + the enemy-origin starburst tell + the active-route dash style.
 func _draw_legend(_total_w: float, total_h: float) -> void:
 	var lx := MARGIN + 4.0
 	var ly := total_h - MARGIN - 80.0
-	var lw := 222.0
-	var lh := 70.0
-	draw_rect(Rect2(lx, ly, lw, lh), C_BG)
+	var lw := 240.0
+	var lh := 72.0
+	draw_rect(Rect2(lx, ly, lw, lh), C_PANEL)
 	draw_rect(Rect2(lx, ly, lw, lh), C_BORDER, false, 1.0)
 	var font := ThemeDB.fallback_font
-	draw_string(font, Vector2(lx + 8, ly + 12),
+	draw_rect(Rect2(lx, ly, lw, 16.0), C_PANEL_HI)
+	draw_rect(Rect2(lx, ly, 3.0, 16.0), C_FRIENDLY)
+	draw_string(font, Vector2(lx + 10, ly + 12),
 		"LEGEND", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_FRIENDLY)
 
-	# Two columns of swatches
+	# Two columns of control swatches
 	var rows := [
-		[Vector2(20, 30), HEX_FILL_FRIENDLY,  C_FRIENDLY,  "FRIENDLY"],
-		[Vector2(110, 30), HEX_FILL_CONTESTED, C_CONTESTED, "CONTESTED"],
-		[Vector2(20, 50), HEX_FILL_ENEMY,     C_ENEMY,     "ENEMY"],
+		[Vector2(20, 34), HEX_FILL_FRIENDLY,  C_FRIENDLY,  "FRIENDLY"],
+		[Vector2(120, 34), HEX_FILL_CONTESTED, C_CONTESTED, "CONTESTED"],
+		[Vector2(20, 54), HEX_FILL_ENEMY,     C_ENEMY,     "ENEMY · ✶ ORIGIN"],
 	]
 	for r: Array in rows:
 		var p: Vector2 = Vector2(lx, ly) + r[0]
@@ -424,11 +447,11 @@ func _draw_legend(_total_w: float, total_h: float) -> void:
 		var loop := hex.duplicate()
 		loop.append(loop[0])
 		draw_polyline(loop, stroke, 1.0)
-		draw_string(font, p + Vector2(12, 3),
+		draw_string(font, p + Vector2(14, 3),
 			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			C_TEXT if lbl == "FRIENDLY" else stroke)
-	# Jump-lane swatch (route style)
-	var jp := Vector2(lx, ly) + Vector2(110, 50)
-	_draw_dashed(jp + Vector2(0, 0), jp + Vector2(22, 0), C_FRIENDLY, 1.4, 4.0, 3.0)
-	draw_string(font, jp + Vector2(28, 3),
-		"JUMP LANE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_TEXT)
+	# Active-route swatch (brighter/thicker dash, matches _draw_active_route)
+	var jp := Vector2(lx, ly) + Vector2(120, 54)
+	_draw_dashed(jp, jp + Vector2(24, 0), C_FRIENDLY, 2.2, 6.0, 3.0)
+	draw_string(font, jp + Vector2(30, 3),
+		"ROUTE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_TEXT)

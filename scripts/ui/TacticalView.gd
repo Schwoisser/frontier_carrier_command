@@ -55,6 +55,13 @@ const C_HUD_BDR  := Color(0.14, 0.26, 0.20)
 const C_PRIMARY  := Color(1.00, 0.70, 0.10)    # primary target accent
 const C_FLASH     := Color(1.00, 0.55, 0.10, 0.75)
 const C_TRANSPORT := Color(0.38, 0.72, 1.00)
+# UI elevation + intel tokens (UI pass). Two neutral fill tiers so panel
+# hierarchy reads from fill steps (not 3–6% brightness deltas), plus an intel
+# cyan that formalises the ad-hoc scan/info colour. See `Frontier Carrier
+# Command UI.html` § Palette.
+const C_PANEL    := Color(0.039, 0.086, 0.125)  # panel fill, elevation tier 1
+const C_PANEL_HI := Color(0.071, 0.133, 0.184)  # raised / selected fill, tier 2
+const C_INTEL    := Color(0.310, 0.769, 0.878)  # scan / intel / info cyan
 # Galactic background — rare colour accents on the procedural starfield. Heavily
 # desaturated so they read as "hint of colour against the radar dark", not vivid
 # space art. See `Frontier Carrier Command Background.html` for the mockup.
@@ -769,11 +776,9 @@ const CARRIER_STRIKE_REINFORCEMENT_TIMES: Array[float] = [45.0, 120.0]
 
 # STRIKE mission posture / escape mechanic. See docs/strategic-layer.md
 # § Mission Types #5.
-const STRIKE_REPAIR_ESCORT_RANGE := 600.0
 const STRIKE_WITHDRAW_SPEED_MUL  := 1.35  # runner is a real threat once it starts
 const STRIKE_ESCAPE_HULL         := 0.25  # kill window isn't razor-thin on the open map
 const STRIKE_JUMP_OUT_X          := 285.0   # distance from far edge → escape
-const STRIKE_FAIL_X              := 570.0   # WITHDRAWING fail boundary
 # WITHDRAWING / REPAIRING activate on first contact (Mechanism A), not at spawn:
 # the runner holds station until a player unit closes within this radius, then
 # bolts; the repairer's self-repair likewise starts on contact (so the long
@@ -919,9 +924,9 @@ var _perf_hud_visible: bool = false  # F3 toggles the on-screen perf overlay
 const NEBULA_SENSOR_MULT  := 0.5     # detect range multiplier inside any nebula
 const ASTEROID_PUSH_MARGIN := 24.0   # extra repulsion buffer outside the field rim
 
-# Enemy capital ships destroyed during this mission (per class). Reported back
-# to WarStateManager via GameManager.return_to_base on RTB so the sector's
-# enemy_fleet decrements directly.
+# Enemy capital ships destroyed during this mission (per class). Streamed back
+# to WarStateManager (via _flush_pending_kills) so the sector's enemy_fleet
+# decrements in real time during the engagement.
 var _enemy_killed_by_class: Dictionary = {
 	"frigates":         0,
 	"destroyers":       0,
@@ -1165,7 +1170,8 @@ const JUMP_FX_LIFE := 0.7
 var _wartick_chips: Array = []
 var _wartick_pending_flips: Array = []   # buffered [{idx, control}] within a tick
 const WARTICK_CHIP_LIFE := 4.5
-const WARTICK_CHIP_MAX_VISIBLE := 6
+const WARTICK_CHIP_MAX_VISIBLE := 6      # buffer cap (oldest discarded past this)
+const WARTICK_CHIP_VISIBLE := 4          # on-screen draw cap before "+N MORE" rollup
 const WARTICK_FLIP_CHIPS := 3            # explicit per-sector flips before "+N more"
 
 # CARRIER_STRIKE reinforcement progress — index into
@@ -1957,14 +1963,13 @@ func _draw_world() -> void:
 			draw_string(ThemeDB.fallback_font, dsp + Vector2(10, 4),
 				"EXIT", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
-	# Jump point indicators
-	for jp in _jump_points:
-		var jps := w2s(jp)
-		if _on_screen(jps, 20.0):
-			draw_arc(jps, 10.0, 0.0, TAU, 12,
-				Color(C_ENEMY.r, C_ENEMY.g, C_ENEMY.b, 0.35 + abs(sin(_pulse)) * 0.25), 1.0)
-			draw_string(ThemeDB.fallback_font, jps + Vector2(12, 4),
-				"JP", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+	# NOTE: the old red "JP" rings (drawn from _jump_points) were removed — those
+	# were legacy enemy-wave / stealth spawn origins from the pre-persistent-hub
+	# system, not player-interactable jump points, so they read as "red circles
+	# that do nothing". The functional player jump points are the destination-
+	# tinted travel JPs (_travel_jps), drawn below with the JUMP affordance.
+	# _jump_points stays as invisible spawn-origin data for ambient stealth
+	# encounters (_maybe_stealth_encounter); only the misleading draw is gone.
 
 	# Friendly retreat jump point — radar-blip aesthetic, accent-tinted,
 	# distinct from the enemy JPs above. Two concentric pulsing rings, a
@@ -2451,6 +2456,14 @@ func _draw_hud() -> void:
 	draw_rect(Rect2(0, 0, 1280, 44), C_HUD_BG)
 	draw_line(Vector2(0, 44), Vector2(1280, 44), C_HUD_BDR, 1.0)
 
+	# Cluster dividers (UI.html board 1) — thin 1px rules separating the four
+	# top-bar clusters: OPS | NAV | TRAVEL | RESUPPLY. Drawn faint so they group
+	# without competing with the content. Boundaries sit just inside each gap.
+	var div_col := Color(0.10, 0.16, 0.13)
+	for dx: float in [392.0, 786.0, 950.0]:
+		draw_line(Vector2(dx, 6), Vector2(dx, 38), div_col, 1.0)
+
+	# ── OPS cluster — mission badge · mission tag · target + hull bar ──────
 	# Mission badge (left edge, vertically centered across both rows)
 	if _mission:
 		MissionBadge.draw(self, Vector2(22, 22),
@@ -2460,7 +2473,8 @@ func _draw_hud() -> void:
 	var mt_label: String = _mission.type_label() if _mission else "TACTICAL"
 	draw_string(font, Vector2(46, 16), mt_label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
-	var arrow_x := 46.0 + float(mt_label.length()) * 7.5
+	var arrow_x := 46.0 + font.get_string_size(mt_label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 6.0
 	draw_string(font, Vector2(arrow_x, 16), "→",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
 
@@ -2473,9 +2487,12 @@ func _draw_hud() -> void:
 		var t_label := "%s · \"%s\"" % [ut, pt_name.to_upper()]
 		draw_string(font, Vector2(target_x, 16), t_label,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DANGER)
-		# Inline mini hp bar (matches .resbar .track 120×8, scaled to 70×6)
-		var ihp_x := target_x + float(t_label.length()) * 6.6
-		_draw_resbar_track(ihp_x, 11, 70, 6, pt.hull, C_DANGER)
+		# Inline mini hp bar — only drawn if it fits inside the OPS cluster
+		# (before the divider at x=392), so it never bleeds into NAV.
+		var ihp_x := target_x + font.get_string_size(t_label,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 8.0
+		if ihp_x + 70.0 <= 388.0:
+			_draw_resbar_track(ihp_x, 11, 70, 6, pt.hull, C_DANGER)
 
 	# ── Context-button cluster (Part 6 / Part 10) — STRATEGIC · SHOP · DRYDOCK
 	# share row 1 of the band 540..786 (just left of the JUMP/RETREAT column at
@@ -2484,65 +2501,42 @@ func _draw_hud() -> void:
 	# they dim with a "DOCK AT BASE" hint. The ZOOM readout drops to row 2.
 	var at_base := _carrier_at_friendly_base()
 
-	# STRATEGIC — always enabled.
-	_btn_strategic = Rect2(540, 2, 78, 19)
-	var st_bg: Color = Color(0.04, 0.16, 0.10) if _strategic_hover \
-		else Color(0.02, 0.10, 0.06)
-	draw_rect(_btn_strategic, st_bg)
-	draw_rect(_btn_strategic, C_ACCENT, false, 1.0)
-	var st_label := "[ STRATEGIC ]"
-	var st_label_w := float(st_label.length()) * 5.0
-	draw_string(font, Vector2(_btn_strategic.position.x + (78 - st_label_w) * 0.5,
-		_btn_strategic.position.y + 14),
-		st_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+	# STRATEGIC — always enabled. Context buttons share a baseline grid on row 1.
+	_btn_strategic = Rect2(402, 2, 82, 20)
+	_draw_button_state(font, _btn_strategic, "[ STRATEGIC ]",
+		_strategic_hover, false)
 
 	# SHOP — base-gated.
-	_btn_shop = Rect2(622, 2, 78, 19)
+	_btn_shop = Rect2(490, 2, 64, 20)
 	_draw_ctx_button(font, _btn_shop, "[ SHOP ]", "DOCK AT BASE",
 		at_base, _shop_hover)
 
 	# DRYDOCK — base-gated.
-	_btn_drydock = Rect2(704, 2, 82, 19)
+	_btn_drydock = Rect2(560, 2, 76, 20)
 	_draw_ctx_button(font, _btn_drydock, "[ DRYDOCK ]", "DOCK AT BASE",
 		at_base, _drydock_hover)
 
-	# Zoom indicator — row 2, between the AMMO bar (ends ~692) and the
-	# JUMP/RETREAT column (x=790).
-	draw_string(font, Vector2(700, 40), "ZOOM %.1fx" % cam_zoom,
+	# Zoom indicator — NAV cluster, row 2, beneath the STRATEGIC button.
+	draw_string(font, Vector2(430, 40), "ZOOM %.1fx" % cam_zoom,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
-	# Time-acceleration chip — row 2, compact, between the ZOOM readout (ends
-	# ~745) and the RETREAT button (starts at 790). Always enabled; cycles the
-	# movement time-scale. Tinted accent while >1x, neutral at 1x. Mirrors the
-	# context-button chrome (see _draw_ctx_button) but compact to fit the gap.
-	_btn_timescale = Rect2(746, 23, 42, 19)
-	var ts_active := _time_scale() > 1.0
-	var ts_bg: Color
-	var ts_bdr: Color
-	var ts_txt: Color
-	if ts_active:
-		ts_bg = Color(0.04, 0.16, 0.10) if _timescale_hover else Color(0.02, 0.10, 0.06)
-		ts_bdr = C_ACCENT
-		ts_txt = C_ACCENT
-	else:
-		ts_bg = Color(0.06, 0.06, 0.08) if not _timescale_hover \
-			else Color(0.08, 0.10, 0.12)
-		ts_bdr = Color(0.20, 0.28, 0.24)
-		ts_txt = C_DIM
-	draw_rect(_btn_timescale, ts_bg)
-	draw_rect(_btn_timescale, ts_bdr, false, 1.0)
+	# Time-acceleration chip — NAV cluster, row 2, right of the ZOOM readout.
+	# Always enabled; cycles the movement time-scale. Active (accent) while >1x.
+	# Width is font-metric driven so "TIME 20x" can't overflow the chip.
 	var ts_label := "TIME %dx" % int(_time_scale())
-	var ts_label_w := float(ts_label.length()) * 5.0
-	draw_string(font, Vector2(_btn_timescale.position.x + (42 - ts_label_w) * 0.5,
-		_btn_timescale.position.y + 14),
-		ts_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ts_txt)
-
-	# Row 2 — carrier resbar trio: HULL · FUEL · AMMO
+	var ts_w := font.get_string_size(ts_label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x + 16.0
+	_btn_timescale = Rect2(560, 24, ts_w, 18)
+	var ts_active := _time_scale() > 1.0
+	_draw_button_state(font, _btn_timescale, ts_label, _timescale_hover,
+		ts_active, 9, C_ACCENT if ts_active else C_DIM)
+	# Row 2 — carrier resbar trio: HULL · FUEL · AMMO, compacted into the OPS
+	# cluster (x < 392) so they don't collide with the NAV button band.
 	if _carrier_id in _units:
 		var ch: float = (_units[_carrier_id] as TUnit).hull
-		_draw_resbar(font, 46, 28, "HULL", ch, _pct_col(ch))
-		_draw_resbar(font, 290, 28, "FUEL", GameManager.fuel, _pct_col(GameManager.fuel))
-		_draw_resbar(font, 534, 28, "AMMO", GameManager.munitions, _pct_col(GameManager.munitions))
+		_draw_resbar(font, 12, 28, "HULL", ch, _pct_col(ch))
+		_draw_resbar(font, 138, 28, "FUEL", GameManager.fuel, _pct_col(GameManager.fuel))
+		_draw_resbar(font, 264, 28, "AMMO", GameManager.munitions, _pct_col(GameManager.munitions))
 
 	# ── JUMP button — sits between resource bars and resupply panel, row 1 of
 	# the 790..946 column (RETREAT takes row 2). Active (accent) when the carrier
@@ -2552,96 +2546,74 @@ func _draw_hud() -> void:
 	var low_fuel := GameManager.fuel < JUMP_FUEL_COST
 	var can_jump := jump_neighbor >= 0 and not low_fuel and _can_navigate()
 	_btn_jump = Rect2(790, 2, 156, 19)
-	var jp_bg: Color
-	var jp_bdr: Color
-	var jp_txt: Color
 	if can_jump:
-		jp_bg = Color(0.04, 0.16, 0.10) if _jump_hover else Color(0.02, 0.10, 0.06)
-		jp_bdr = C_ACCENT
-		jp_txt = C_ACCENT
+		_draw_button_state(font, _btn_jump, "[ JUMP ▶ ]  -10% FUEL",
+			_jump_hover, true)
 	else:
-		jp_bg = Color(0.06, 0.06, 0.08)
-		jp_bdr = Color(0.20, 0.28, 0.24)
-		jp_txt = C_DIM
-	draw_rect(_btn_jump, jp_bg)
-	draw_rect(_btn_jump, jp_bdr, false, 1.0)
-	var jp_label: String
-	if can_jump:
-		jp_label = "[ JUMP ▶ ]  -10% FUEL"
-	elif jump_neighbor >= 0 and low_fuel:
-		jp_label = "LOW FUEL"
-	else:
-		jp_label = "MOVE TO JUMP POINT"
-	var jp_label_w := float(jp_label.length()) * 5.4
-	draw_string(font, Vector2(_btn_jump.position.x + (156 - jp_label_w) * 0.5,
-		_btn_jump.position.y + 14),
-		jp_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, jp_txt)
+		var jp_hint: String = "LOW FUEL" if (jump_neighbor >= 0 and low_fuel) \
+			else "MOVE TO JUMP POINT"
+		_draw_button_disabled(font, _btn_jump, "JUMP", jp_hint)
 
-	# ── RETREAT button — sits between resource bars and resupply panel, row 2 of
-	# the 790..946 column (JUMP takes row 1).
-	# Active (accent) when the carrier is over the friendly exit jump
-	# point; otherwise dim with a "DOCK AT EXIT JP" hint.
+	# ── RETREAT button — TRAVEL cluster row 2 (JUMP takes row 1). Active uses
+	# the danger tint (abandoning the mission); otherwise dim + "DOCK AT EXIT JP".
 	var can_retreat := _carrier_in_retreat_zone() and _mission_state == "active" \
 		and _mission != null
 	_btn_retreat = Rect2(790, 23, 156, 19)
-	var rt_bg: Color
-	var rt_bdr: Color
-	var rt_txt: Color
 	if can_retreat:
-		rt_bg = Color(0.04, 0.16, 0.10) if _retreat_hover else Color(0.02, 0.10, 0.06)
-		rt_bdr = C_ACCENT
-		rt_txt = C_ACCENT
+		_draw_button_state(font, _btn_retreat, "[ RETREAT ◂ ]",
+			_retreat_hover, true, 9, C_DANGER)
 	else:
-		rt_bg = Color(0.06, 0.06, 0.08)
-		rt_bdr = Color(0.20, 0.28, 0.24)
-		rt_txt = C_DIM
-	draw_rect(_btn_retreat, rt_bg)
-	draw_rect(_btn_retreat, rt_bdr, false, 1.0)
-	var rt_label := "[ RETREAT ◂ ]" if can_retreat else "DOCK AT EXIT JP"
-	var rt_label_w := float(rt_label.length()) * 5.4
-	draw_string(font, Vector2(_btn_retreat.position.x + (156 - rt_label_w) * 0.5,
-		_btn_retreat.position.y + 14),
-		rt_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, rt_txt)
+		_draw_button_disabled(font, _btn_retreat, "RETREAT", "DOCK AT EXIT JP")
 
-	# ── CALL RESUPPLY panel (right, danger-tint per SVG topbar .right) ────
+	# ── CALL RESUPPLY panel (right cluster, spans both rows) ──────────────
+	# Three states by colour: ready (accent) · in-transit (warn) · gated
+	# (danger). Left accent stripe shared with the chip language; secondary
+	# line carries the "one call · adjacent friendly sector" rule.
 	var can_resupply := _can_call_resupply()
 	_btn_resupply = Rect2(960, 0, 320, 44)
+	var in_transit := _resupply_called and not _resupply_done
 	var rb_bg: Color
 	var rb_bdr: Color
 	var rb_txt: Color
 	if can_resupply:
-		# Ready: accent green chrome
-		rb_bg = Color(0.04, 0.16, 0.10) if _resupply_hover else Color(0.02, 0.10, 0.06)
+		rb_bg = Color(0.05, 0.14, 0.09) if _resupply_hover else C_PANEL_HI
 		rb_bdr = C_ACCENT
 		rb_txt = C_ACCENT
-	elif _resupply_called and not _resupply_done:
-		# In transit: warn amber
+	elif in_transit:
 		rb_bg = Color(0.10, 0.08, 0.02)
 		rb_bdr = C_WARN
 		rb_txt = C_WARN
 	else:
-		# Disabled: danger-fill red panel
-		rb_bg = Color(0.12, 0.03, 0.03)
-		rb_bdr = Color(0.60, 0.20, 0.20)
-		rb_txt = Color(0.92, 0.22, 0.22)
+		rb_bg = Color(0.071, 0.027, 0.027)
+		rb_bdr = Color(0.55, 0.18, 0.18)
+		rb_txt = C_DANGER
 	draw_rect(_btn_resupply, rb_bg)
-	# Left edge accent stripe
-	draw_line(Vector2(_btn_resupply.position.x, 0),
-		Vector2(_btn_resupply.position.x, 44), rb_bdr, 2.0)
-	# Bracket-style label per SVG "[ RESUPPLY ]"
+	draw_rect(_btn_resupply, Color(rb_bdr.r, rb_bdr.g, rb_bdr.b, 0.55), false, 1.0)
+	# Left edge accent stripe (3px, chip-language)
+	draw_rect(Rect2(_btn_resupply.position.x, 0, 3.0, 44.0), rb_bdr)
+	# Bracket-style primary label, centred on row 1
 	var rb_label := "[ RESUPPLY ▶ ]" if can_resupply \
-		else ("[ IN TRANSIT ]" if (_resupply_called and not _resupply_done) \
-		else "[ NO SUPPLY ROUTE ]")
-	var rb_label_w := float(rb_label.length()) * 6.2
-	draw_string(font, Vector2(_btn_resupply.position.x + (320 - rb_label_w) * 0.5, 27),
-		rb_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, rb_txt)
+		else ("[ IN TRANSIT ]" if in_transit else "[ NO SUPPLY ROUTE ]")
+	var rb_label_w := font.get_string_size(rb_label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+	draw_string(font, Vector2(_btn_resupply.position.x + (320 - rb_label_w) * 0.5, 24),
+		rb_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, rb_txt)
+	# Secondary rule line
+	var rb_sub := "ONE CALL · ADJACENT FRIENDLY SECTOR" if can_resupply \
+		else ("INBOUND" if in_transit else "NO ADJACENT FRIENDLY SECTOR")
+	var rb_sub_w := font.get_string_size(rb_sub,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
+	draw_string(font, Vector2(_btn_resupply.position.x + (320 - rb_sub_w) * 0.5, 38),
+		rb_sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
 
 	# Resupply notification
 	if _resupply_msg_ttl > 0.0:
 		var alpha := clampf(_resupply_msg_ttl, 0.0, 1.0)
 		var msg_col := C_TRANSPORT if _resupply_msg.begins_with("RESUPPLY") \
 			else C_DANGER
-		draw_string(font, Vector2(640 - _resupply_msg.length() * 4, 66),
+		var rm_w := font.get_string_size(_resupply_msg,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		draw_string(font, Vector2(640.0 - rm_w * 0.5, 66),
 			_resupply_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
 			Color(msg_col.r, msg_col.g, msg_col.b, alpha))
 
@@ -2664,30 +2636,20 @@ func _draw_hud() -> void:
 			draw_rect(Rect2(chip_x, 50, chip_w, 22),
 				Color(0.10, 0.06, 0.02, 0.85))
 			draw_rect(Rect2(chip_x, 50, chip_w, 22),
-				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a), false, 1.0)
-			draw_line(Vector2(chip_x, 50), Vector2(chip_x, 72),
-				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a), 2.0)
+				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a), false, 1.4)
+			# 3px left accent stripe (chip language)
+			draw_rect(Rect2(chip_x, 50, 3.0, 22),
+				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a))
 			draw_string(font, Vector2(chip_x + 18, 66),
 				chip_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
 				Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, pulse_a))
 
 	# General notification (wave incoming, stealth encounter, etc.) — §11 chip:
-	# accent-bordered chrome slab with left-stripe and centered warn text.
+	# warn-tinted chrome slab with left accent stripe, routed through the shared
+	# chip primitive so it matches the war-tick stack.
 	if _notif_ttl > 0.0:
 		var n_alpha := clampf(_notif_ttl, 0.0, 1.0)
-		var n_size := font.get_string_size(_notif_msg,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
-		var n_w := n_size.x + 36.0
-		var n_x := 640.0 - n_w * 0.5
-		draw_rect(Rect2(n_x, 76, n_w, 22),
-			Color(0.04, 0.06, 0.10, 0.85 * n_alpha))
-		draw_rect(Rect2(n_x, 76, n_w, 22),
-			Color(C_WARN.r, C_WARN.g, C_WARN.b, n_alpha), false, 1.0)
-		draw_line(Vector2(n_x, 76), Vector2(n_x, 98),
-			Color(C_WARN.r, C_WARN.g, C_WARN.b, n_alpha), 2.0)
-		draw_string(font, Vector2(n_x + 18, 92),
-			_notif_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13,
-			Color(C_WARN.r, C_WARN.g, C_WARN.b, n_alpha))
+		_draw_chip(font, Vector2(640.0, 76.0), _notif_msg, C_WARN, n_alpha, 12)
 
 	# War-tick feedback chips (Part 10) — flips/advance stacked below the bar.
 	_draw_wartick_chips(font)
@@ -2781,7 +2743,9 @@ func _draw_hud() -> void:
 		draw_rect(Rect2(340, 290, 600, 80), bg_col)
 		draw_rect(Rect2(340, 290, 600, 80), C_HUD_BDR, false, 1.5)
 		var oc := C_ACCENT if _mission_state == "success" else C_DANGER
-		draw_string(font, Vector2(640 - _end_label.length() * 5, 340),
+		var el_w := font.get_string_size(_end_label,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+		draw_string(font, Vector2(640.0 - el_w * 0.5, 340),
 			_end_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, oc)
 
 	# ── Enemy inspect tooltip ───────────────────────────────────────────
@@ -2845,16 +2809,16 @@ func _draw_wing_panel(su: TUnit, font: Font) -> void:
 
 		var is_current := su.order == i
 		var is_hover   := _order_btn_hover == i
-		var bg := Color(0.08, 0.35, 0.18) if is_current \
-			else (Color(0.06, 0.18, 0.10) if is_hover else Color(0.03, 0.09, 0.06))
-		draw_rect(br, bg)
-		draw_rect(br, C_ACCENT if is_current else C_HUD_BDR, false, 1.0)
-
-		var lx: float = bx + (btn_w - float((ORDER_LABELS[i] as String).length()) * 5.5) * 0.5
-		draw_string(font, Vector2(lx, panel_y + 40),
-			ORDER_LABELS[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
-			C_ACCENT if is_current else C_TEXT)
-		# Click handler applied via _handle_left_click, but allow keyboard shortcut hint
+		# BUTTON-STATE recipe — current order = active (C_PANEL_HI + stripe +
+		# 1.5px border); idle/hover otherwise. Label colour follows the tint.
+		var lbl: String = ORDER_LABELS[i]
+		_draw_button_state(font, br, lbl, is_hover, is_current, 11, C_ACCENT)
+		if not (is_current or is_hover):
+			# Re-stamp idle label in C_TEXT (recipe tints with accent by default).
+			var lw := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+			draw_string(font, Vector2(bx + (btn_w - lw) * 0.5, panel_y + 40),
+				lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_TEXT)
+		# Keyboard shortcut hint, top-right.
 		draw_string(font, Vector2(bx + btn_w - 14, panel_y + 18),
 			str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
@@ -2894,6 +2858,41 @@ func _draw_ordnance_row(font: Font, wing: TUnit, x: float, y: float) -> void:
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 8,
 			C_DANGER if wing.ammo == 0 else C_DIM)
 
+	# Signature ability charge readout — info-class, C_INTEL. Sits to the right
+	# of the ordnance bars (UI.html board 1 §5), clear of the WINCHESTER row.
+	var ability := _ability_readout(wing)
+	if ability != "":
+		var ax := maxf(cx + BAR_W + GAP * 2.0, x + 64.0)
+		draw_string(font, Vector2(ax, y + 24), ability,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_INTEL)
+
+
+# Signature-ability status string for the selected wing (e.g. "PING 1 [P]",
+# "DIVE ACTIVE [B]"). Empty for airframes without a tracked signature.
+func _ability_readout(unit: TUnit) -> String:
+	match unit.unit_type:
+		"SCOUT":
+			return "PING %d [P]" % unit.ping_charges
+		"HEAVY_FIGHTER":
+			return "DIVE ACTIVE [B]" if unit.speed_mul > 1.0 \
+				else "DIVE %d [B]" % unit.dive_charges
+		"BOMBER":
+			return "SALVO %d [T]" % unit.salvo_charges
+		"GUNSHIP":
+			return "FLAK %d [F]" % unit.flak_charges
+		"RECON":
+			return "CLOAK ACTIVE [C]" if unit.cloak_until > _mission_time \
+				else "CLOAK %d [C]" % unit.cloak_charges
+		"FRIGATE":
+			return "SURGE ACTIVE [G]" if unit.surge_until > _mission_time \
+				else "SURGE %d [G]" % unit.surge_charges
+		"DESTROYER":
+			return "SALVO %d [L]" % unit.salvo_charges
+		"CRUISER":
+			return "SIEGE ACTIVE [Y]" if unit.siege_until > _mission_time \
+				else "SIEGE %d [Y]" % unit.siege_charges
+	return ""
+
 
 # Persistent left panel — always shows all wings with HP and status.
 func _draw_hangar_panel(font: Font) -> void:
@@ -2921,11 +2920,12 @@ func _draw_hangar_panel(font: Font) -> void:
 	if row_count == 0:
 		return
 
-	const ROW_H   := 32.0
+	const ROW_H   := 40.0
 	const ROW_GAP := 4.0
-	const PANEL_W := 224.0
+	const PANEL_W := 232.0
+	const HDR_H   := 20.0
 	const PAD     := 6.0
-	var panel_h   := PAD + row_count * (ROW_H + ROW_GAP)
+	var panel_h   := HDR_H + PAD + row_count * (ROW_H + ROW_GAP)
 	var px        := 0.0
 	var py        := 44.0   # below top status bar
 
@@ -2934,47 +2934,44 @@ func _draw_hangar_panel(font: Font) -> void:
 	draw_line(Vector2(px + PANEL_W, py), Vector2(px + PANEL_W, py + panel_h),
 		C_HUD_BDR, 1.0)
 
-	var ry := py + PAD
+	# Header band — filled C_PANEL_HI + 3px accent left stripe + accent label.
+	draw_rect(Rect2(px, py, PANEL_W, HDR_H), C_PANEL_HI)
+	draw_rect(Rect2(px, py, 3.0, HDR_H), C_ACCENT)
+	draw_string(font, Vector2(px + 10.0, py + 14.0),
+		"WINGS · %d" % all_wings.size(),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
 
-	# Carrier row (always at top)
+	var ry := py + HDR_H + PAD
+
+	# Carrier row (always at top) — two-line cell, flying-state rail.
 	if carrier != null:
 		var crow := Rect2(px, ry, PANEL_W, ROW_H)
 		_hangar_row_rects[carrier.id] = crow
 		var c_sel := carrier.id == _selected_id
 		var c_hov := carrier.id == _hangar_hover_id
-		var crow_bg: Color
-		if c_sel:
-			crow_bg = Color(0.06, 0.22, 0.12)
-		elif c_hov:
-			crow_bg = Color(0.05, 0.15, 0.09)
-		else:
-			crow_bg = Color(0.04, 0.10, 0.07)
-		draw_rect(crow, crow_bg)
-		draw_rect(crow, C_HUD_BDR, false, 1.0)
-		if c_sel:
-			draw_rect(crow, C_ACCENT, false, 1.0)
+		_draw_wing_cell_frame(crow, c_sel, c_hov, true)   # carrier always "flying"
 		# Carrier icon — small square+cross (matches enemy_carrier convention)
-		var c_center := Vector2(px + 16.0, ry + 16.0)
+		var c_center := Vector2(px + 22.0, ry + 20.0)
 		draw_rect(Rect2(c_center.x - 7.0, c_center.y - 5.0, 14.0, 10.0),
 			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.18))
 		draw_rect(Rect2(c_center.x - 7.0, c_center.y - 5.0, 14.0, 10.0),
 			C_ACCENT, false, 1.2)
 		draw_line(c_center + Vector2(-9.0, 0.0), c_center + Vector2(9.0, 0.0),
 			C_ACCENT, 0.9)
-		draw_line(Vector2(px + 32.0, ry + 4.0), Vector2(px + 32.0, ry + ROW_H - 4.0),
-			C_HUD_BDR, 1.0)
-		draw_string(font, Vector2(px + 38.0, ry + 14.0), "CV1",
+		# Line 1 — bay code + type
+		draw_string(font, Vector2(px + 40.0, ry + 14.0), "CV1",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
-		draw_string(font, Vector2(px + 60.0, ry + 14.0), "CARRIER",
+		draw_string(font, Vector2(px + 64.0, ry + 14.0), "CARRIER",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-		_draw_resbar_track(px + 38.0, ry + 20.0, 90, 6, carrier.hull,
+		# Line 2 — hull bar + waypoint/hold status
+		_draw_resbar_track(px + 40.0, ry + 24.0, 120, 7, carrier.hull,
 			_pct_col(carrier.hull))
 		var wp_str: String = "WP%d" % carrier.waypoints.size() \
 			if carrier.waypoints.size() > 0 else "HOLD"
 		var wp_col := C_ACCENT if carrier.waypoints.size() > 0 else C_DIM
-		var wpx := px + PANEL_W - 6.0 - float(wp_str.length()) * 6.5
-		draw_string(font, Vector2(wpx, ry + 20.0), wp_str,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, wp_col)
+		var wp_w := font.get_string_size(wp_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		draw_string(font, Vector2(px + PANEL_W - 8.0 - wp_w, ry + 14.0), wp_str,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 9, wp_col)
 		ry += ROW_H + ROW_GAP
 
 	for unit: TUnit in all_wings:
@@ -2982,27 +2979,12 @@ func _draw_hangar_panel(font: Font) -> void:
 		_hangar_row_rects[unit.id] = row
 		var is_sel := unit.id == _selected_id
 		var is_hov := unit.id == _hangar_hover_id
-
-		# Row chrome — selected gets accent border + brighter fill
-		var row_bg: Color
-		if is_sel:
-			row_bg = Color(0.06, 0.22, 0.12)
-		elif is_hov:
-			row_bg = Color(0.05, 0.15, 0.09)
-		else:
-			row_bg = Color(0.04, 0.08, 0.06)
-		draw_rect(row, row_bg)
-		draw_rect(row, C_HUD_BDR, false, 1.0)
-		if is_sel:
-			draw_rect(row, C_ACCENT, false, 1.0)
+		_draw_wing_cell_frame(row, is_sel, is_hov, not unit.docked)
 
 		# Sprite cell — wing blip drawn nose-up (facing = -PI/2)
-		var sprite_center := Vector2(px + 16.0, ry + 16.0)
+		var sprite_center := Vector2(px + 22.0, ry + 20.0)
 		var sprite_col := C_DIM if unit.docked else C_ACCENT
 		_blip_wing(sprite_center, -PI * 0.5, unit.unit_type, sprite_col)
-		# Cell divider
-		draw_line(Vector2(px + 32.0, ry + 4.0), Vector2(px + 32.0, ry + ROW_H - 4.0),
-			C_HUD_BDR, 1.0)
 
 		# Bay code + type label (e.g. "B3 Fighter MkII")
 		var wdata: WingData = GameManager.wings[unit.wing_idx] \
@@ -3011,49 +2993,73 @@ func _draw_hangar_panel(font: Font) -> void:
 		var type_label: String = wdata.type_label() if wdata else unit.unit_type.capitalize()
 		var mk_label := _mk_suffix(wdata.model_variant if wdata else 0)
 
-		var ident_x := px + 38.0
-		# Bay code in accent
+		var ident_x := px + 40.0
+		# Line 1 — bay code (accent) + type + Mk (text/dim)
 		draw_string(font, Vector2(ident_x, ry + 14.0), bay_code,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
-		# Type + Mk in text/dim
 		var name_col := C_DIM if unit.docked else C_TEXT
-		draw_string(font, Vector2(ident_x + 22.0, ry + 14.0),
+		draw_string(font, Vector2(ident_x + 24.0, ry + 14.0),
 			"%s %s" % [type_label, mk_label],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, name_col)
 
-		# Live craft count tag — top-right of the row, e.g. "3/5"
+		# Live craft count badge — line 1 right, colour by completeness.
 		var live_count: int = _wing_craft(unit.wing_idx, 0).size()
 		var max_count: int = wdata.max_craft if wdata else maxi(live_count, 1)
 		if max_count > 1:
 			var count_str := "%d/%d" % [live_count, max_count]
 			var count_col: Color = C_TEXT if live_count == max_count \
 				else (C_WARN if live_count > 0 else C_DANGER)
-			var cx := px + PANEL_W - 6.0 - float(count_str.length()) * 6.5
-			draw_string(font, Vector2(cx, ry + 14.0), count_str,
+			var cw := font.get_string_size(count_str,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			draw_string(font, Vector2(px + PANEL_W - 8.0 - cw, ry + 14.0), count_str,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, count_col)
 
-		# HP pill — 90×6 across lower-left, mean hull across surviving craft
+		# Line 2 — HP bar + order/dock/pilot status.
 		var mean_hull: float = _wing_mean_hull(unit.wing_idx, 0) if max_count > 1 else unit.hull
-		_draw_resbar_track(ident_x, ry + 20.0, 90, 6, mean_hull, _pct_col(mean_hull))
+		_draw_resbar_track(ident_x, ry + 24.0, 120, 7, mean_hull, _pct_col(mean_hull))
 
-		# Right-side status code (3-letter order or rearm)
 		var status_str: String
 		var status_col: Color
-		if unit.docked:
+		if _wing_is_dry(unit) and not unit.docked:
+			status_str = "WINCHESTER"
+			status_col = C_DANGER
+		elif unit.docked:
 			if unit.dock_timer > 0.0:
-				status_str = "%ds" % int(ceil(unit.dock_timer))
+				status_str = "REARM %ds" % int(ceil(unit.dock_timer))
 				status_col = C_WARN
 			else:
-				status_str = "RDY"
+				status_str = "READY"
 				status_col = C_ACCENT
 		else:
 			status_str = _order_code(unit.order)
 			status_col = _order_code_col(unit.order)
-		var sx := px + PANEL_W - 6.0 - float(status_str.length()) * 6.5
-		draw_string(font, Vector2(sx, ry + 20.0), status_str,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, status_col)
+		var sw := font.get_string_size(status_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		draw_string(font, Vector2(px + PANEL_W - 8.0 - sw, ry + 14.0), status_str,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 9, status_col)
 
 		ry += ROW_H + ROW_GAP
+
+
+# Wings-panel cell chrome: fill tier + 6px left state rail (accent flying /
+# dim docked) + selected = C_PANEL_HI fill + 1.5px accent border. Hover lifts
+# the fill toward the faint-green button-hover tone.
+func _draw_wing_cell_frame(row: Rect2, selected: bool, hover: bool,
+		flying: bool) -> void:
+	var bg: Color
+	if selected:
+		bg = C_PANEL_HI
+	elif hover:
+		bg = Color(0.05, 0.14, 0.09)
+	else:
+		bg = C_PANEL
+	draw_rect(row, bg)
+	# Left state rail (6px)
+	var rail_col: Color = C_ACCENT if flying else C_DIM
+	draw_rect(Rect2(row.position.x, row.position.y, 6.0, row.size.y), rail_col)
+	if selected:
+		draw_rect(row, C_ACCENT, false, 1.5)
+	else:
+		draw_rect(row, C_HUD_BDR, false, 1.0)
 
 
 # Bay letter derived from wing class — A scouts, B fighters, C bombers, etc.
@@ -3127,14 +3133,17 @@ func _draw_docked_wing_panel(su: TUnit, font: Font) -> void:
 	var rearm_total: float = _wing_max_dock_total(su.wing_idx, 0) if wd_max > 1 \
 		else su.dock_total
 	if ready:
-		# LAUNCH button — pulsing border
+		# LAUNCH — primary action: raised fill + pulsing accent border.
 		_btn_launch_wing = Rect2(440, panel_y + 10, 400, 50)
-		var lbg  := Color(0.12, 0.28, 0.08) if _launch_wing_hover else Color(0.06, 0.16, 0.04)
-		var lbdr_a: float = 0.65 + float(abs(sin(_pulse))) * 0.35
+		var lbg  := Color(0.05, 0.14, 0.09) if _launch_wing_hover else C_PANEL_HI
+		var lbdr_a: float = 0.65 + absf(sin(_pulse)) * 0.35
 		draw_rect(_btn_launch_wing, lbg)
+		draw_rect(Rect2(_btn_launch_wing.position.x, _btn_launch_wing.position.y,
+			3.0, _btn_launch_wing.size.y), C_ACCENT)
 		draw_rect(_btn_launch_wing, Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, lbdr_a), false, 1.5)
 		var lbl := "[ LAUNCH ]"
-		var lx  := 440.0 + 200.0 - float(lbl.length()) * 5.0
+		var lw := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		var lx  := 440.0 + (400.0 - lw) * 0.5
 		draw_string(font, Vector2(lx, panel_y + 41), lbl,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 15, C_ACCENT)
 	else:
@@ -3146,8 +3155,9 @@ func _draw_docked_wing_panel(su: TUnit, font: Font) -> void:
 		_draw_hull_bar(452, panel_y + 38, 376, 10, pct, C_WARN)
 		var secs := int(ceil(rearm_left))
 		var rearm_lbl := "REARMING — %ds" % secs
-		var rlx := 640.0 - float(rearm_lbl.length()) * 4.5
-		draw_string(font, Vector2(rlx, panel_y + 28), rearm_lbl,
+		var rl_w := font.get_string_size(rearm_lbl,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		draw_string(font, Vector2(640.0 - rl_w * 0.5, panel_y + 28), rearm_lbl,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_WARN)
 
 
@@ -4474,7 +4484,11 @@ func _unload_sector() -> void:
 	_flashes.clear()
 	_explosions.clear()
 	_jump_flashes.clear()
+	_jump_fx.clear()          # hyperspace bursts — must not linger into the next sector
 	_pings.clear()
+	# War-tick feedback chips are mission-only; don't leak onto the next sector's HUD.
+	_wartick_chips.clear()
+	_wartick_pending_flips.clear()
 	# Fog of war is per-sector.
 	_last_known.clear()
 	_visible_enemy_ids.clear()
@@ -4897,7 +4911,7 @@ func _apply_strike_posture(primary: TUnit) -> void:
 			# Self-repair is DEFERRED to first contact (strike_repair_armed): on the
 			# 8x map the long approach would otherwise heal it to full before you
 			# arrive, inverting the "strike before repairs complete" fiction. Escorts
-			# orbit close (spawn within STRIKE_REPAIR_ESCORT_RANGE of the anchor).
+			# orbit close because they spawn close to the anchored primary.
 			primary.speed = 0.0
 			primary.strike_repair_armed = true
 		2:
@@ -5049,7 +5063,6 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		u.missiles  = ord[0]; u.max_missiles  = ord[0]
 		u.ammo      = ord[1]; u.max_ammo      = ord[1]
 		u.torpedoes = ord[2]; u.max_torpedoes = ord[2]
-		u.ai_state = "dock"
 		_populate_weapons(u)
 		# Copy the rolled perk flags from the template — every craft of the
 		# wing carries the same passive perks at spawn.
@@ -6257,7 +6270,6 @@ func _enemy_wing_rtb(wing: TUnit, delta: float) -> void:
 		wing.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
 		wing.dock_total  = wing.dock_timer
 		wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
-		wing.ai_state = "dock"
 	else:
 		_steer_toward(wing, parent.position, delta)
 
@@ -6314,7 +6326,6 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 			follower.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
 			follower.dock_total  = follower.dock_timer
 			follower.repair_rate = damage / follower.dock_timer if follower.dock_timer > 0.0 else 0.0
-			follower.ai_state = "dock"
 		else:
 			_steer_toward(follower, parent.position, delta)
 		return
@@ -9482,15 +9493,33 @@ func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
 	var bx := clampf(tx, 4.0, 1280.0 - bw - 4.0)
 	var by := clampf(ty, 4.0, 720.0 - bh - 4.0)
 
-	draw_rect(Rect2(bx, by, bw, bh), Color(0.02, 0.06, 0.04, 0.92))
+	draw_rect(Rect2(bx, by, bw, bh), Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.94))
 	draw_rect(Rect2(bx, by, bw, bh), accent, false, 1.0)
-	draw_line(Vector2(bx, by + lh + pad * 1.5),
-		Vector2(bx + bw, by + lh + pad * 1.5), accent, 0.8)
+	# Accent rule under the type header (board 2).
+	var rule_y := by + lh + pad * 1.5
+	draw_line(Vector2(bx, rule_y), Vector2(bx + bw, rule_y), accent, 1.0)
 
 	for i in lines.size():
-		var col := accent if i == 0 else C_TEXT
-		draw_string(font, Vector2(bx + pad, by + pad + lh * (i + 1) - 2.0),
-			lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
+		var line: String = lines[i]
+		if i == 0:
+			draw_string(font, Vector2(bx + pad, by + pad + lh - 2.0),
+				line, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, accent)
+			continue
+		# Aligned key/value columns: split a "KEY   VALUE" line on the first run
+		# of >=2 spaces so the value right-aligns to the panel edge.
+		var ly := by + pad + lh * (i + 1) - 2.0
+		var sp_idx := line.find("  ")
+		if sp_idx > 0:
+			var key := line.substr(0, sp_idx).strip_edges(false, true)
+			var val := line.substr(sp_idx).strip_edges(true, false)
+			draw_string(font, Vector2(bx + pad, ly), key,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+			var vw := font.get_string_size(val, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			draw_string(font, Vector2(bx + bw - pad - vw, ly), val,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
+		else:
+			draw_string(font, Vector2(bx + pad, ly), line,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
 
 	draw_circle(sp, 3.5, accent)
 
@@ -9516,34 +9545,81 @@ func _draw_resbar_track(x: float, y: float, w: float, h: float,
 # button styling so the whole cluster reads uniformly.
 func _draw_ctx_button(font: Font, rect: Rect2, label: String, hint: String,
 		enabled: bool, hover: bool) -> void:
+	# Disabled buttons keep their reason inline (the hint) so a gated action
+	# reads "DOCK AT BASE" rather than just dimming. See UI.html § Components.
+	if enabled:
+		_draw_button_state(font, rect, label, hover, false)
+	else:
+		_draw_button_disabled(font, rect, label, hint)
+
+
+# Shared BUTTON-STATE recipe (UI.html § Components):
+#   idle   = C_PANEL fill + 1px C_HUD_BDR border
+#   hover  = faint green fill + 1px C_ACCENT border
+#   active = C_PANEL_HI fill + 3px C_ACCENT left stripe + 1.5px C_ACCENT border
+# State is never signalled by alpha alone. `tint` recolours the active/idle
+# accent (e.g. C_DANGER for RETREAT, C_PRIMARY) — defaults to C_ACCENT.
+func _draw_button_state(font: Font, rect: Rect2, label: String,
+		hover: bool, active: bool, size: int = 9,
+		tint: Color = C_ACCENT) -> void:
 	var bg: Color
 	var bdr: Color
-	var txt: Color
-	if enabled:
-		bg = Color(0.04, 0.16, 0.10) if hover else Color(0.02, 0.10, 0.06)
-		bdr = C_ACCENT
-		txt = C_ACCENT
+	var bw: float
+	if active:
+		bg = C_PANEL_HI
+		bdr = tint
+		bw = 1.5
+	elif hover:
+		bg = Color(0.05, 0.14, 0.09)
+		bdr = tint
+		bw = 1.0
 	else:
-		bg = Color(0.06, 0.06, 0.08)
-		bdr = Color(0.20, 0.28, 0.24)
-		txt = C_DIM
+		bg = C_PANEL
+		bdr = C_HUD_BDR
+		bw = 1.0
 	draw_rect(rect, bg)
-	draw_rect(rect, bdr, false, 1.0)
-	var lbl := label if enabled else hint
-	var lbl_w := float(lbl.length()) * 5.0
+	if active:
+		draw_rect(Rect2(rect.position.x, rect.position.y, 3.0, rect.size.y), tint)
+	draw_rect(rect, bdr, false, bw)
+	var lbl_w := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	draw_string(font, Vector2(rect.position.x + (rect.size.x - lbl_w) * 0.5,
-		rect.position.y + 14), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, txt)
+		rect.position.y + rect.size.y * 0.5 + size * 0.35),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, size, tint)
+
+
+# Disabled button: darker fill + dim border + the reason hint in C_DIM, on a
+# second line when the rect is tall enough to host one.
+func _draw_button_disabled(font: Font, rect: Rect2, label: String,
+		hint: String, size: int = 9) -> void:
+	draw_rect(rect, Color(0.024, 0.043, 0.063))
+	draw_rect(rect, Color(0.10, 0.16, 0.13), false, 1.0)
+	if hint != "" and rect.size.y >= 26.0:
+		var lw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+		draw_string(font, Vector2(rect.position.x + (rect.size.x - lw) * 0.5,
+			rect.position.y + rect.size.y * 0.5 - 1.0),
+			label, HORIZONTAL_ALIGNMENT_LEFT, -1, size, C_DIM)
+		var hw := font.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 7).x
+		draw_string(font, Vector2(rect.position.x + (rect.size.x - hw) * 0.5,
+			rect.position.y + rect.size.y - 4.0),
+			hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 7, Color(0.23, 0.31, 0.28))
+	else:
+		var lbl := hint if hint != "" else label
+		var lbl_w := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+		draw_string(font, Vector2(rect.position.x + (rect.size.x - lbl_w) * 0.5,
+			rect.position.y + rect.size.y * 0.5 + size * 0.35),
+			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, size, C_DIM)
 
 
 func _draw_resbar(font: Font, x: float, y: float, label: String,
 		pct: float, col: Color) -> void:
+	# Compact resbar for the OPS cluster: [LABEL][60 × 8 track][pct%], ~120 px.
 	draw_string(font, Vector2(x, y + 8), label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-	var tx := x + 38.0
-	_draw_resbar_track(tx, y + 1, 120, 8, pct, col)
-	draw_string(font, Vector2(tx + 124, y + 8),
+	var tx := x + 34.0
+	_draw_resbar_track(tx, y + 1, 60, 8, pct, col)
+	draw_string(font, Vector2(tx + 64, y + 8),
 		"%d%%" % int(round(pct * 100.0)),
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_TEXT)
 
 
 # Order rosette geometry (§16)
@@ -9601,11 +9677,13 @@ func _draw_rosette(font: Font, wing: TUnit) -> void:
 			var ang: float = lerp(a1, a0, t)
 			pts.append(c + Vector2(cos(ang), sin(ang)) * ROSETTE_R_IN)
 		var hi: bool = (i == _rosette_hover)
-		var fill: Color = Color(0.10, 0.38, 0.22, 0.65) if hi \
+		# Hover slice lifts toward C_SELECT (UI.html board 2); idle stays a
+		# faint panel-green wedge.
+		var fill: Color = Color(C_SELECT.r, C_SELECT.g, C_SELECT.b, 0.28) if hi \
 			else Color(0.06, 0.22, 0.12, 0.55)
 		draw_colored_polygon(pts, fill)
 		pts.append(pts[0])
-		draw_polyline(pts, C_ACCENT, 1.0)
+		draw_polyline(pts, C_SELECT if hi else C_ACCENT, 1.4 if hi else 1.0)
 
 		# Glyph at radial midpoint
 		var mid_a: float = _rosette_slice_angle(i)
@@ -9618,7 +9696,7 @@ func _draw_rosette(font: Font, wing: TUnit) -> void:
 		var lab: String = ROSETTE_LABELS[i]
 		var l_size := font.get_string_size(lab,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
-		var l_col: Color = Color(0.28, 1.0, 0.55) if hi else C_FRIENDLY
+		var l_col: Color = C_SELECT if hi else C_FRIENDLY
 		draw_string(font, lp - Vector2(l_size.x * 0.5, -3.5),
 			lab, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, l_col)
 
@@ -9762,8 +9840,19 @@ func _draw_minimap(font: Font) -> void:
 	var vh  := ((vb.y - vt.y) / WORLD_H) * MM_H
 	draw_rect(Rect2(vx, vy, vw, vh), Color(1, 1, 1, 0.18), false, 0.8)
 
-	draw_string(font, Vector2(MM_X + 2, MM_Y - 3), "MAP",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+	# Corner reticle — two 1px C_ACCENT L-brackets framing the instrument.
+	var br_len := 10.0
+	draw_line(Vector2(MM_X, MM_Y + br_len), Vector2(MM_X, MM_Y), C_ACCENT, 1.0)
+	draw_line(Vector2(MM_X, MM_Y), Vector2(MM_X + br_len, MM_Y), C_ACCENT, 1.0)
+	draw_line(Vector2(MM_X + MM_W - br_len, MM_Y + MM_H),
+		Vector2(MM_X + MM_W, MM_Y + MM_H), C_ACCENT, 1.0)
+	draw_line(Vector2(MM_X + MM_W, MM_Y + MM_H),
+		Vector2(MM_X + MM_W, MM_Y + MM_H - br_len), C_ACCENT, 1.0)
+
+	# MAP header tab — filled C_PANEL_HI patch top-left with accent label.
+	draw_rect(Rect2(MM_X, MM_Y, 40.0, 14.0), C_PANEL_HI)
+	draw_string(font, Vector2(MM_X + 6.0, MM_Y + 11.0), "MAP",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
 
 
 # ---------------------------------------------------------------------------
@@ -10531,9 +10620,8 @@ func close_overlay() -> void:
 # + close, and CLOSE/dismissed → close_overlay. No scene transition — the player
 # flies to the designated target via travel jump points.
 #
-# BaseScreen is RETIRED by this overlay: mission designation no longer routes
-# through State.BASE → BRIEFING. BaseScreen.tscn/gd are left in the tree but
-# unused by the gameplay loop; final removal is a later cleanup pass.
+# StrategicOverlay replaced the old BaseScreen as the mission-designation
+# surface (the pre-hub BASE → BRIEFING scene chain was removed).
 const StrategicOverlayScene = preload("res://scripts/ui/StrategicOverlay.gd")
 const DrydockOverlayScene = preload("res://scripts/ui/DrydockOverlay.gd")
 
@@ -10875,23 +10963,36 @@ func _draw_wartick_chips(font: Font) -> void:
 	if _wartick_chips.is_empty():
 		return
 	var y := 102.0   # below the general-notification chip band (76..98)
-	for chip in _wartick_chips:
+	# Visible cap: show the most-recent WARTICK_CHIP_VISIBLE chips, then roll the
+	# remainder into a single "+N MORE" chip so the stack can't run off-screen.
+	var total: int = _wartick_chips.size()
+	var visible: int = mini(total, WARTICK_CHIP_VISIBLE)
+	var start: int = total - visible
+	for ci in range(start, total):
+		var chip: Dictionary = _wartick_chips[ci]
 		var a: float = clampf(float(chip["ttl"]) / float(chip["life"]), 0.0, 1.0)
 		var col: Color = chip["col"]
 		var msg: String = chip["msg"]
-		var size := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-		var w := size.x + 30.0
-		var x := 640.0 - w * 0.5
-		draw_rect(Rect2(x, y, w, 20),
-			Color(0.04, 0.06, 0.10, 0.82 * a))
-		draw_rect(Rect2(x, y, w, 20),
-			Color(col.r, col.g, col.b, a), false, 1.0)
-		draw_line(Vector2(x, y), Vector2(x, y + 20),
-			Color(col.r, col.g, col.b, a), 2.0)
-		draw_string(font, Vector2(x + 16, y + 14),
-			msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
-			Color(col.r, col.g, col.b, a))
+		_draw_chip(font, Vector2(640.0, y), msg, col, a, 12)
 		y += 24.0
+	if total > visible:
+		var more := "+%d MORE" % (total - visible)
+		_draw_chip(font, Vector2(640.0, y), more, C_DIM, 1.0, 11)
+
+
+# Shared chip primitive — slab + 3px left accent stripe + centred label.
+# `center_x` is the chip's horizontal centre; `y` its top.
+func _draw_chip(font: Font, top_center: Vector2, msg: String, col: Color,
+		a: float, size: int) -> void:
+	var sz := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, size)
+	var w := sz.x + 30.0
+	var x := top_center.x - w * 0.5
+	var y := top_center.y
+	draw_rect(Rect2(x, y, w, 20), Color(0.039, 0.086, 0.125, 0.88 * a))
+	draw_rect(Rect2(x, y, w, 20), Color(col.r, col.g, col.b, a), false, 1.0)
+	draw_rect(Rect2(x, y, 3.0, 20), Color(col.r, col.g, col.b, a))
+	draw_string(font, Vector2(x + 16, y + 14), msg,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(col.r, col.g, col.b, a))
 
 
 # ---------------------------------------------------------------------------

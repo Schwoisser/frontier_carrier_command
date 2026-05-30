@@ -6,7 +6,6 @@ func _init() -> void:
 
 
 func run() -> void:
-	_test_ticks_for_damage()
 	_test_evaluate_flip()
 	_test_recompute_supply_tier()
 	_test_apply_mission_kills()
@@ -27,20 +26,6 @@ func _make_sectors(controls: Array) -> Array:
 		s.control = c
 		result.append(s)
 	return result
-
-
-func _test_ticks_for_damage() -> void:
-	# Uses static logic — instantiate directly without autoload
-	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
-	eq("hull 1.0 = 1 tick",  wsm.ticks_for_damage(1.0), 1)
-	eq("hull 0.9 = 1 tick",  wsm.ticks_for_damage(0.9), 1)
-	eq("hull 0.89 = 2 ticks", wsm.ticks_for_damage(0.89), 2)
-	eq("hull 0.6 = 2 ticks",  wsm.ticks_for_damage(0.6), 2)
-	eq("hull 0.59 = 4 ticks", wsm.ticks_for_damage(0.59), 4)
-	eq("hull 0.3 = 4 ticks",  wsm.ticks_for_damage(0.3), 4)
-	eq("hull 0.29 = 7 ticks", wsm.ticks_for_damage(0.29), 7)
-	eq("hull 0.0 = 7 ticks",  wsm.ticks_for_damage(0.0), 7)
-	wsm.free()
 
 
 func _test_evaluate_flip() -> void:

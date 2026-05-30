@@ -42,10 +42,9 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | *(overlay)* | `DrydockOverlay.gd` | In-tactical carrier-repair overlay (repair costs war ticks via `ticks_for_repair`) |
 | *(overlay)* | `LoadoutScreen.gd` | Hosted overlay — wing selection (DEPLOY/RESERVE/STANDBY), bay budget, UPGRADE tab; emits `closed(launched)` |
 | *(overlay)* | `DebriefScreen.gd` | Hosted overlay — mission debrief and war update; emits `dismissed` (refit/shop lives in LoadoutScreen) |
-| `BaseScreen.tscn` | `BaseScreen.gd` | RETIRED from flow — replaced by StrategicOverlay (file left in place) |
-| `BriefingScreen.tscn` | `BriefingScreen.gd` | RETIRED from flow — mission designation now on StrategicOverlay (file left in place) |
-| `JumpTransition.tscn` | `JumpTransition.gd` | RETIRED from flow — kept only as optional opening animation; in-sector jumps use a TTL FX transient (`JUMP_FX_LIFE`) |
 | *(node)* | `WarMapDisplay.gd` | Reusable war map renderer (used by StrategicOverlay) |
+
+> The old scene-chain screens (`BaseScreen`, `BriefingScreen`, `JumpTransition`) were **deleted** in the dead-flow cleanup — `GameManager.State` is now just `{ MENU, TACTICAL }`; loadout/shop/drydock/debrief are in-tactical overlays, and in-sector jumps use the `JUMP_FX_LIFE` TTL transient.
 
 ## Data Classes
 

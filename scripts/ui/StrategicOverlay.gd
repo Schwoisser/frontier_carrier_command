@@ -43,10 +43,15 @@ const C_DIM        := Color(0.35, 0.52, 0.43)
 const C_ACCENT     := Color(0.22, 0.92, 0.48)
 const C_WARN       := Color(0.92, 0.82, 0.12)
 const C_DANGER     := Color(0.92, 0.22, 0.22)
+const C_PRIMARY    := Color(1.00, 0.70, 0.10)   # mission-target accent (orange)
 const C_BTN_IDLE   := Color(0.06, 0.22, 0.14)
 const C_BTN_HOVER  := Color(0.10, 0.38, 0.22)
 const C_BTN_BORDER := Color(0.22, 0.88, 0.48)
 const C_BTN_TEXT   := Color(0.28, 1.00, 0.55)
+# Elevation-fill + intel tokens (board palette additions — draw-trivial tints).
+const C_PANEL      := Color(0.039, 0.086, 0.125)
+const C_PANEL_HI   := Color(0.071, 0.133, 0.184)
+const C_INTEL      := Color(0.310, 0.769, 0.878)
 
 var _map: WarMapDisplay
 var _mission_options: Array[MissionData] = []
@@ -106,8 +111,8 @@ func _regenerate_candidates() -> void:
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 
-	# Side panel background
-	draw_rect(Rect2(PANEL_X - 6, 0, PANEL_W + 6, SCREEN_H), C_BG)
+	# Side panel background — C_PANEL elevation tier over the world scrim.
+	draw_rect(Rect2(PANEL_X - 6, 0, PANEL_W + 6, SCREEN_H), C_PANEL)
 	draw_line(Vector2(PANEL_X - 6, 0), Vector2(PANEL_X - 6, SCREEN_H), C_BORDER, 2.0)
 
 	var px := PANEL_X - 4
@@ -139,8 +144,16 @@ func _draw() -> void:
 	var loc_h := 40.0
 	UIChrome.draw_panel_chrome(self, px, y, pw, loc_h)
 	UIChrome.draw_kv_band(self, px, y, pw, "LOCATION", C_ACCENT)
-	var cur_name := _sector_name(GameManager.current_sector_idx)
-	UIChrome.draw_stat_line(self, font, px, y + 22.0, pw, "SECTOR", cur_name, C_ACCENT)
+	var cur_idx := GameManager.current_sector_idx
+	var cur_name := _sector_name(cur_idx)
+	var cur_label := cur_name
+	var loc_col := C_ACCENT
+	var sectors_arr: Array = WarStateManager.sectors
+	if cur_idx >= 0 and cur_idx < sectors_arr.size():
+		var cs: SectorData = sectors_arr[cur_idx]
+		cur_label = "%s (%s)" % [cur_name, cs.control_label()]
+		loc_col = _control_color(cs.control)
+	UIChrome.draw_stat_line(self, font, px, y + 22.0, pw, "SECTOR", cur_label, loc_col)
 	y += loc_h + 6
 
 	# ── MISSION OPTIONS ───────────────────────────────────────────────────
@@ -154,9 +167,9 @@ func _draw() -> void:
 	# Persists the campaign and exits to MainMenu. Warn-tinted so it reads as
 	# a session exit, not an in-overlay dismiss like CLOSE.
 	_btn_quit = Rect2(PANEL_X, SCREEN_H - 62, PANEL_W - 4, 24)
-	var q_bg: Color  = Color(0.14, 0.12, 0.03, 0.9) if _btn_quit_hover else Color(0.07, 0.07, 0.04, 0.85)
-	var q_bdr: Color = C_WARN if _btn_quit_hover else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.45)
-	var q_text: Color = C_WARN if _btn_quit_hover else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.8)
+	var q_bg: Color  = Color(0.14, 0.12, 0.03, 0.9) if _btn_quit_hover else C_PANEL_HI
+	var q_bdr: Color = C_WARN if _btn_quit_hover else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.55)
+	var q_text: Color = C_WARN if _btn_quit_hover else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.85)
 	draw_rect(_btn_quit, q_bg)
 	draw_rect(_btn_quit, q_bdr, false, 1.0)
 	draw_rect(Rect2(_btn_quit.position.x, _btn_quit.position.y, 2.0, _btn_quit.size.y), q_bdr)
@@ -191,9 +204,9 @@ func _draw() -> void:
 		dg_bdr = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, 0.6)
 		dg_text = C_ACCENT
 	draw_rect(_btn_designate, dg_bg)
-	draw_rect(_btn_designate, dg_bdr, false, 1.0)
+	draw_rect(_btn_designate, dg_bdr, false, 1.5 if have_pick else 1.0)
 	draw_rect(Rect2(_btn_designate.position.x, _btn_designate.position.y,
-		2.0, _btn_designate.size.y), dg_bdr)
+		3.0, _btn_designate.size.y), dg_bdr)
 	var dg_lbl := "[ DESIGNATE ► ]"
 	var dg_size := font.get_string_size(dg_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 	draw_string(font, Vector2(
@@ -201,8 +214,8 @@ func _draw() -> void:
 			SCREEN_H - 14),
 		dg_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, dg_text)
 
-	# CLOSE — neutral
-	var cl_bg: Color  = Color(0.06, 0.10, 0.08, 0.85) if _btn_close_hover else Color(0.04, 0.07, 0.06, 0.85)
+	# CLOSE — neutral idle button (C_PANEL idle / C_PANEL_HI hover)
+	var cl_bg: Color  = C_PANEL_HI if _btn_close_hover else C_PANEL
 	var cl_bdr: Color = C_DIM if _btn_close_hover else C_BORDER
 	var cl_text: Color = C_TEXT if _btn_close_hover else C_DIM
 	draw_rect(_btn_close, cl_bg)
@@ -236,51 +249,63 @@ func _draw_mission_options(y: float, font: Font) -> float:
 
 		var is_sel := (i == _selected_idx)
 		var is_hov := (i == _hover_card_idx)
+		# A candidate targeting an enemy sector we have no intel on reads as
+		# recon-locked: dashed-border card + centred REQUIRES RECON (purely a
+		# visual cue — selection / designation still work).
+		var recon_locked := not s.enemy_intel_visible()
 
-		var card_bg: Color
+		# ── Card fill + border — three-state ladder ──────────────────────────
 		if is_sel:
-			card_bg = Color(0.06, 0.14, 0.09)
-		elif is_hov:
-			card_bg = Color(0.05, 0.10, 0.07)
+			draw_rect(rect, C_PANEL_HI)
 		else:
-			card_bg = Color(0.03, 0.06, 0.05)
-		draw_rect(rect, card_bg)
+			draw_rect(rect, C_PANEL)
 
-		var bdr_col: Color
-		if is_sel:
-			var pa: float = 0.55 + abs(sin(_pulse)) * 0.35
-			bdr_col = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, pa)
+		if recon_locked and not is_sel:
+			# Dashed dim border signals "scout this first".
+			_dashed_rect(rect, C_DIM if not is_hov else C_ACCENT, 4.0, 3.0)
+		elif is_sel:
+			draw_rect(rect, C_ACCENT, false, 1.5)
+			# 3 px accent left stripe.
+			draw_rect(Rect2(rect.position.x, rect.position.y, 3.0, rect.size.y), C_ACCENT)
 		elif is_hov:
-			bdr_col = C_HEADER
+			draw_rect(rect, C_ACCENT, false, 1.0)
 		else:
-			bdr_col = C_BORDER
-		draw_rect(rect, bdr_col, false, 1.2 if is_sel else 1.0)
+			draw_rect(rect, C_BORDER, false, 1.0)
 
-		draw_rect(Rect2(rect.position.x, rect.position.y, 2.0, rect.size.y),
-			C_BTN_BORDER if is_sel else C_BORDER)
+		var text_alpha: float = 1.0 if (is_sel or is_hov) else 0.78
 
-		var text_alpha: float = 1.0 if is_sel else 0.65
+		if recon_locked:
+			# Type label dimmed + centred REQUIRES RECON, no detail rows.
+			MissionBadge.draw(self, Vector2(rect.position.x + 18, rect.position.y + 14),
+				m.mission_type, m.threat_level, 0.55)
+			draw_string(font, Vector2(rect.position.x + 36, rect.position.y + 18),
+				m.type_label(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_DIM)
+			var rl := "REQUIRES RECON"
+			var rl_sz := font.get_string_size(rl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
+			draw_string(font, Vector2(
+					rect.position.x + (rect.size.x - rl_sz.x) * 0.5,
+					rect.position.y + 44),
+				rl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_WARN)
+			y += card_h + gap
+			continue
 
-		# Row 1: badge + mission type label + threat badge (right)
-		MissionBadge.draw(self, Vector2(rect.position.x + 16, rect.position.y + 14),
+		# Row 1: badge + mission type label + threat PILL (right)
+		MissionBadge.draw(self, Vector2(rect.position.x + 18, rect.position.y + 14),
 			m.mission_type, m.threat_level, 0.55)
-		var type_col := Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, text_alpha)
-		draw_string(font, Vector2(rect.position.x + 34, rect.position.y + 17),
+		var type_col: Color
+		if m.is_critical:
+			type_col = Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, text_alpha)
+		else:
+			type_col = Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, text_alpha) if is_sel \
+				else Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, text_alpha)
+		draw_string(font, Vector2(rect.position.x + 36, rect.position.y + 18),
 			m.type_label(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, type_col)
-		var thr_col := _threat_col(m.threat_level)
-		thr_col.a = text_alpha
-		var thr_size := font.get_string_size(m.threat_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
-		var thr_w := thr_size.x + 12.0
-		var thr_x := rect.position.x + rect.size.x - 8.0 - thr_w
-		var thr_rect := Rect2(thr_x, rect.position.y + 6, thr_w, 14)
-		draw_rect(thr_rect, Color(thr_col.r, thr_col.g, thr_col.b, 0.10))
-		draw_rect(thr_rect, thr_col, false, 1.0)
-		draw_string(font, Vector2(thr_x + 6, rect.position.y + 16),
-			m.threat_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, thr_col)
+		_draw_pill(font, rect.position.x + rect.size.x - 8.0, rect.position.y + 14.0,
+			m.threat_level, _threat_col(m.threat_level))
 
 		# Row 2: sector name (left) + difficulty + hop count (right)
 		var sec_col := Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, text_alpha)
-		draw_string(font, Vector2(rect.position.x + 12, rect.position.y + 34),
+		draw_string(font, Vector2(rect.position.x + 12, rect.position.y + 36),
 			s.sector_name, HORIZONTAL_ALIGNMENT_LEFT, pw - 130, 10, sec_col)
 		var hops := _hops_to(m.target_sector_idx)
 		var meta := "DIFF %d/5" % m.difficulty
@@ -290,12 +315,12 @@ func _draw_mission_options(y: float, font: Font) -> float:
 		dc.a = text_alpha
 		var d_size := font.get_string_size(meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
 		draw_string(font, Vector2(rect.position.x + rect.size.x - 12 - d_size.x,
-			rect.position.y + 34), meta,
+			rect.position.y + 36), meta,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 9, dc)
 
 		# Row 3: one-line objective (truncated)
 		var obj_col := Color(C_DIM.r, C_DIM.g, C_DIM.b, text_alpha)
-		draw_string(font, Vector2(rect.position.x + 12, rect.position.y + 49),
+		draw_string(font, Vector2(rect.position.x + 12, rect.position.y + 50),
 			m.primary_objective, HORIZONTAL_ALIGNMENT_LEFT, pw - 24, 9, obj_col)
 
 		y += card_h + gap
@@ -325,34 +350,27 @@ func _draw_sector_intel(y: float, font: Font) -> float:
 	var panel_h := 144.0
 
 	UIChrome.draw_panel_chrome(self, px, y, pw, panel_h)
-	UIChrome.draw_kv_band(self, px, y, pw, "SECTOR INTEL", C_ACCENT)
+	UIChrome.draw_kv_band(self, px, y, pw, "SECTOR INTEL — %s" % s.sector_name, C_ACCENT)
 
-	# Row 1: sector name (left) + scan-status pill (right)
+	# Row 1: control · strategic value (left) + scan / REVEALED pill (right)
 	var row_y := y + 32.0
-	draw_string(font, Vector2(px + 12, row_y),
-		s.sector_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
-	var pill := "SCANNED" if s.scanned else "NO INTEL"
-	var pill_col: Color = C_ACCENT if s.scanned else C_WARN
-	if not s.scanned and s.control == SectorData.SectorControl.ENEMY:
-		pill_col = C_DANGER
-	var pill_size := font.get_string_size(pill, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
-	var pill_w := pill_size.x + 12.0
-	var pill_x: float = px + pw - 12.0 - pill_w
-	var pill_rect := Rect2(pill_x, row_y - 10.0, pill_w, 14.0)
-	draw_rect(pill_rect, Color(pill_col.r, pill_col.g, pill_col.b, 0.10))
-	draw_rect(pill_rect, pill_col, false, 1.0)
-	draw_string(font, Vector2(pill_x + 6.0, row_y),
-		pill, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pill_col)
-
-	# Row 2: control · strategic value
-	row_y += 14.0
 	var ctrl_col: Color = _control_color(s.control)
 	draw_string(font, Vector2(px + 12, row_y),
 		"%s · SV %d" % [s.control_label(), s.strategic_value],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ctrl_col)
+	# A live intel-reveal (RECON / SWEEP reward) shows a cyan [ REVEALED ] pill;
+	# otherwise the scan-status pill (SCANNED / NO INTEL).
+	if WarStateManager.is_sector_intel_revealed(idx):
+		_draw_pill(font, px + pw - 12.0, row_y - 4.0, "REVEALED", C_INTEL)
+	else:
+		var pill := "SCANNED" if s.scanned else "NO INTEL"
+		var pill_col: Color = C_ACCENT if s.scanned else C_WARN
+		if not s.scanned and s.control == SectorData.SectorControl.ENEMY:
+			pill_col = C_DANGER
+		_draw_pill(font, px + pw - 12.0, row_y - 4.0, pill, pill_col)
 
-	# Row 3: column headers
-	row_y += 16.0
+	# Row 2: explicit FRIENDLY / ENEMY column heads + 1 px divider
+	row_y += 18.0
 	var col_w: float = (pw - 24.0) * 0.5
 	var col_friendly_x: float = px + 12.0
 	var col_enemy_x: float = px + 12.0 + col_w
@@ -360,51 +378,63 @@ func _draw_sector_intel(y: float, font: Font) -> float:
 		"FRIENDLY", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
 	draw_string(font, Vector2(col_enemy_x, row_y),
 		"ENEMY", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DANGER)
+
+	# Zebra fleet rows — alternating C_PANEL / C_PANEL_HI fill per class.
+	var rows_top := row_y + 6.0
+	var row_h := 16.0
+	var rows_w: float = pw - 24.0
+	var intel := s.enemy_intel_visible()
+	for i in FLEET_CLASSES.size():
+		var key: String = FLEET_CLASSES[i][0]
+		var ry: float = rows_top + float(i) * row_h
+		var zebra: Color = C_PANEL_HI if (i % 2 == 0) else C_PANEL
+		draw_rect(Rect2(px + 8.0, ry, rows_w + 8.0, row_h), zebra)
+		var label_y := ry + 12.0
+		# Class label (left of the friendly column).
+		draw_string(font, Vector2(col_friendly_x, label_y),
+			key.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		# Friendly count (right-aligned within the friendly column).
+		var f_count: int = int(s.friendly_fleet.get(key, 0))
+		_draw_fleet_count(font, col_enemy_x - 14.0, label_y, f_count,
+			C_TEXT if f_count > 0 else C_DIM)
+		# Enemy count (right-aligned at the panel edge) — gated by intel.
+		if intel:
+			var e_count: int = int(s.enemy_fleet.get(key, 0))
+			var e_col: Color = C_TEXT if e_count > 0 else C_DIM
+			if key == "carriers" and e_count > 0:
+				e_col = C_PRIMARY
+			_draw_fleet_count(font, px + pw - 12.0, label_y, e_count, e_col)
+		else:
+			_draw_fleet_count(font, px + pw - 12.0, label_y, -1, C_DIM)
+
+	# 1 px divider between the two count columns.
 	draw_line(
-		Vector2(col_enemy_x - 6.0, row_y - 10.0),
-		Vector2(col_enemy_x - 6.0, row_y + 70.0),
+		Vector2(col_enemy_x - 6.0, row_y - 8.0),
+		Vector2(col_enemy_x - 6.0, rows_top + FLEET_CLASSES.size() * row_h),
 		C_BORDER, 1.0)
 
-	# Rows 4–8: per-class fleet rosters
-	row_y += 12.0
-	if s.enemy_intel_visible():
-		_draw_fleet_column(font, col_friendly_x, row_y, s.friendly_fleet, C_TEXT)
-		_draw_fleet_column(font, col_enemy_x,    row_y, s.enemy_fleet,    C_TEXT)
-	else:
-		_draw_fleet_column(font, col_friendly_x, row_y, s.friendly_fleet, C_TEXT)
-		_draw_recon_required(col_enemy_x, row_y, col_w - 12.0, font)
+	# REQUIRES RECON banner across the enemy column when there's no intel.
+	if not intel:
+		var box := Rect2(col_enemy_x + 6.0, rows_top,
+			col_w - 18.0, FLEET_CLASSES.size() * row_h - 2.0)
+		_dashed_rect(box, C_WARN, 4.0, 3.0)
+		var msg := "REQUIRES RECON"
+		var sz := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+		draw_string(font, Vector2(box.position.x + (box.size.x - sz.x) * 0.5,
+			box.position.y + box.size.y * 0.5 + 3.0),
+			msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_WARN)
 
 	return y + panel_h + 6.0
 
 
-func _draw_fleet_column(font: Font, x: float, y_top: float,
-		fleet: Dictionary, value_col: Color) -> void:
-	var row_h := 14.0
-	for i in FLEET_CLASSES.size():
-		var key: String = FLEET_CLASSES[i][0]
-		var glyph: String = FLEET_CLASSES[i][1]
-		var count: int = int(fleet.get(key, 0))
-		var ry: float = y_top + float(i) * row_h
-		var badge := Rect2(x, ry - 10.0, 14.0, 12.0)
-		var glyph_col: Color = C_DIM if count == 0 else value_col
-		draw_rect(badge, Color(glyph_col.r, glyph_col.g, glyph_col.b, 0.10))
-		draw_rect(badge, glyph_col, false, 0.9)
-		draw_string(font, Vector2(x + 4.0, ry),
-			glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, glyph_col)
-		var label: String = "—" if count == 0 else str(count)
-		var lbl_col: Color = C_DIM if count == 0 else value_col
-		draw_string(font, Vector2(x + 22.0, ry),
-			label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, lbl_col)
-
-
-func _draw_recon_required(x: float, y_top: float, w: float, font: Font) -> void:
-	var box := Rect2(x, y_top - 8.0, w, 5.0 * 14.0 - 4.0)
-	_dashed_rect(box, C_WARN, 3.0, 3.0)
-	var msg := "REQUIRES RECON"
-	var sz := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
-	draw_string(font, Vector2(box.position.x + (box.size.x - sz.x) * 0.5,
-		box.position.y + box.size.y * 0.5 + 3.0),
-		msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_WARN)
+# Right-aligned fleet count at right_x. A negative count renders as a dim "·"
+# placeholder (used for the intel-gated enemy column).
+func _draw_fleet_count(font: Font, right_x: float, baseline_y: float,
+		count: int, col: Color) -> void:
+	var label: String = "·" if count < 0 else ("—" if count == 0 else str(count))
+	var sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
+	draw_string(font, Vector2(right_x - sz.x, baseline_y),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
 
 
 func _dashed_rect(r: Rect2, col: Color, dash: float, gap: float) -> void:
@@ -432,6 +462,29 @@ func _dashed_line(a: Vector2, b: Vector2, col: Color,
 			draw_line(a + dir * t, a + dir * minf(t + seg, total), col, width)
 		t += seg
 		on = !on
+
+
+# Stroked-capsule PILL — 1 px outline tinted by the semantic colour, a faint
+# fill of the same hue, and a centred label at size 9. Right-anchored at
+# (right_x, mid_y); returns the pill's left edge so callers can chain pills.
+func _draw_pill(font: Font, right_x: float, mid_y: float,
+		label: String, col: Color) -> float:
+	var sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+	var pw := sz.x + 14.0
+	var ph := 15.0
+	var x := right_x - pw
+	var y := mid_y - ph * 0.5
+	var rect := Rect2(x, y, pw, ph)
+	draw_rect(rect, Color(col.r, col.g, col.b, 0.10))
+	# Stadium caps — two arcs + a connecting body rect read as a capsule.
+	var rad := ph * 0.5
+	draw_arc(Vector2(x + rad, mid_y), rad, PI * 0.5, PI * 1.5, 10, col, 1.0)
+	draw_arc(Vector2(x + pw - rad, mid_y), rad, -PI * 0.5, PI * 0.5, 10, col, 1.0)
+	draw_line(Vector2(x + rad, y), Vector2(x + pw - rad, y), col, 1.0)
+	draw_line(Vector2(x + rad, y + ph), Vector2(x + pw - rad, y + ph), col, 1.0)
+	draw_string(font, Vector2(x + (pw - sz.x) * 0.5, mid_y + 3.0),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col)
+	return x
 
 
 # ---------------------------------------------------------------------------

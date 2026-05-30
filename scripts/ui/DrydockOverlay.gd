@@ -33,6 +33,11 @@ const C_BTN_HOVER  := Color(0.10, 0.38, 0.22)
 const C_BTN_BORDER := Color(0.22, 0.88, 0.48)
 const C_BTN_TEXT   := Color(0.28, 1.00, 0.55)
 
+# §UI-pass elevation + intel tokens (procedural fill tiers — no shadows).
+const C_PANEL      := Color(0.039, 0.086, 0.125)
+const C_PANEL_HI   := Color(0.071, 0.133, 0.184)
+const C_INTEL      := Color(0.310, 0.769, 0.878)
+
 # Discrete repair targets the player can pick from. Mirrors
 # TacticalView.DRYDOCK_TARGETS; options at or below current hull render as
 # already-satisfied and are not selectable.
@@ -91,39 +96,35 @@ func _pct_col(p: float) -> Color:
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 
-	# Centred panel.
+	# Centred panel — C_PANEL fill + corner reticles + header band.
 	var px := (SCREEN_W - PANEL_W) * 0.5
 	var py := (SCREEN_H - PANEL_H) * 0.5
-	draw_rect(Rect2(px, py, PANEL_W, PANEL_H), C_BG)
-	UIChrome.draw_panel_chrome(self, px, py, PANEL_W, PANEL_H)
-	UIChrome.draw_kv_band(self, px, py, PANEL_W, "DRYDOCK — HULL REPAIR", C_ACCENT)
+	draw_rect(Rect2(px, py, PANEL_W, PANEL_H), C_PANEL)
+	draw_rect(Rect2(px, py, PANEL_W, PANEL_H), C_BORDER, false, 1.0)
+	_draw_corner_reticles(px, py, PANEL_W, PANEL_H)
+	_draw_header_band(font, px, py, PANEL_W, "DRYDOCK — HULL REPAIR")
 
-	var y := py + 30.0
 	var ix := px + 16.0
 	var iw := PANEL_W - 32.0
+	var y := py + 36.0
 
 	# Current hull line.
 	UIChrome.draw_stat_line(self, font, px, y, PANEL_W, "CURRENT HULL",
 		"%.0f%%" % (_current_hull * 100.0), _pct_col(_current_hull))
-	y += 20.0
-
-	# Live cost readout for the chosen target.
-	var ticks := _ticks_for(_target_hull)
-	var cost_str := "+%d TICK%s" % [ticks, ("" if ticks == 1 else "S")]
-	UIChrome.draw_stat_line(self, font, px, y, PANEL_W, "REPAIR TO",
-		"%.0f%%   %s" % [_target_hull * 100.0, cost_str],
-		C_WARN if ticks > 0 else C_DIM)
 	y += 24.0
 
-	UIChrome.draw_dashed_rule(self, ix, y, iw, C_BORDER)
-	y += 12.0
+	UIChrome.draw_dashed_rule(self, ix, ix + iw, y, C_BORDER)
+	y += 10.0
 
-	# Target-hull options — discrete buttons. Options ≤ current hull are
-	# rendered as satisfied (dim, not selectable).
-	draw_string(font, Vector2(ix, y + 8.0), "TARGET HULL",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+	# Section label (10 · label).
+	draw_string(font, Vector2(ix, y + 10.0), "REPAIR TARGET",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
 	y += 18.0
 
+	# Target-hull option rows. Already-met options are inert: no border/fill
+	# state, no per-row cost; they read "ALREADY MET". Selected = active button
+	# style (C_PANEL_HI + stripe + 1.5 px border). Each selectable row shows its
+	# own inline "+N TICKS" cost in C_WARN.
 	_opt_rects.clear()
 	var opt_h := 30.0
 	var gap := 6.0
@@ -136,85 +137,135 @@ func _draw() -> void:
 		var is_sel: bool = (not satisfied) and abs(t - _target_hull) < 0.001
 		var is_hov: bool = (i == _hover_opt) and not satisfied
 
+		if satisfied:
+			# Inert — flat panel fill, dim border, no selectable styling.
+			draw_rect(rect, C_PANEL)
+			draw_rect(rect, C_BORDER, false, 1.0)
+			draw_string(font, Vector2(rect.position.x + 12.0, rect.position.y + 20.0),
+				"REPAIR TO %.0f%% — ALREADY MET" % (t * 100.0),
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
+			y += opt_h + gap
+			continue
+
 		var bg: Color
 		var bdr: Color
 		var txt: Color
-		if satisfied:
-			bg = Color(0.03, 0.05, 0.05, 0.7)
-			bdr = C_BORDER
-			txt = C_DIM
-		elif is_sel:
+		var bw := 1.0
+		if is_sel:
 			var pa: float = 0.55 + abs(sin(_pulse)) * 0.35
-			bg = Color(0.06, 0.16, 0.10)
+			bg = C_PANEL_HI
 			bdr = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, pa)
 			txt = C_BTN_TEXT
+			bw = 1.5
 		elif is_hov:
 			bg = C_BTN_HOVER
-			bdr = C_HEADER
+			bdr = C_ACCENT
 			txt = C_ACCENT
 		else:
-			bg = C_BTN_IDLE
-			bdr = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, 0.5)
-			txt = C_ACCENT
+			bg = C_PANEL_HI
+			bdr = C_BORDER
+			txt = C_TEXT
 		draw_rect(rect, bg)
-		draw_rect(rect, bdr, false, 1.2 if is_sel else 1.0)
+		draw_rect(rect, bdr, false, bw)
+		# Active left accent stripe.
+		if is_sel:
+			draw_rect(Rect2(rect.position.x, rect.position.y, 3.0, rect.size.y),
+				C_BTN_BORDER)
 
-		var lbl: String
-		if satisfied:
-			lbl = "%.0f%%  (already met)" % (t * 100.0)
-		else:
-			var ot := _ticks_for(t)
-			lbl = "REPAIR TO %.0f%%   +%d TICK%s" % [
-				t * 100.0, ot, ("" if ot == 1 else "S")]
-		draw_string(font, Vector2(rect.position.x + 10.0, rect.position.y + 20.0),
-			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, txt)
+		draw_string(font, Vector2(rect.position.x + 12.0, rect.position.y + 20.0),
+			"REPAIR TO %.0f%%" % (t * 100.0),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, txt)
+
+		var ot := _ticks_for(t)
+		var ot_str := "+%d TICK%s" % [ot, ("" if ot == 1 else "S")]
+		var ot_size := font.get_string_size(ot_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+		draw_string(font, Vector2(
+				rect.position.x + rect.size.x - 10.0 - ot_size.x,
+				rect.position.y + 20.0),
+			ot_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_WARN)
 
 		y += opt_h + gap
 
 	# CONFIRM / CANCEL strip (bottom of panel).
-	var strip_y := py + PANEL_H - 36.0
+	var strip_y := py + PANEL_H - 38.0
 	var half := (iw - 8.0) * 0.5
-	_btn_confirm = Rect2(ix, strip_y, half, 28.0)
-	_btn_cancel  = Rect2(ix + half + 8.0, strip_y, half, 28.0)
+	_btn_confirm = Rect2(ix, strip_y, half, 30.0)
+	_btn_cancel  = Rect2(ix + half + 8.0, strip_y, half, 30.0)
 
-	# CONFIRM — disabled when the target doesn't exceed current hull.
-	var can_confirm := _ticks_for(_target_hull) > 0
+	# CONFIRM — echoes the live cost. Disabled when target ≤ current hull.
+	var confirm_ticks := _ticks_for(_target_hull)
+	var can_confirm := confirm_ticks > 0
 	var cf_bg: Color
 	var cf_bdr: Color
 	var cf_txt: Color
+	var cf_bw := 1.0
 	if not can_confirm:
-		cf_bg = Color(0.04, 0.07, 0.06, 0.85)
+		cf_bg = C_PANEL
 		cf_bdr = C_BORDER
 		cf_txt = C_DIM
 	elif _btn_confirm_hover:
 		cf_bg = C_BTN_HOVER
 		cf_bdr = C_BTN_BORDER
 		cf_txt = C_BTN_TEXT
+		cf_bw = 1.5
 	else:
 		cf_bg = C_BTN_IDLE
-		cf_bdr = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, 0.6)
+		cf_bdr = C_BTN_BORDER
 		cf_txt = C_ACCENT
+		cf_bw = 1.5
 	draw_rect(_btn_confirm, cf_bg)
-	draw_rect(_btn_confirm, cf_bdr, false, 1.0)
-	var cf_lbl := "[ CONFIRM ► ]"
-	var cf_size := font.get_string_size(cf_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	draw_rect(_btn_confirm, cf_bdr, false, cf_bw)
+	var cf_lbl: String
+	if can_confirm:
+		cf_lbl = "[ CONFIRM · +%d TICK%s ]" % [
+			confirm_ticks, ("" if confirm_ticks == 1 else "S")]
+	else:
+		cf_lbl = "[ ALREADY REPAIRED ]"
+	var cf_size := font.get_string_size(cf_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
 	draw_string(font, Vector2(
 			_btn_confirm.position.x + (_btn_confirm.size.x - cf_size.x) * 0.5,
-			strip_y + 19.0),
-		cf_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, cf_txt)
+			strip_y + 20.0),
+		cf_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, cf_txt)
 
 	# CANCEL — neutral.
-	var cl_bg: Color  = Color(0.06, 0.10, 0.08, 0.85) if _btn_cancel_hover else Color(0.04, 0.07, 0.06, 0.85)
+	var cl_bg: Color  = C_PANEL_HI if _btn_cancel_hover else C_PANEL
 	var cl_bdr: Color = C_DIM if _btn_cancel_hover else C_BORDER
 	var cl_txt: Color = C_TEXT if _btn_cancel_hover else C_DIM
 	draw_rect(_btn_cancel, cl_bg)
 	draw_rect(_btn_cancel, cl_bdr, false, 1.0)
-	var cl_lbl := "[ CANCEL ]"
-	var cl_size := font.get_string_size(cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	var cl_lbl := "CANCEL"
+	var cl_size := font.get_string_size(cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
 	draw_string(font, Vector2(
 			_btn_cancel.position.x + (_btn_cancel.size.x - cl_size.x) * 0.5,
-			strip_y + 19.0),
-		cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, cl_txt)
+			strip_y + 20.0),
+		cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, cl_txt)
+
+
+# §UI-pass header band — C_PANEL_HI fill + 3 px left accent stripe + label.
+func _draw_header_band(font: Font, x: float, y: float, w: float,
+		label: String) -> void:
+	draw_rect(Rect2(x, y, w, 24.0), C_PANEL_HI)
+	draw_rect(Rect2(x, y, 3.0, 24.0), C_ACCENT)
+	draw_string(font, Vector2(x + 12.0, y + 17.0), label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 22, C_ACCENT)
+
+
+# §UI-pass corner reticles — L-brackets framing the panel edges.
+func _draw_corner_reticles(x: float, y: float, w: float, h: float) -> void:
+	var s := 12.0
+	var col := Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.8)
+	# Top-left
+	draw_line(Vector2(x, y), Vector2(x + s, y), col, 1.0)
+	draw_line(Vector2(x, y), Vector2(x, y + s), col, 1.0)
+	# Top-right
+	draw_line(Vector2(x + w, y), Vector2(x + w - s, y), col, 1.0)
+	draw_line(Vector2(x + w, y), Vector2(x + w, y + s), col, 1.0)
+	# Bottom-left
+	draw_line(Vector2(x, y + h), Vector2(x + s, y + h), col, 1.0)
+	draw_line(Vector2(x, y + h), Vector2(x, y + h - s), col, 1.0)
+	# Bottom-right
+	draw_line(Vector2(x + w, y + h), Vector2(x + w - s, y + h), col, 1.0)
+	draw_line(Vector2(x + w, y + h), Vector2(x + w, y + h - s), col, 1.0)
 
 
 func _input(event: InputEvent) -> void:

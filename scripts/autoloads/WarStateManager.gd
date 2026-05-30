@@ -94,17 +94,6 @@ func tick(times: int = 1) -> void:
 				 _count_control(SectorData.SectorControl.ENEMY)])
 
 
-func ticks_for_damage(hull_pct: float) -> int:
-	# How many war ticks pass based on carrier hull damage at base.
-	# DEPRECATED in the persistent-hub flow (the war advances on jump / drydock /
-	# periodic, not on return-to-base). Retained for the legacy return_to_base
-	# shim and existing tests until those are retired.
-	if hull_pct >= 0.9:   return 1
-	elif hull_pct >= 0.6: return 2
-	elif hull_pct >= 0.3: return 4
-	else:                 return 7
-
-
 # Single sanctioned entry point for advancing the war. Every trigger — jump,
 # drydock repair, periodic timer — routes through here so reasons can be logged
 # and surfaced to the HUD via the war_advanced signal.
@@ -152,7 +141,8 @@ func _is_exempt(idx: int) -> bool:
 
 
 # Apply mission kill totals to the sector's enemy_fleet, floored at zero.
-# Called by GameManager.return_to_base before tick().
+# Streamed during play via TacticalView._flush_pending_kills (and at the jump
+# boundary via GameManager.tick_war_for_jump).
 # eval_flip=false records casualties to the roster but defers the flip eval —
 # used by flip-suppressed missions (DEFEND/RELIEVE/BATTLE/STRIKE/CARRIER_STRIKE)
 # so the actively-fought sector can't flip mid-fight; the caller runs one
@@ -204,8 +194,7 @@ func mark_scanned(sector_idx: int) -> void:
 
 # Stall the sector's production for the next `ticks` war ticks. Each affected
 # tick skips _produce_for_sector entirely (no points accrued, none spent).
-# Called by GameManager.return_to_base on a successful LOGISTIC_STRIKE so the
-# debit is applied *before* the upcoming war tick.
+# Called by TacticalView on a successful LOGISTIC_STRIKE, before the war tick.
 func apply_production_debit(sector_idx: int, ticks: int) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
 		return

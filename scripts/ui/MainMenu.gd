@@ -21,14 +21,19 @@ const C_DANGER      := Color(0.92, 0.22, 0.22)
 const C_DANGER_BDR  := Color(0.60, 0.20, 0.20)
 const C_DANGER_TEXT := Color(1.00, 0.46, 0.46)
 
+# Elevation-fill tiers + intel cyan (shared design-system additions).
+const C_PANEL    := Color(0.039, 0.086, 0.125)
+const C_PANEL_HI := Color(0.071, 0.133, 0.184)
+const C_INTEL    := Color(0.310, 0.769, 0.878)
+
 # Button geometry — five stacked (3 size variants + LOAD + EXIT)
 const BTN_W      := 480.0
-const BTN_H      := 56.0
-const BTN_GAP    := 12.0
-const BTN_TOP_Y  := 320.0
+const BTN_H      := 50.0
+const BTN_GAP    := 10.0
+const BTN_TOP_Y  := 340.0
 const BTN_X      := (SCREEN_W - BTN_W) * 0.5
-const BTN_PAD_L  := 80.0       # chevron + label start
-const BTN_STRIPE := 4.0
+const BTN_PAD_L  := 32.0       # chevron + label start (one baseline: ▸ label)
+const BTN_STRIPE := 3.0
 
 const CONFIRM_MS    := 4000     # overwrite confirm window
 const LOAD_FLASH_MS := 1800     # "LOAD FAILED" flash duration
@@ -51,7 +56,6 @@ var _confirm_until: int = -1      # msec; armed-for which BtnId (-1 = not armed)
 var _confirm_btn: int = -1        # which NEW_* button armed the confirm
 var _load_failed_until: int = 0   # msec
 var _sweep_angle: float = 0.0
-var _pulse: float = 0.0
 
 
 func _ready() -> void:
@@ -60,7 +64,6 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_sweep_angle = fmod(_sweep_angle + delta * (TAU / 9.0), TAU)
-	_pulse = fmod(_pulse + delta * 1.6, TAU)
 	queue_redraw()
 
 
@@ -153,54 +156,49 @@ func _draw_corner_brackets() -> void:
 	var len := 36.0
 	var pad := 18.0
 	var col := Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.85)
+	var w := 1.5
 	# top-left
-	draw_line(Vector2(pad, pad), Vector2(pad + len, pad), col, 1.0)
-	draw_line(Vector2(pad, pad), Vector2(pad, pad + len), col, 1.0)
+	draw_line(Vector2(pad, pad), Vector2(pad + len, pad), col, w)
+	draw_line(Vector2(pad, pad), Vector2(pad, pad + len), col, w)
 	# top-right
-	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad - len, pad), col, 1.0)
-	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad, pad + len), col, 1.0)
+	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad - len, pad), col, w)
+	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad, pad + len), col, w)
 	# bottom-left
-	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad + len, SCREEN_H - pad), col, 1.0)
-	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad, SCREEN_H - pad - len), col, 1.0)
+	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad + len, SCREEN_H - pad), col, w)
+	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad, SCREEN_H - pad - len), col, w)
 	# bottom-right
-	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad - len, SCREEN_H - pad), col, 1.0)
-	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad, SCREEN_H - pad - len), col, 1.0)
+	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad - len, SCREEN_H - pad), col, w)
+	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad, SCREEN_H - pad - len), col, w)
 
 
 func _draw_title(font: Font) -> void:
-	var eyebrow := "// CLASSIFIED  //  SECTOR COMMAND  //  ALPHA-7"
+	# Eyebrow (meta · 11) — centred above the title block.
+	var eyebrow := "// FLEET COMMAND TERMINAL  ·  OPS-07"
 	var ey_size := font.get_string_size(eyebrow, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 	draw_string(font, Vector2((SCREEN_W - ey_size.x) * 0.5, 96.0),
 		eyebrow, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_HEADER)
 
-	# Title — three accent words separated by dim slashes
-	var words := ["FRONTIER", "/", "CARRIER", "/", "COMMAND"]
-	var word_cols := [C_ACCENT_HOT, C_HEADER, C_ACCENT_HOT, C_HEADER, C_ACCENT_HOT]
+	# Title (56) — two stacked lines: accent "FRONTIER" over text "CARRIER COMMAND".
 	var title_size := 56
-	var gap := 18.0
-	var widths: Array[float] = []
-	var total := 0.0
-	for w: String in words:
-		var sz: float = font.get_string_size(w, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x
-		widths.append(sz)
-		total += sz
-	total += gap * (words.size() - 1)
-	var tx: float = (SCREEN_W - total) * 0.5
-	var ty := 168.0
-	for i in words.size():
-		draw_string(font, Vector2(tx, ty), words[i],
-			HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, word_cols[i])
-		tx += widths[i] + gap
+	var ttl_top := "FRONTIER"
+	var ttl_top_size := font.get_string_size(ttl_top, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size)
+	draw_string(font, Vector2((SCREEN_W - ttl_top_size.x) * 0.5, 168.0),
+		ttl_top, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, C_ACCENT_HOT)
+	var t2 := "CARRIER COMMAND"
+	var t2_size := font.get_string_size(t2, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size)
+	draw_string(font, Vector2((SCREEN_W - t2_size.x) * 0.5, 220.0),
+		t2, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, C_TEXT)
 
-	var sub := "TACTICAL OPERATIONS  ::  DYNAMIC CAMPAIGN  ::  v0.42"
+	# Subtitle (12) — centred beneath the title.
+	var sub := "PERSISTENT-HUB CAMPAIGN  ·  DYNAMIC WAR"
 	var sub_size := font.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-	draw_string(font, Vector2((SCREEN_W - sub_size.x) * 0.5, 210.0),
+	draw_string(font, Vector2((SCREEN_W - sub_size.x) * 0.5, 250.0),
 		sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_DIM)
 
-	# Underline — gradient rule beneath subtitle
+	# Underline — gradient rule beneath subtitle (layered line segments).
 	var ul_w := 540.0
 	var ul_x := (SCREEN_W - ul_w) * 0.5
-	var ul_y := 232.0
+	var ul_y := 264.0
 	var seg := 36
 	for i in seg:
 		var t0: float = float(i) / seg
@@ -227,11 +225,14 @@ func _draw_buttons(font: Font) -> void:
 func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
 	var disabled := (idx == BtnId.LOAD_GAME and not has_save)
 	var hover := (_hover_idx == idx) and not disabled
-	var danger := _is_new_game_btn(idx) and _confirm_armed() and _confirm_btn == idx
+	# QUIT carries the danger tint at rest; a NEW_* overwrite-confirm also goes danger.
+	var danger := (idx == BtnId.EXIT) \
+		or (_is_new_game_btn(idx) and _confirm_armed() and _confirm_btn == idx)
 
 	var bg: Color
 	var bdr: Color
-	var stripe: Color
+	var stripe: Color           # left accent stripe (drawn only when stripe_on)
+	var stripe_on := false
 	var text_col: Color
 	var label: String
 
@@ -240,64 +241,75 @@ func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
 		BtnId.NEW_MEDIUM: label = "NEW GAME   —   MEDIUM  (%d SECTORS)" % SIZE_MEDIUM
 		BtnId.NEW_LARGE:  label = "NEW GAME   —   LARGE   (%d SECTORS)" % SIZE_LARGE
 		BtnId.LOAD_GAME:  label = "LOAD GAME"
-		BtnId.EXIT:       label = "EXIT"
+		BtnId.EXIT:       label = "QUIT"
 
 	if disabled:
+		# Disabled — panel fill, dim border, carries its reason inline.
 		bg = Color(C_BG.r, C_BG.g, C_BG.b, 0.7)
 		bdr = C_GRID
-		stripe = C_GRID
 		text_col = C_DIM
 		label = "%s   —   NO SAVE" % label
-	elif danger:
-		bg = Color(0.12, 0.04, 0.04, 0.85)
-		bdr = C_DANGER_BDR
+	elif _is_new_game_btn(idx) and _confirm_armed() and _confirm_btn == idx:
+		# Overwrite confirm — danger fill + red border + red stripe.
+		bg = Color(0.141, 0.031, 0.031)
+		bdr = C_DANGER
 		stripe = C_DANGER
+		stripe_on = true
 		text_col = C_DANGER_TEXT
 		label = "OVERWRITE?  CLICK AGAIN"
+	elif danger:
+		# QUIT at rest — dark-red fill + red border, brighter on hover.
+		bg = Color(0.102, 0.031, 0.031) if not hover else Color(0.157, 0.039, 0.039)
+		bdr = C_DANGER_BDR if not hover else C_DANGER
+		text_col = C_DIM if not hover else C_DANGER_TEXT
+		if hover:
+			stripe = C_DANGER
+			stripe_on = true
 	elif hover:
-		bg = Color(0.10, 0.38, 0.22, 0.85)
+		# Hover — faint green fill + 1px accent border + 3px accent left stripe.
+		bg = Color(0.051, 0.141, 0.090)
 		bdr = C_ACCENT
-		stripe = C_ACCENT_HOT
+		stripe = C_ACCENT
+		stripe_on = true
 		text_col = C_ACCENT_HOT
 	else:
-		bg = Color(0.06, 0.22, 0.14, 0.55)
+		# Idle — panel fill + 1px dim border, no stripe.
+		bg = C_PANEL
 		bdr = C_HEADER
-		stripe = C_ACCENT
-		text_col = C_ACCENT
+		text_col = C_TEXT
 
 	draw_rect(rect, bg)
 	draw_rect(rect, bdr, false, 1.0)
-	# Left accent stripe
-	draw_rect(Rect2(rect.position.x, rect.position.y, BTN_STRIPE, rect.size.y), stripe)
+	if stripe_on:
+		draw_rect(Rect2(rect.position.x, rect.position.y, BTN_STRIPE, rect.size.y), stripe)
 
-	# Chevron — small rotated square outline at left padding
-	var cx := rect.position.x + 32.0
-	var cy := rect.position.y + rect.size.y * 0.5
-	var ch_size := 6.0
-	var ch_col := stripe if not disabled else C_DIM
-	var p_top    := Vector2(cx, cy - ch_size)
-	var p_right  := Vector2(cx + ch_size, cy)
-	draw_line(p_top, p_right, ch_col, 1.0)
-	draw_line(p_right, Vector2(cx, cy + ch_size), ch_col, 1.0)
-
-	# Label
+	# One shared baseline: ▸ chevron + label (left) and index "0N" (right).
 	var label_size := 16
-	var label_y := rect.position.y + rect.size.y * 0.5 + 6.0
+	var baseline := rect.position.y + rect.size.y * 0.5 + label_size * 0.36
+	var chev_col := text_col if not disabled else C_DIM
+	var chev := "▸"
+	var chev_w := font.get_string_size(chev, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
 	draw_string(font,
-		Vector2(rect.position.x + BTN_PAD_L, label_y),
+		Vector2(rect.position.x + BTN_PAD_L, baseline),
+		chev, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, chev_col)
+	draw_string(font,
+		Vector2(rect.position.x + BTN_PAD_L + chev_w + 12.0, baseline),
 		label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, text_col)
 
-	# Right index marker
+	# Right-aligned index marker on the same baseline.
 	var idx_lbl := "0%d" % (idx + 1)
 	var idx_size := font.get_string_size(idx_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	var idx_col := C_DANGER_BDR if (danger and not disabled) else C_HEADER
 	draw_string(font,
-		Vector2(rect.position.x + rect.size.x - idx_size.x - 18.0, label_y - 1.0),
-		idx_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_HEADER)
+		Vector2(rect.position.x + rect.size.x - idx_size.x - 18.0, baseline),
+		idx_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, idx_col)
 
 
 func _draw_footer(font: Font) -> void:
 	var fy := SCREEN_H - 26.0
-	var build := "FCC // BUILD 0.42.0 // GODOT 4.6"
+	# Build-tag (left) and save-status (right) with fixed 60px safe margins so a
+	# long save name never crowds the build-tag.
+	var build := "BUILD 0.42.0  ·  GODOT 4.6  ·  PERSISTENT-HUB"
 	draw_string(font, Vector2(60.0, fy), build,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_HEADER)
 

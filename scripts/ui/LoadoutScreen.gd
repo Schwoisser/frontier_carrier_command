@@ -30,8 +30,6 @@ const C_ACCENT    := Color(0.22, 0.92, 0.48)
 const C_GOOD      := Color(0.22, 0.92, 0.48)
 const C_WARN      := Color(0.92, 0.82, 0.12)
 const C_DANGER    := Color(0.92, 0.22, 0.22)
-const C_SEL_BG    := Color(0.06, 0.18, 0.10)
-const C_UNSEL_BG  := Color(0.04, 0.07, 0.05)
 const C_UNAVAIL   := Color(0.20, 0.24, 0.22)
 const C_BTN_IDLE  := Color(0.06, 0.22, 0.14)
 const C_BTN_HOV   := Color(0.10, 0.38, 0.22)
@@ -41,6 +39,11 @@ const C_LCH_IDLE  := Color(0.14, 0.10, 0.03)
 const C_LCH_HOV   := Color(0.38, 0.26, 0.06)
 const C_LCH_BDR   := Color(0.92, 0.82, 0.12)
 const C_LCH_TXT   := Color(1.00, 0.92, 0.28)
+# ── Session-2 design-system additions (elevation fills + intel cyan) ──
+const C_PANEL    := Color(0.039, 0.086, 0.125)   # base panel fill (tier 1)
+const C_PANEL_HI := Color(0.071, 0.133, 0.184)   # raised / selected fill (tier 2)
+const C_INTEL    := Color(0.310, 0.769, 0.878)   # purchase / scan / info cyan
+const C_STEEL    := Color(0.23, 0.31, 0.28)      # standby state-rail (neutral)
 
 # ---------------------------------------------------------------------------
 # Layout
@@ -227,8 +230,9 @@ func _seed_input_rects() -> void:
 		_row_rects[i] = row
 		if w.wing_type != WingData.WingType.SHUTTLE \
 				and ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
-			var by := row.position.y + row.size.y * 0.5
-			_armory_btn_rects[i] = Rect2(row.position.x + 540, by - 12, 70, 24)
+			# Mirror _draw_wing_list: line-2 ARMORY button at row right edge.
+			_armory_btn_rects[i] = Rect2(row.position.x + LIST_W - 86.0,
+				row.position.y + 33.0, 70, 22)
 		ry += ROW_H
 	# Bottom-bar buttons (their geometry is constant — match _draw_bottom_bar).
 	var by_bb: float = 720.0 - BOTTOM_H
@@ -326,19 +330,24 @@ func _draw_wing_list(font: Font) -> void:
 		var row := Rect2(LIST_X, ry, LIST_W, ROW_H - ROW_PAD)
 		_row_rects[i] = row
 
-		# Row background
-		var bg: Color
+		# ── Two-line cell: 6px state rail + line 1 (type/craft/pilot) +
+		#    line 2 (slots/model + status pill + ARMORY). ──
+		var avail_txt := available
+		var rail_col: Color
 		if deployed:
-			bg = C_SEL_BG
+			rail_col = C_ACCENT
 		elif reserve:
-			bg = Color(0.08, 0.12, 0.04)
-		elif not available:
-			bg = Color(0.03, 0.05, 0.04)
+			rail_col = C_WARN
 		else:
-			bg = C_UNSEL_BG
+			rail_col = C_STEEL
+
+		# Row fill — selected/deployed rows raise to C_PANEL_HI.
+		var bg: Color = C_PANEL_HI if (deployed or reserve) else C_PANEL
+		if not avail_txt:
+			bg = Color(C_PANEL.r * 0.7, C_PANEL.g * 0.7, C_PANEL.b * 0.7, 1.0)
 		draw_rect(row, bg)
 
-		# Border colour per state
+		# Border per state (deploy/reserve pulse faintly).
 		var bdr_col: Color
 		if deployed:
 			bdr_col = Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b,
@@ -346,80 +355,71 @@ func _draw_wing_list(font: Font) -> void:
 		elif reserve:
 			bdr_col = Color(C_WARN.r, C_WARN.g, C_WARN.b,
 				0.50 + float(abs(sin(_pulse))) * 0.15)
-		elif available and fits:
+		elif avail_txt and fits:
 			bdr_col = C_BORDER
 		else:
 			bdr_col = Color(C_UNAVAIL.r, C_UNAVAIL.g, C_UNAVAIL.b, 0.4)
-		draw_rect(row, bdr_col, false, 1.0)
+		draw_rect(row, bdr_col, false, 1.5 if (deployed or reserve) else 1.0)
 
-		# State indicator square (left edge)
-		var cb := Rect2(row.position.x + 8, row.position.y + row.size.y * 0.5 - 8, 16, 16)
-		draw_rect(cb, Color(0.05, 0.08, 0.06))
-		draw_rect(cb, bdr_col, false, 1.0)
-		if deployed:
-			# Checkmark
-			draw_line(cb.position + Vector2(3, 8), cb.position + Vector2(7, 12), C_ACCENT, 1.5)
-			draw_line(cb.position + Vector2(7, 12), cb.position + Vector2(13, 4), C_ACCENT, 1.5)
-		elif reserve:
-			# Anchor symbol (H shape)
-			draw_line(cb.position + Vector2(8, 3), cb.position + Vector2(8, 13), C_WARN, 1.5)
-			draw_line(cb.position + Vector2(3, 8), cb.position + Vector2(13, 8), C_WARN, 1.5)
+		# 6px state rail (left edge).
+		draw_rect(Rect2(row.position.x, row.position.y, 6.0, row.size.y), rail_col)
 
-		# Wing blip icon
-		var bx := row.position.x + 36.0
-		var by := row.position.y + row.size.y * 0.5
+		var txt_col := C_TEXT if (deployed or reserve) else (C_DIM if avail_txt else C_UNAVAIL)
+		var l1 := row.position.y + 22.0
+		var l2 := row.position.y + 46.0
+
+		# Line 1: blip icon + wing type.
+		var bx := row.position.x + 34.0
 		var icon_col := C_ACCENT if deployed else \
-			(C_WARN if reserve else (C_DIM if available else C_UNAVAIL))
-		_draw_wing_blip(bx, by, w.wing_type, icon_col)
-
-		# Wing type + bay slots
-		var txt_col := C_TEXT if (deployed or reserve) else (C_DIM if available else C_UNAVAIL)
-		draw_string(font, Vector2(bx + 22, by - 8),
+			(C_WARN if reserve else (C_DIM if avail_txt else C_UNAVAIL))
+		_draw_wing_blip(bx, l1 - 4.0, w.wing_type, icon_col)
+		draw_string(font, Vector2(bx + 22, l1),
 			w.type_label().to_upper(),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt_col)
+
+		# Line 1: craft SEGMENTED GAUGE.
+		var craft_pct := float(w.craft_count) / float(maxi(w.max_craft, 1))
+		var cg_col := _craft_col(craft_pct) if avail_txt else C_UNAVAIL
+		draw_string(font, Vector2(row.position.x + 230, l1 - 10.0),
+			"CRAFT", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+		_draw_segmented_gauge(font, row.position.x + 230, l1 - 4.0,
+			w.craft_count, w.max_craft, cg_col, 8.0, 11.0, 2.0)
+
+		# Line 1: pilot portrait + callsign + rank.
+		var pilot_x := row.position.x + 430.0
+		if w.pilot:
+			PilotPortrait.draw(self, Vector2(pilot_x, l1 - 14.0), w.pilot, 0.7)
+			draw_string(font, Vector2(pilot_x + 28, l1 - 2.0),
+				"\"%s\"" % w.pilot.callsign,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, txt_col)
+			draw_string(font, Vector2(pilot_x + 28, l1 + 12.0),
+				"%s · SKL %d" % [w.pilot.rank_label().to_upper(), w.pilot.skill_level],
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		else:
+			draw_string(font, Vector2(pilot_x, l1),
+				"NO PILOT", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DANGER)
+
+		# Line 2: slot count + model sub-label (OUTDATED/OBSOLETE in C_WARN).
 		var slot_label: String
 		if w.is_capital():
-			slot_label = "%d ESCORT SLOT%s" % [w.escort_slots_used(),
+			slot_label = "%d ESCORT%s" % [w.escort_slots_used(),
 				"S" if w.escort_slots_used() > 1 else ""]
 		else:
-			slot_label = "%d BAY SLOT%s" % [w.bay_slots_used(),
+			slot_label = "%d BAY%s" % [w.bay_slots_used(),
 				"S" if w.bay_slots_used() > 1 else ""]
-		draw_string(font, Vector2(bx + 22, by + 8), slot_label,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-
-		# Craft count bar
-		var bar_x := row.position.x + 200.0
-		var craft_pct := float(w.craft_count) / float(maxi(w.max_craft, 1))
-		draw_string(font, Vector2(bar_x, by - 8),
-			"CRAFT: %d/%d" % [w.craft_count, w.max_craft],
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, txt_col)
-		draw_rect(Rect2(bar_x, by + 2, 90, 6), Color(0.08, 0.12, 0.08))
-		draw_rect(Rect2(bar_x, by + 2, 90.0 * craft_pct, 6), _craft_col(craft_pct))
-
-		# Model variant
 		var model_col := C_WARN if w.model_variant > 0 else C_DIM
-		draw_string(font, Vector2(row.position.x + 320, by - 8),
+		var sub_pre := "%s · MODEL: " % slot_label
+		draw_string(font, Vector2(bx + 22, l2),
+			sub_pre, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		var pre_w: float = font.get_string_size(sub_pre, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		draw_string(font, Vector2(bx + 22 + pre_w, l2),
 			w.model_label().to_upper(),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 9, model_col)
 
-		# Pilot info — §08 portrait + callsign + skill
-		var pilot_x := row.position.x + 420.0
-		if w.pilot:
-			PilotPortrait.draw(self, Vector2(pilot_x, by - 12), w.pilot, 0.7)
-			draw_string(font, Vector2(pilot_x + 28, by - 8),
-				w.pilot.callsign,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, txt_col)
-			draw_string(font, Vector2(pilot_x + 28, by + 6),
-				"SKL:%d" % w.pilot.skill_level,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-		else:
-			draw_string(font, Vector2(pilot_x, by - 8),
-				"NO PILOT", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DANGER)
-
-		# Status tag (right side of row)
+		# Line 2: status PILL.
 		var status_str := ""
-		var status_col := C_DIM
-		if not available:
+		var status_col := C_STEEL
+		if not avail_txt:
 			if w.craft_count == 0:
 				status_str = "NO CRAFT";  status_col = C_DANGER
 			elif w.pilot == null:
@@ -434,26 +434,19 @@ func _draw_wing_list(font: Font) -> void:
 		elif reserve:
 			status_str = "RESERVE";       status_col = C_WARN
 		else:
-			status_str = "STANDBY"
-		draw_string(font, Vector2(row.position.x + LIST_W - 80, by - 4),
-			status_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, status_col)
+			status_str = "STANDBY";       status_col = C_STEEL
+		var pill_w: float = maxf(72.0,
+			font.get_string_size(status_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x + 22.0)
+		var pill_r := Rect2(row.position.x + 430.0, l2 - 13.0, pill_w, 18.0)
+		_draw_pill(font, pill_r, status_str, status_col,
+			deployed or reserve or not avail_txt)
 
-		# ARMORY button — any wing with hardpoints (small craft + capitals;
-		# skip Shuttle which has no slot classes).
+		# Line 2: ARMORY button — any wing with hardpoints (skip Shuttle).
 		if w.wing_type != WingData.WingType.SHUTTLE \
 				and ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
-			var ab := Rect2(row.position.x + 540, by - 12, 70, 24)
-			var ab_hov := _armory_btn_hover == i
-			draw_rect(ab, Color(0.10, 0.30, 0.18) if ab_hov \
-				else Color(0.06, 0.18, 0.10))
-			var ab_bdr_col: Color = C_ACCENT if ab_hov else C_BTN_BDR
-			draw_rect(ab, ab_bdr_col, false, 1.0)
-			var ab_lbl := "ARMORY"
-			var ab_w: float = font.get_string_size(ab_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-			draw_string(font,
-				Vector2(ab.position.x + (ab.size.x - ab_w) * 0.5, ab.position.y + 16),
-				ab_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-				C_ACCENT if ab_hov else C_BTN_TXT)
+			var ab := Rect2(row.position.x + LIST_W - 86.0, l2 - 13.0, 70, 22)
+			var ab_state: int = 1 if _armory_btn_hover == i else 0
+			_draw_button(font, ab, "ARMORY", ab_state, C_ACCENT, "", 9)
 			_armory_btn_rects[i] = ab
 
 		ry += ROW_H
@@ -536,41 +529,45 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 	var bays_total := GameManager.carrier_bay_count()
 	var bays_used  := _bays_used()
 
-	# kv-list header: STATUS overview
-	_draw_kv_band(rx + 8, ry + 4, RIGHT_W - 16, "STATUS")
-	ry += 22.0
+	# STATUS overview — header band + zebra kv rows.
+	_draw_header_band(font, rx + 8, ry, RIGHT_W - 16, "STATUS")
+	ry += 24.0
+	draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(0))
 	_draw_kv_row(rx + 8, ry, RIGHT_W - 16, "Score",
-		"%d pts" % GameManager.score, C_ACCENT)
+		"%d PTS" % GameManager.score, C_ACCENT)
 	ry += 18.0
+	draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(1))
 	_draw_kv_row(rx + 8, ry, RIGHT_W - 16, "Carrier",
 		CARRIER_LABEL[int(GameManager.carrier_class)] \
 			if int(GameManager.carrier_class) < CARRIER_LABEL.size() else "",
 		C_TEXT)
-	ry += 22.0
+	ry += 24.0
 
-	# Bay budget pill
-	_draw_kv_band(rx + 8, ry + 4, RIGHT_W - 16, "BAY BUDGET")
-	ry += 22.0
+	# Bay budget — segmented gauge.
+	_draw_header_band(font, rx + 8, ry, RIGHT_W - 16, "BAY BUDGET")
+	ry += 26.0
 	var bay_pct := float(bays_used) / float(maxi(bays_total, 1))
-	var pill_col := C_DANGER if bay_pct >= 1.0 \
+	var bay_col := C_DANGER if bay_pct >= 1.0 \
 		else (C_WARN if bay_pct >= 0.75 else C_ACCENT)
-	_draw_bay_pill(rx + 8, ry, bays_used, bays_total, pill_col)
+	_draw_segmented_gauge(font, rx + 14, ry, bays_used, bays_total, bay_col,
+		18.0, 14.0, 3.0)
 	ry += 28.0
 
-	# Escort budget pill (capital ships)
+	# Escort budget — segmented gauge.
 	var escorts_total := GameManager.carrier_escort_count()
 	var escorts_used  := _escorts_used()
-	_draw_kv_band(rx + 8, ry + 4, RIGHT_W - 16, "ESCORT BUDGET")
-	ry += 22.0
+	_draw_header_band(font, rx + 8, ry, RIGHT_W - 16, "ESCORT BUDGET")
+	ry += 26.0
 	var esc_pct := float(escorts_used) / float(maxi(escorts_total, 1))
 	var esc_col := C_DANGER if esc_pct >= 1.0 \
 		else (C_WARN if esc_pct >= 0.75 else C_ACCENT)
-	_draw_bay_pill(rx + 8, ry, escorts_used, escorts_total, esc_col)
+	_draw_segmented_gauge(font, rx + 14, ry, escorts_used, escorts_total, esc_col,
+		18.0, 14.0, 3.0)
 	ry += 28.0
 
-	# Selected wings summary
-	_draw_kv_band(rx + 8, ry + 4, RIGHT_W - 16, "WINGS DEPLOYING")
-	ry += 22.0
+	# DEPLOYING — zebra rows (▶ deploy / ⚓ reserve).
+	_draw_header_band(font, rx + 8, ry, RIGHT_W - 16, "DEPLOYING")
+	ry += 24.0
 
 	var deployed := GameManager.deployed_wing_indices
 	var reserve  := GameManager.reserve_wing_indices
@@ -579,28 +576,40 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DANGER)
 		ry += 22.0
 	else:
+		var z := 0
 		for i: int in deployed:
 			var w: WingData = GameManager.wings[i]
 			var pilot_str := w.pilot.callsign if w.pilot else "???"
-			draw_string(font, Vector2(rx + 12, ry + 13),
-				"▶ %s  [%s]" % [w.type_label().to_upper(), pilot_str],
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
+			draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(z))
+			draw_string(font, Vector2(rx + 14, ry + 13),
+				"▶ %s" % w.type_label().to_upper(),
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
+			var ps_w: float = font.get_string_size("\"%s\"" % pilot_str,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			draw_string(font, Vector2(rx + RIGHT_W - 16 - ps_w, ry + 13),
+				"\"%s\"" % pilot_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 			ry += 18.0
+			z += 1
 		for i: int in reserve:
 			var w: WingData = GameManager.wings[i]
-			var pilot_str := w.pilot.callsign if w.pilot else "???"
-			draw_string(font, Vector2(rx + 12, ry + 13),
-				"⚓ %s  [%s]  RESERVE" % [w.type_label().to_upper(), pilot_str],
+			draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(z))
+			draw_string(font, Vector2(rx + 14, ry + 13),
+				"⚓ %s" % w.type_label().to_upper(),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_WARN)
+			var rs_w: float = font.get_string_size("RESERVE",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			draw_string(font, Vector2(rx + RIGHT_W - 16 - rs_w, ry + 13),
+				"RESERVE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 			ry += 18.0
+			z += 1
 
 	ry += 8.0
 
 	# Mission-specific wing recommendation
 	var tip := _mission_tip()
 	if tip != "":
-		_draw_kv_band(rx + 8, ry + 4, RIGHT_W - 16, "MISSION NOTES")
-		ry += 24.0
+		_draw_header_band(font, rx + 8, ry, RIGHT_W - 16, "MISSION NOTES")
+		ry += 26.0
 		var words := tip.split(" ")
 		var line  := ""
 		for word: String in words:
@@ -650,18 +659,18 @@ func _draw_upgrade_panel(font: Font, rx: float, ry: float) -> void:
 
 	ry += col_h + 18.0
 
-	# Stat deltas
-	_draw_upgrade_delta_row(font, rx + 12, ry,
+	# Stat deltas — zebra rows, each `label · A → B · +Δ` with Δ as the hero.
+	_draw_upgrade_delta_row(font, rx + 12, ry, 0,
 		"BAY SLOTS", "%d" % int(cur.get("bays", 0)),
 		"%d" % int(nxt.get("bays", 0)),
 		"+%d" % int(nxt.get("bays", 0) - cur.get("bays", 0)))
 	ry += 22.0
-	_draw_upgrade_delta_row(font, rx + 12, ry,
+	_draw_upgrade_delta_row(font, rx + 12, ry, 1,
 		"ATK POWER", "%.0f%%" % (float(cur.get("attack", 0.0)) * 100.0),
 		"%.0f%%" % (float(nxt.get("attack", 0.0)) * 100.0),
 		"+%.0f%%" % ((float(nxt.get("attack", 0.0)) - float(cur.get("attack", 0.0))) * 100.0))
 	ry += 22.0
-	_draw_upgrade_delta_row(font, rx + 12, ry,
+	_draw_upgrade_delta_row(font, rx + 12, ry, 2,
 		"DEFENSE", "%.0f%%" % (float(cur.get("defense", 0.0)) * 100.0),
 		"%.0f%%" % (float(nxt.get("defense", 0.0)) * 100.0),
 		"+%.0f%%" % ((float(nxt.get("defense", 0.0)) - float(cur.get("defense", 0.0))) * 100.0))
@@ -693,11 +702,15 @@ func _draw_upgrade_class_card(font: Font, x: float, y: float, w: float, h: float
 		cls: int, stats: Dictionary, is_new: bool) -> void:
 	var col       := C_ACCENT if is_new else C_DIM
 	var label_col := C_ACCENT if is_new else C_TEXT
-	var pulse_a: float = float(abs(sin(_pulse))) * 0.08 if is_new else 0.0
+	var pulse_a: float = float(abs(sin(_pulse))) * 0.20 if is_new else 0.0
 
-	draw_rect(Rect2(x, y, w, h), Color(col.r, col.g, col.b, 0.05))
+	# New card raises to C_PANEL_HI + accent border; current card is tier-1 fill.
+	draw_rect(Rect2(x, y, w, h), C_PANEL_HI if is_new else C_PANEL)
+	if is_new:
+		draw_rect(Rect2(x, y, 4.0, h), C_ACCENT)
 	draw_rect(Rect2(x, y, w, h),
-		Color(col.r, col.g, col.b, 0.30 + pulse_a), false, 1.2)
+		Color(col.r, col.g, col.b, (0.65 + pulse_a) if is_new else 0.45),
+		false, 1.5 if is_new else 1.0)
 
 	var tag := "[ NEW ]" if is_new else "[ CURRENT ]"
 	draw_string(font, Vector2(x + 8, y + 18), tag,
@@ -726,18 +739,19 @@ func _draw_upgrade_class_card(font: Font, x: float, y: float, w: float, h: float
 		sy += 18
 
 
-func _draw_upgrade_delta_row(font: Font, x: float, y: float,
+func _draw_upgrade_delta_row(font: Font, x: float, y: float, zidx: int,
 		label: String, cur_str: String, nxt_str: String, delta_str: String) -> void:
-	draw_string(font, Vector2(x, y + 14), label,
+	draw_rect(Rect2(x - 4, y, RIGHT_W - 16, 20.0), _zebra_col(zidx))
+	draw_string(font, Vector2(x + 4, y + 14), label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-	draw_string(font, Vector2(x + 110, y + 14), cur_str,
+	# A → B centred; +Δ is the hero, right-aligned in C_ACCENT.
+	var ab := "%s → %s" % [cur_str, nxt_str]
+	var ab_w: float = font.get_string_size(ab, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+	draw_string(font, Vector2(x + (RIGHT_W - 16) * 0.5 - ab_w * 0.5, y + 14), ab,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_TEXT)
-	draw_string(font, Vector2(x + 180, y + 14), "→",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
-	draw_string(font, Vector2(x + 200, y + 14), nxt_str,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
-	draw_string(font, Vector2(x + 290, y + 14), delta_str,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_GOOD)
+	var d_w: float = font.get_string_size(delta_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	draw_string(font, Vector2(x + RIGHT_W - 24 - d_w, y + 15), delta_str,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, C_ACCENT)
 
 
 # Mini carrier silhouette for the upgrade-card preview.
@@ -781,25 +795,27 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 	var escorts_total := GameManager.carrier_escort_count()
 	var escorts_free  := escorts_total - _escorts_used()
 
-	# kv-band header
-	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "WING SHOP")
+	# Header band + status zebra rows (score / free bays / free escorts).
+	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "WING SHOP")
 	ry += 24.0
-	# kv-rows for score + free bays + free escort slots
+	draw_rect(Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), _zebra_col(0))
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "SCORE",
 		"%d PTS" % GameManager.score, C_ACCENT)
 	ry += 16.0
+	draw_rect(Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), _zebra_col(1))
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE BAYS",
 		"%d / %d" % [bays_free, bays_total],
 		C_WARN if bays_free == 0 else C_TEXT)
 	ry += 16.0
+	draw_rect(Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), _zebra_col(2))
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE ESCORTS",
 		"%d / %d" % [escorts_free, escorts_total],
 		C_WARN if escorts_free == 0 else C_TEXT)
 	ry += 22.0
 
 	# REFIT & UPGRADES — per-wing maintenance buys (refill, model, +cap, pilot)
-	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "REFIT & UPGRADES")
-	ry += 22.0
+	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "REFIT & UPGRADES")
+	ry += 24.0
 	var refit_items := _build_refit_items()
 	const REFIT_ROW_H := 26.0
 	const REFIT_MAX_ROWS := 6
@@ -851,8 +867,8 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 
 	# FRAME MODS — bought once into GameManager.owned_mods, then slotted in
 	# the per-wing armory.
-	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "FRAME MODS")
-	ry += 22.0
+	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "FRAME MODS")
+	ry += 24.0
 	const MOD_ROW_H := 24.0
 	var mod_keys: Array = Weapons.MOD_DEFS.keys()
 	for mi in mod_keys.size():
@@ -908,8 +924,8 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 	ry += 6.0
 
 	# PURCHASE WINGS header — separates refit list from new-wing cards
-	_draw_kv_band(rx + 6, ry + 4, RIGHT_W - 12, "PURCHASE WINGS")
-	ry += 22.0
+	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "PURCHASE WINGS")
+	ry += 24.0
 
 	# Visible scroll viewport spans from here down to the panel bottom edge.
 	const SHOP_ROW_H := 72.0
@@ -997,36 +1013,45 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 			"%d %s%s" % [slots, slot_unit, "S" if slots > 1 else ""],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
 
-		# Cost — right-aligned, large numeric, tiny PTS suffix
+		# Cost — right-aligned, hero numeric (size 22), colour-coded by
+		# affordability; the BUY button / gating reason sit in the slot below.
 		var cost_col := C_DANGER if not can_afford else (C_WARN if not has_bays else C_ACCENT)
 		var cost_str := "%d" % cost
-		var cost_size := font.get_string_size(cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
-		draw_string(font, Vector2(rx + RIGHT_W - 22 - cost_size.x, row_y + 24),
-			cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, cost_col)
-		draw_string(font, Vector2(rx + RIGHT_W - 22, row_y + 24),
-			"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-		# Status / availability message
-		var status_msg := ""
-		if not class_ok:
-			status_msg = "FLEET CARRIER REQ."
-		elif not has_bays and can_afford:
-			status_msg = "NO ESCORT SPACE" if is_cap else "NO BAY SPACE"
-		elif not can_afford:
-			status_msg = "%d PTS SHORT" % (cost - GameManager.score)
-		if status_msg != "":
-			var st_col := C_WARN if (class_ok and has_bays) or not class_ok else C_DANGER
-			var st_size := font.get_string_size(status_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 8)
-			draw_string(font, Vector2(rx + RIGHT_W - 18 - st_size.x, row_y + 40),
-				status_msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, st_col)
+		var cost_size := font.get_string_size(cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 22)
+		draw_string(font, Vector2(rx + RIGHT_W - 28 - cost_size.x, row_y + 30),
+			cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, cost_col)
+		draw_string(font, Vector2(rx + RIGHT_W - 26, row_y + 30),
+			"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
-		# BUY action — whole row is the click target; [ BUY ] label echoes state
-		if fully_visible and can_buy:
-			_buy_btn_rects[wtype] = row
-		var btn := Rect2(rx + RIGHT_W - 70, row_y + SHOP_ROW_H - 24, 56, 16)
-		var btxt := C_ACCENT if (is_hov and can_buy) else (C_DIM if can_buy else C_UNAVAIL)
-		var btn_label := "[ BUY ]" if can_buy else "[ — ]"
-		draw_string(font, Vector2(btn.position.x + 6, btn.position.y + 12),
-			btn_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, btxt)
+		# BUY button slot — affordable: C_INTEL transaction button; gated rows
+		# render the FULL-SIZE reason in the same slot.
+		var slot := Rect2(rx + RIGHT_W - 168.0, row_y + SHOP_ROW_H - 30.0, 154.0, 22.0)
+		if can_buy:
+			if fully_visible:
+				_buy_btn_rects[wtype] = row
+			var buy_state: int = 1 if is_hov else 0
+			_draw_button(font, slot, "[ BUY ]", buy_state, C_INTEL, "", 11)
+		else:
+			var reason := ""
+			var reason_col := C_WARN
+			if not class_ok:
+				reason = "REQUIRES FLEET CARRIER"; reason_col = C_WARN
+			elif not has_bays and can_afford:
+				reason = "NO ESCORT SPACE" if is_cap else "NO BAY SPACE"
+				reason_col = C_WARN
+			else:
+				reason = "%d PTS SHORT" % (cost - GameManager.score)
+				reason_col = C_DANGER
+			# Render as a static disabled-state slab carrying its reason.
+			draw_rect(slot, Color(reason_col.r * 0.12, reason_col.g * 0.12,
+				reason_col.b * 0.12, 1.0))
+			draw_rect(slot, Color(reason_col.r, reason_col.g, reason_col.b, 0.55),
+				false, 1.0)
+			var rsz := font.get_string_size(reason, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
+			draw_string(font,
+				Vector2(slot.position.x + (slot.size.x - rsz.x) * 0.5,
+					slot.position.y + 15.0),
+				reason, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, reason_col)
 
 	# Scrollbar indicator
 	if _shop_max_scroll > 0.0:
@@ -1218,10 +1243,10 @@ func _input(event: InputEvent) -> void:
 		var can_launch := not (GameManager.deployed_wing_indices.is_empty() \
 			and GameManager.reserve_wing_indices.is_empty())
 		if _btn_launch.has_point(p) and can_launch:
-			# Hosted-overlay exit (Part 7). Legacy flow: Main.go_to(State.JUMP).
+			# Hosted-overlay exit (Part 7) — TacticalView reconciles wings on launch.
 			closed.emit(true)
 		elif _btn_back.has_point(p):
-			# Hosted-overlay exit (Part 7). Legacy flow: Main.go_to(State.BRIEFING).
+			# Hosted-overlay exit (Part 7) — BACK cancels with no reconcile.
 			closed.emit(false)
 		elif _upgrade_mode and _upgrade_accept_btn.has_point(p):
 			GameManager.upgrade_carrier()
@@ -1472,30 +1497,6 @@ func _draw_kv_band(x: float, y: float, w: float, label: String,
 	UIChrome.draw_kv_band(self, x, y, w, label, text_col)
 
 
-# bay-pill per SPRITES.md §14 — tick markers indicate budget usage at a glance.
-func _draw_bay_pill(x: float, y: float, used: int, total: int,
-		col: Color) -> void:
-	var pill_w := 92.0 + float(total) * 7.0
-	var pill_h := 18.0
-	# Pill body: rounded-ish via slim accent border on a dim-fill rect
-	draw_rect(Rect2(x, y, pill_w, pill_h), Color(0.06, 0.22, 0.12, 0.40))
-	draw_rect(Rect2(x, y, pill_w, pill_h), col, false, 1.0)
-	# Label
-	var label := "BAYS %d/%d" % [used, total]
-	draw_string(ThemeDB.fallback_font, Vector2(x + 8, y + 13),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col)
-	# Ticks: 5×5 squares, filled = used, hollow grid-bordered = free
-	var tx := x + 78.0
-	var ty := y + 6.0
-	for i in total:
-		var rect := Rect2(tx, ty, 5.0, 5.0)
-		if i < used:
-			draw_rect(rect, col)
-		else:
-			draw_rect(rect, C_BORDER, false, 1.0)
-		tx += 7.0
-
-
 # kv-row per SPRITES.md §14 — dim key on left, body value on right of width w.
 func _draw_kv_row(x: float, y: float, w: float, key: String, value: String,
 		v_col: Color = C_TEXT) -> void:
@@ -1505,6 +1506,119 @@ func _draw_kv_row(x: float, y: float, w: float, key: String, value: String,
 	var v_w := font.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 	draw_string(font, Vector2(x + w - v_w - 12, y + 13),
 		value, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, v_col)
+
+
+# ---------------------------------------------------------------------------
+# Session-2 design-system recipes (component library)
+# ---------------------------------------------------------------------------
+
+# BUTTON — idle / hover / active(selected) / disabled. `accent` recolours the
+# stroke + label hue (C_ACCENT default, pass C_INTEL for buy, C_DANGER etc.).
+# `hint` draws a second small line below the label (e.g. disabled reason).
+# Returns nothing — callers store the rect themselves.
+func _draw_button(font: Font, rect: Rect2, label: String,
+		state: int, accent: Color = C_ACCENT, hint: String = "",
+		label_size: int = 13) -> void:
+	# state: 0 idle · 1 hover · 2 active · 3 disabled
+	var fill: Color
+	var bdr: Color
+	var txt: Color
+	var bw := 1.0
+	match state:
+		1:   # hover
+			fill = Color(accent.r, accent.g, accent.b, 0.12)
+			bdr  = accent
+			txt  = accent
+		2:   # active / selected
+			fill = C_PANEL_HI
+			bdr  = accent
+			txt  = accent
+			bw   = 1.5
+		3:   # disabled
+			fill = Color(C_PANEL.r * 0.7, C_PANEL.g * 0.7, C_PANEL.b * 0.7, 1.0)
+			bdr  = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.45)
+			txt  = C_DIM
+		_:   # idle
+			fill = C_PANEL
+			bdr  = C_BORDER
+			txt  = Color(accent.r, accent.g, accent.b, 0.78)
+	draw_rect(rect, fill)
+	draw_rect(rect, bdr, false, bw)
+	if state == 2:
+		draw_rect(Rect2(rect.position.x, rect.position.y, 3.0, rect.size.y), accent)
+	var lw: float = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
+	var ly := rect.position.y + rect.size.y * 0.5 + label_size * 0.36
+	if hint != "":
+		ly = rect.position.y + rect.size.y * 0.5 - 1.0
+	draw_string(font,
+		Vector2(rect.position.x + (rect.size.x - lw) * 0.5, ly),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, txt)
+	if hint != "":
+		var hw: float = font.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 7).x
+		draw_string(font,
+			Vector2(rect.position.x + (rect.size.x - hw) * 0.5,
+				rect.position.y + rect.size.y * 0.5 + 11.0),
+			hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 7,
+			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.8))
+
+
+# HEADER BAND — filled raised strip + left accent stripe + label (section 16).
+func _draw_header_band(font: Font, x: float, y: float, w: float,
+		label: String, col: Color = C_ACCENT, band_h: float = 22.0) -> void:
+	draw_rect(Rect2(x, y, w, band_h), C_PANEL_HI)
+	draw_rect(Rect2(x, y, 3.0, band_h), col)
+	draw_string(font, Vector2(x + 12, y + band_h * 0.5 + 4.0),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
+
+
+# PILL — stroked stadium capsule with a semantic tint + centred label (size 9).
+# `filled` paints a faint raised fill (used for the active/selected pill).
+func _draw_pill(font: Font, rect: Rect2, label: String, col: Color,
+		filled: bool = false) -> void:
+	if filled:
+		draw_rect(rect, Color(col.r, col.g, col.b, 0.14))
+	var r := rect.size.y * 0.5
+	# stadium = mid rect + two end caps
+	draw_rect(Rect2(rect.position.x + r, rect.position.y,
+		rect.size.x - r * 2.0, rect.size.y),
+		Color(col.r, col.g, col.b, 0.14) if filled else Color(0, 0, 0, 0))
+	draw_arc(Vector2(rect.position.x + r, rect.position.y + r), r,
+		PI * 0.5, PI * 1.5, 10, col, 1.0)
+	draw_arc(Vector2(rect.position.x + rect.size.x - r, rect.position.y + r), r,
+		-PI * 0.5, PI * 0.5, 10, col, 1.0)
+	draw_line(Vector2(rect.position.x + r, rect.position.y),
+		Vector2(rect.position.x + rect.size.x - r, rect.position.y), col, 1.0)
+	draw_line(Vector2(rect.position.x + r, rect.position.y + rect.size.y),
+		Vector2(rect.position.x + rect.size.x - r, rect.position.y + rect.size.y), col, 1.0)
+	var lw: float = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	draw_string(font,
+		Vector2(rect.position.x + (rect.size.x - lw) * 0.5, rect.position.y + rect.size.y * 0.5 + 3.0),
+		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col)
+
+
+# SEGMENTED GAUGE — one filled C_ACCENT rect per used slot + one stroked empty
+# rect per free slot, then "used/total" text. Replaces tiny 5px tick markers.
+func _draw_segmented_gauge(font: Font, x: float, y: float,
+		used: int, total: int, col: Color,
+		seg_w: float = 13.0, seg_h: float = 13.0, gap: float = 3.0) -> float:
+	var sx := x
+	for i in maxi(total, 0):
+		var r := Rect2(sx, y, seg_w, seg_h)
+		if i < used:
+			draw_rect(r, col)
+		else:
+			draw_rect(r, Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.7), false, 1.0)
+		sx += seg_w + gap
+	var lbl := "%d/%d" % [used, total]
+	draw_string(font, Vector2(sx + 4.0, y + seg_h - 2.0),
+		lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_TEXT)
+	var lw: float = font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+	return sx + 4.0 + lw   # right edge x
+
+
+# ZEBRA ROW — alternate C_PANEL / C_PANEL_HI by index for scannable lists.
+func _zebra_col(idx: int) -> Color:
+	return C_PANEL_HI if (idx % 2 == 1) else C_PANEL
 
 
 func _mission_tip() -> String:
@@ -1716,20 +1830,37 @@ func _draw_armory(font: Font) -> void:
 	var area_y := TITLE_H + 8.0
 	var area_h := 720.0 - TITLE_H - BOTTOM_H - 16.0
 
-	# ── Column 1: hardpoints ────────────────────────────────────────────
-	var c1_x := 24.0
-	var c1_w := 376.0
-	_draw_armory_panel(c1_x, area_y, c1_w, area_h, "HARDPOINTS")
+	# Live pending-cost chip, top-right of the title bar.
+	var pend := _armory_pending_cost()
+	if pend > 0:
+		var pc_lbl := "PENDING: −%d PTS" % pend
+		var pc_w: float = font.get_string_size(pc_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		draw_string(font, Vector2(1266 - pc_w, 23), pc_lbl,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
+			C_WARN if GameManager.score >= pend else C_DANGER)
+
 	var classes := _armory_slot_classes()
 	var labels  := _armory_slot_labels()
-	var c1_view_top:    float = area_y + 28.0
-	var c1_view_bottom: float = area_y + area_h - 4.0
+
+	# Bottom strip (FRAME MODS + PERKS) is fixed; master/detail share the
+	# vertical band above it.
+	var strip_h := 152.0
+	var strip_y := area_y + area_h - strip_h
+	var md_h := strip_y - area_y - 8.0   # height of master + detail panels
+
+	# ── MASTER: hardpoint list (left, selectable, scrollable) ───────────
+	var c1_x := 24.0
+	var c1_w := 420.0
+	_draw_armory_panel(c1_x, area_y, c1_w, md_h, "HARDPOINTS")
+	var c1_view_top:    float = area_y + 24.0
+	var c1_view_bottom: float = area_y + md_h - 4.0
 	_armory_slot_rect = Rect2(c1_x, c1_view_top, c1_w, c1_view_bottom - c1_view_top)
-	var c1_content_h:   float = float(classes.size()) * 62.0
+	const SLOT_RH := 44.0
+	var c1_content_h:   float = float(classes.size()) * SLOT_RH
 	_armory_slot_max = maxf(0.0,
 		c1_content_h - (c1_view_bottom - c1_view_top - 4.0))
 	_armory_slot_scroll = clampf(_armory_slot_scroll, 0.0, _armory_slot_max)
-	var slot_y  := area_y + 32.0 - _armory_slot_scroll
+	var slot_y  := c1_view_top + 4.0 - _armory_slot_scroll
 	for i in classes.size():
 		var slot_class: String = classes[i]
 		var pending_id: String = ""
@@ -1741,42 +1872,57 @@ func _draw_armory(font: Font) -> void:
 		var label: String = "Slot %d" % (i + 1)
 		if i < labels.size():
 			label = labels[i]
-		var slot_r := Rect2(c1_x + 8, slot_y, c1_w - 16, 56)
-		# Skip rows fully outside the visible panel area.
+		var slot_r := Rect2(c1_x + 8, slot_y, c1_w - 16, SLOT_RH - 4.0)
 		if slot_r.position.y + slot_r.size.y < c1_view_top - 0.5 \
 				or slot_r.position.y > c1_view_bottom + 0.5:
-			slot_y += 62.0
+			slot_y += SLOT_RH
 			continue
 		var sel := (i == _armory_selected_slot)
-		var bg := C_SEL_BG if sel else C_UNSEL_BG
-		draw_rect(slot_r, bg)
-		var bdr := C_ACCENT if sel else C_BORDER
-		draw_rect(slot_r, bdr, false, 1.0)
-		draw_string(font, Vector2(slot_r.position.x + 10, slot_r.position.y + 16),
-			label.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_TEXT)
-		var class_tag := slot_class.replace("_", " ")
-		draw_string(font,
-			Vector2(slot_r.position.x + slot_r.size.x - 92, slot_r.position.y + 16),
-			class_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-		var v_name: String = "—"
+		# Active-style for selected (C_PANEL_HI + accent stripe), zebra otherwise.
+		draw_rect(slot_r, C_PANEL_HI if sel else _zebra_col(i))
+		var bdr: Color = C_ACCENT if sel else C_BORDER
+		draw_rect(slot_r, bdr, false, 1.5 if sel else 1.0)
+		if sel:
+			draw_rect(Rect2(slot_r.position.x, slot_r.position.y, 4.0, slot_r.size.y),
+				C_ACCENT)
+		draw_string(font, Vector2(slot_r.position.x + 12, slot_r.position.y + 16),
+			label.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
+			C_TEXT if sel else C_TEXT)
+		# Sub-line: class · variant. Pending-changed variants in C_WARN.
+		var v_name: String = "STOCK"
 		if not v.is_empty():
-			v_name = String(v["name"])
+			v_name = String(v["name"]).to_upper()
 		var snap_id: String = ""
 		if i < _armory_snapshot_choices.size():
 			snap_id = String(_armory_snapshot_choices[i])
 		var pend_diff := pending_id != snap_id
-		var v_col := C_WARN if pend_diff else C_ACCENT
-		draw_string(font, Vector2(slot_r.position.x + 10, slot_r.position.y + 38),
-			"▶ " + v_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, v_col)
+		var class_tag := slot_class.replace("_", " ")
+		var sub := "%s · %s" % [class_tag, v_name]
+		if pend_diff:
+			sub += " (pending)"
+		draw_string(font, Vector2(slot_r.position.x + 12, slot_r.position.y + 31),
+			sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+			C_WARN if pend_diff else (C_INTEL if v_name != "STOCK" else C_DIM))
+		if sel:
+			draw_string(font,
+				Vector2(slot_r.position.x + slot_r.size.x - 16, slot_r.position.y + 22),
+				"▸", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
 		_armory_slot_rects.append({"rect": slot_r, "slot_idx": i})
-		slot_y += 62.0
+		slot_y += SLOT_RH
 
-	# ── Column 2: variant catalog for selected slot ─────────────────────
-	var c2_x := 412.0
-	var c2_w := 408.0
-	_draw_armory_panel(c2_x, area_y, c2_w, area_h, "VARIANT CATALOG")
-	var c2_view_top:    float = area_y + 28.0
-	var c2_view_bottom: float = area_y + area_h - 4.0
+	# ── DETAIL: variant catalog for the selected slot (right, one scroll) ─
+	var c2_x := 464.0
+	var c2_w := 792.0
+	var sel_class_lbl := ""
+	if _armory_selected_slot >= 0 and _armory_selected_slot < labels.size():
+		sel_class_lbl = String(labels[_armory_selected_slot]).to_upper()
+	var cat_title := "VARIANT CATALOG"
+	if sel_class_lbl != "" and _armory_selected_slot < classes.size():
+		cat_title = "%s — %s" % [sel_class_lbl,
+			String(classes[_armory_selected_slot]).replace("_", " ")]
+	_draw_armory_panel(c2_x, area_y, c2_w, md_h, cat_title)
+	var c2_view_top:    float = area_y + 24.0
+	var c2_view_bottom: float = area_y + md_h - 4.0
 	_armory_var_rect = Rect2(c2_x, c2_view_top, c2_w, c2_view_bottom - c2_view_top)
 	if _armory_selected_slot >= 0 and _armory_selected_slot < classes.size():
 		var sel_class: String = classes[_armory_selected_slot]
@@ -1787,58 +1933,36 @@ func _draw_armory(font: Font) -> void:
 			pending_id_sel = String(_armory_pending_choices[_armory_selected_slot])
 		var resolved_id: String = pending_id_sel if pending_id_sel != "" else stock_id
 
-		var c2_content_h: float = float(variants.size()) * 90.0
+		const VAR_RH := 56.0
+		var c2_content_h: float = float(variants.size()) * VAR_RH
 		_armory_var_max = maxf(0.0,
 			c2_content_h - (c2_view_bottom - c2_view_top - 4.0))
 		_armory_var_scroll = clampf(_armory_var_scroll, 0.0, _armory_var_max)
-		var vy := area_y + 32.0 - _armory_var_scroll
+		var vy := c2_view_top + 4.0 - _armory_var_scroll
+		var vidx := 0
 		for v_var in variants:
 			var v: Dictionary = v_var
 			var vid: String = String(v["id"])
 			var equipped := vid == resolved_id
 			var owned := (vid == stock_id) \
 				or GameManager.is_variant_owned(sel_class, vid)
-			var rect_v := Rect2(c2_x + 8, vy, c2_w - 16, 84)
-			# Skip variants fully outside the visible panel area.
+			var rect_v := Rect2(c2_x + 8, vy, c2_w - 16, VAR_RH - 4.0)
+			vidx += 1
 			if rect_v.position.y + rect_v.size.y < c2_view_top - 0.5 \
 					or rect_v.position.y > c2_view_bottom + 0.5:
-				vy += 90.0
+				vy += VAR_RH
 				continue
-			var bg2: Color
-			if equipped:
-				bg2 = C_SEL_BG
-			elif owned:
-				bg2 = Color(0.04, 0.10, 0.06)
-			else:
-				bg2 = C_UNSEL_BG
-			draw_rect(rect_v, bg2)
+			# Selected = active style; else zebra.
+			draw_rect(rect_v, C_PANEL_HI if equipped else _zebra_col(vidx - 1))
 			var bdr2: Color = C_ACCENT if equipped else C_BORDER
-			draw_rect(rect_v, bdr2, false, 1.0)
-			draw_string(font, Vector2(rect_v.position.x + 10, rect_v.position.y + 18),
+			draw_rect(rect_v, bdr2, false, 1.5 if equipped else 1.0)
+			if equipped:
+				draw_rect(Rect2(rect_v.position.x, rect_v.position.y, 4.0, rect_v.size.y),
+					C_ACCENT)
+			draw_string(font, Vector2(rect_v.position.x + 12, rect_v.position.y + 20),
 				String(v["name"]).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
 				C_ACCENT if equipped else C_TEXT)
-			var cost_int: int = int(v.get("cost", 0))
-			var cost_lbl: String
-			var cost_col: Color
-			if cost_int == 0:
-				cost_lbl = "STOCK"
-				cost_col = C_DIM
-			elif owned:
-				cost_lbl = "OWNED"
-				cost_col = C_GOOD
-			else:
-				cost_lbl = "%d PTS" % cost_int
-				cost_col = C_ACCENT if GameManager.score >= cost_int else C_DANGER
-			var cost_w: float = font.get_string_size(cost_lbl,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
-			draw_string(font,
-				Vector2(rect_v.position.x + rect_v.size.x - 12 - cost_w,
-					rect_v.position.y + 18),
-				cost_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, cost_col)
-			draw_string(font, Vector2(rect_v.position.x + 10, rect_v.position.y + 38),
-				String(v.get("desc", "")), HORIZONTAL_ALIGNMENT_LEFT,
-				int(rect_v.size.x - 20), 9, C_DIM)
-			# Stat strip
+			# One-line stat strip (label size).
 			var stat_strs: Array = []
 			var rm := float(v.get("range_mul", 1.0))
 			var cm := float(v.get("cd_mul", 1.0))
@@ -1855,204 +1979,202 @@ func _draw_armory(font: Font) -> void:
 			var ttm := float(v.get("torpedo_turn_mul", 1.0))
 			if abs(ttm - 1.0) > 0.001:
 				stat_strs.append("TURN %+.0f%%" % ((ttm - 1.0) * 100.0))
-			if not stat_strs.is_empty():
+			var strip := " · ".join(stat_strs) if not stat_strs.is_empty() \
+				else String(v.get("desc", ""))
+			draw_string(font, Vector2(rect_v.position.x + 12, rect_v.position.y + 40),
+				strip, HORIZONTAL_ALIGNMENT_LEFT, int(c2_w - 200), 9, C_DIM)
+			# Cost as a C_INTEL buy chip / OWNED / STOCK tag, right-aligned.
+			var cost_int: int = int(v.get("cost", 0))
+			if cost_int == 0:
+				var stk := "STOCK"
+				var stk_w: float = font.get_string_size(stk,
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 				draw_string(font,
-					Vector2(rect_v.position.x + 10, rect_v.position.y + 64),
-					" · ".join(stat_strs),
-					HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-			if equipped:
-				var tag := "[ EQUIPPED ]"
-				var tag_w: float = font.get_string_size(tag,
-					HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+					Vector2(rect_v.position.x + rect_v.size.x - 14 - stk_w,
+						rect_v.position.y + 30),
+					stk, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
+			elif owned:
+				var own := "OWNED"
+				var own_w: float = font.get_string_size(own,
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 				draw_string(font,
-					Vector2(rect_v.position.x + rect_v.size.x - 12 - tag_w,
-						rect_v.position.y + 70),
-					tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+					Vector2(rect_v.position.x + rect_v.size.x - 14 - own_w,
+						rect_v.position.y + 30),
+					own, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_GOOD)
+			else:
+				var afford := GameManager.score >= cost_int
+				var chip := Rect2(rect_v.position.x + rect_v.size.x - 110.0,
+					rect_v.position.y + (rect_v.size.y - 26.0) * 0.5, 96.0, 26.0)
+				var chip_col := C_INTEL if afford else C_DANGER
+				draw_rect(chip, Color(chip_col.r * 0.12, chip_col.g * 0.12,
+					chip_col.b * 0.12, 1.0))
+				draw_rect(chip, chip_col, false, 1.0)
+				var chip_lbl := "%d PTS" % cost_int
+				var cl_w: float = font.get_string_size(chip_lbl,
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+				draw_string(font,
+					Vector2(chip.position.x + (chip.size.x - cl_w) * 0.5,
+						chip.position.y + 17.0),
+					chip_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, chip_col)
 			_armory_var_rects.append({
 				"rect": rect_v, "slot_idx": _armory_selected_slot,
 				"variant_id": vid,
 			})
-			vy += 90.0
+			vy += VAR_RH
 
-	# ── Column 3: mods (top) and perks (bottom) ─────────────────────────
-	var c3_x := 832.0
-	var c3_w := 424.0
-	var mods_h := 288.0
-	_draw_armory_panel(c3_x, area_y, c3_w, mods_h,
-		"FRAME MODS  (%d/%d)" % [_armory_pending_mods.size(),
-			WingData.MAX_MOD_SLOTS])
-	var c3_mod_view_top:    float = area_y + 28.0
-	var c3_mod_view_bottom: float = area_y + mods_h - 4.0
-	_armory_mod_rect = Rect2(c3_x, c3_mod_view_top, c3_w,
-		c3_mod_view_bottom - c3_mod_view_top)
-	var mod_keys: Array = Weapons.MOD_DEFS.keys()
-	var c3_mod_content_h: float = float(mod_keys.size()) * 33.0
-	_armory_mod_max = maxf(0.0,
-		c3_mod_content_h - (c3_mod_view_bottom - c3_mod_view_top - 4.0))
-	_armory_mod_scroll = clampf(_armory_mod_scroll, 0.0, _armory_mod_max)
-	var my := area_y + 32.0 - _armory_mod_scroll
-	for mid in mod_keys:
-		var mid_s: String = mid
-		var mdef: Dictionary = Weapons.MOD_DEFS[mid_s]
-		var equipped := _armory_pending_mods.has(mid_s)
-		var owned := GameManager.owned_mods.has(mid_s)
-		var rect_m := Rect2(c3_x + 8, my, c3_w - 16, 30)
-		# Skip mods fully outside the visible panel area.
-		if rect_m.position.y + rect_m.size.y < c3_mod_view_top - 0.5 \
-				or rect_m.position.y > c3_mod_view_bottom + 0.5:
-			my += 33.0
-			continue
-		var bg3: Color
-		if equipped:
-			bg3 = C_SEL_BG
-		elif owned:
-			bg3 = Color(0.04, 0.08, 0.06)
-		else:
-			bg3 = Color(0.03, 0.05, 0.04)
-		draw_rect(rect_m, bg3)
-		var bdr3: Color
-		if equipped:
-			bdr3 = C_ACCENT
-		elif owned:
-			bdr3 = C_BORDER
-		else:
-			bdr3 = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.4)
-		draw_rect(rect_m, bdr3, false, 1.0)
-		var mname: String = String(mdef["name"]).to_upper()
-		var mcol := C_TEXT if owned else C_UNAVAIL
-		if equipped:
-			mcol = C_ACCENT
-		draw_string(font, Vector2(rect_m.position.x + 10, rect_m.position.y + 12),
-			mname, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, mcol)
-		draw_string(font, Vector2(rect_m.position.x + 10, rect_m.position.y + 24),
-			String(mdef.get("desc", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-		var tag_str := ""
-		var tag_col := C_DIM
-		if equipped:
-			tag_str = "[ SLOTTED ]"; tag_col = C_ACCENT
-		elif not owned:
-			tag_str = "%d PTS · SHOP" % int(mdef.get("cost", 0))
-			tag_col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.85)
-		else:
-			if _armory_pending_mods.size() < WingData.MAX_MOD_SLOTS:
-				tag_str = "[ SLOT ]"; tag_col = C_GOOD
-			else:
-				tag_str = "FULL"; tag_col = C_DIM
-		var tag_w: float = font.get_string_size(tag_str,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-		draw_string(font,
-			Vector2(rect_m.position.x + rect_m.size.x - 10 - tag_w,
-				rect_m.position.y + 18),
-			tag_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, tag_col)
-		_armory_mod_rects.append({
-			"rect": rect_m, "mod_id": mid_s,
-			"equipped": equipped, "owned": owned,
-		})
-		my += 33.0
-
-	# Perks panel — capital wings route to CAPITAL_PERK_DEFS (captain catalog),
-	# everyone else uses PERK_DEFS (pilot catalog).
-	var perk_y := area_y + mods_h + 8.0
-	var perk_h := area_h - mods_h - 8.0
-	var picks_left := _armory_snapshot_picks - maxi(0,
-		_armory_pending_perks.size() - _armory_snapshot_perks.size())
-	var slots_total: int = pilot.perk_slots() if pilot else 0
+	# ── FIXED STRIP: FRAME MODS (left) + PILOT/CAPTAIN PERKS (right) ─────
+	# No scroll: both lists fit the strip via flow rows. Scroll rects are
+	# parked on the strip with max=0 so the wheel router is a harmless no-op.
 	var is_cap_wing: bool = (
 		_armory_wing_idx >= 0 and _armory_wing_idx < GameManager.wings.size()
 		and (GameManager.wings[_armory_wing_idx] as WingData).is_capital()
 	)
+	var picks_left := _armory_snapshot_picks - maxi(0,
+		_armory_pending_perks.size() - _armory_snapshot_perks.size())
+	var slots_total: int = pilot.perk_slots() if pilot else 0
+
+	var strip_left_x := 24.0
+	var strip_left_w := 600.0
+	var strip_right_x := 640.0
+	var strip_right_w := 616.0
+
+	# FRAME MODS panel.
+	_draw_armory_panel(strip_left_x, strip_y, strip_left_w, strip_h,
+		"FRAME MODS  (%d/%d SLOTS)" % [_armory_pending_mods.size(),
+			WingData.MAX_MOD_SLOTS])
+	_armory_mod_rect = Rect2(strip_left_x, strip_y, strip_left_w, strip_h)
+	_armory_mod_max = 0.0
+	_armory_mod_scroll = 0.0
+	var mod_keys: Array = Weapons.MOD_DEFS.keys()
+	# Two columns of compact mod chips inside the strip.
+	var mod_cols := 2
+	var mod_cw := (strip_left_w - 24.0) / float(mod_cols)
+	var mod_rh := 28.0
+	var mod_x0 := strip_left_x + 12.0
+	var mod_y0 := strip_y + 30.0
+	for mi in mod_keys.size():
+		var mid_s: String = mod_keys[mi]
+		var mdef: Dictionary = Weapons.MOD_DEFS[mid_s]
+		var equipped := _armory_pending_mods.has(mid_s)
+		var owned := GameManager.owned_mods.has(mid_s)
+		var col_i := mi % mod_cols
+		var row_i := floori(float(mi) / float(mod_cols))
+		var rect_m := Rect2(mod_x0 + float(col_i) * mod_cw,
+			mod_y0 + float(row_i) * (mod_rh + 4.0), mod_cw - 8.0, mod_rh)
+		var bg3: Color
+		var bdr3: Color
+		if equipped:
+			bg3 = C_PANEL_HI; bdr3 = C_ACCENT
+		elif owned:
+			bg3 = C_PANEL; bdr3 = C_BORDER
+		else:
+			bg3 = C_PANEL
+			bdr3 = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.4)
+		draw_rect(rect_m, bg3)
+		draw_rect(rect_m, bdr3, false, 1.5 if equipped else 1.0)
+		if equipped:
+			draw_rect(Rect2(rect_m.position.x, rect_m.position.y, 3.0, rect_m.size.y),
+				C_ACCENT)
+		var mname: String = String(mdef["name"]).to_upper()
+		var mcol := C_ACCENT if equipped else (C_TEXT if owned else C_UNAVAIL)
+		draw_string(font, Vector2(rect_m.position.x + 10, rect_m.position.y + 12),
+			mname, HORIZONTAL_ALIGNMENT_LEFT, int(mod_cw - 70), 10, mcol)
+		var tag_str := ""
+		var tag_col := C_DIM
+		if equipped:
+			tag_str = "SLOTTED"; tag_col = C_ACCENT
+		elif not owned:
+			tag_str = "%d · SHOP" % int(mdef.get("cost", 0))
+			tag_col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.85)
+		elif _armory_pending_mods.size() < WingData.MAX_MOD_SLOTS:
+			tag_str = "+ SLOT"; tag_col = C_GOOD
+		else:
+			tag_str = "FULL"; tag_col = C_DIM
+		draw_string(font, Vector2(rect_m.position.x + 10, rect_m.position.y + 24),
+			tag_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, tag_col)
+		_armory_mod_rects.append({
+			"rect": rect_m, "mod_id": mid_s,
+			"equipped": equipped, "owned": owned,
+		})
+
+	# PILOT / CAPTAIN PERKS panel.
 	var perk_panel_label: String = "CAPTAIN PERKS" if is_cap_wing else "PILOT PERKS"
-	_draw_armory_panel(c3_x, perk_y, c3_w, perk_h,
-		"%s  %d/%d  ·  %d picks" % [
-			perk_panel_label,
-			_armory_pending_perks.size(), slots_total, picks_left])
-	var c3_perk_view_top:    float = perk_y + 28.0
-	var c3_perk_view_bottom: float = perk_y + perk_h - 4.0
-	_armory_perk_rect = Rect2(c3_x, c3_perk_view_top, c3_w,
-		c3_perk_view_bottom - c3_perk_view_top)
+	var perk_suffix := ""
+	if pilot:
+		perk_suffix = "  ·  \"%s\"  %d/%d  ·  %d PICKS" % [
+			pilot.callsign, _armory_pending_perks.size(), slots_total, picks_left]
+	_draw_armory_panel(strip_right_x, strip_y, strip_right_w, strip_h,
+		perk_panel_label + perk_suffix)
+	_armory_perk_rect = Rect2(strip_right_x, strip_y, strip_right_w, strip_h)
+	_armory_perk_max = 0.0
+	_armory_perk_scroll = 0.0
 	var perk_catalog: Dictionary = (
 		Weapons.CAPITAL_PERK_DEFS if is_cap_wing else Weapons.PERK_DEFS
 	)
 	var perk_keys: Array = perk_catalog.keys()
-	var c3_perk_content_h: float = float(perk_keys.size()) * 33.0
-	_armory_perk_max = maxf(0.0,
-		c3_perk_content_h - (c3_perk_view_bottom - c3_perk_view_top - 4.0))
-	_armory_perk_scroll = clampf(_armory_perk_scroll, 0.0, _armory_perk_max)
-	var py := perk_y + 32.0 - _armory_perk_scroll
-	for pid in perk_keys:
-		var pid_s: String = pid
+	var perk_cols := 2
+	var perk_cw := (strip_right_w - 24.0) / float(perk_cols)
+	var perk_rh := 28.0
+	var perk_x0 := strip_right_x + 12.0
+	var perk_y0 := strip_y + 30.0
+	for pi in perk_keys.size():
+		var pid_s: String = perk_keys[pi]
 		var pdef: Dictionary = perk_catalog[pid_s]
 		var equipped := _armory_pending_perks.has(pid_s)
 		var rank_req: int = int(pdef.get("rank_req", 1))
 		var rank_ok := pilot != null and pilot.skill_level >= rank_req
-		var rect_p := Rect2(c3_x + 8, py, c3_w - 16, 30)
-		# Skip perks fully outside the visible panel area.
-		if rect_p.position.y + rect_p.size.y < c3_perk_view_top - 0.5 \
-				or rect_p.position.y > c3_perk_view_bottom + 0.5:
-			py += 33.0
-			continue
+		var col_i := pi % perk_cols
+		var row_i := floori(float(pi) / float(perk_cols))
+		var rect_p := Rect2(perk_x0 + float(col_i) * perk_cw,
+			perk_y0 + float(row_i) * (perk_rh + 4.0), perk_cw - 8.0, perk_rh)
 		var bgp: Color
-		if equipped:
-			bgp = C_SEL_BG
-		elif rank_ok:
-			bgp = Color(0.04, 0.08, 0.06)
-		else:
-			bgp = Color(0.03, 0.05, 0.04)
-		draw_rect(rect_p, bgp)
 		var bdrp: Color
 		if equipped:
-			bdrp = C_ACCENT
+			bgp = C_PANEL_HI; bdrp = C_ACCENT
 		elif rank_ok:
-			bdrp = C_BORDER
+			bgp = C_PANEL; bdrp = C_BORDER
 		else:
+			bgp = C_PANEL
 			bdrp = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.4)
-		draw_rect(rect_p, bdrp, false, 1.0)
-		var pname: String = String(pdef["name"]).to_upper()
-		var pcol := C_TEXT if rank_ok else C_UNAVAIL
+		draw_rect(rect_p, bgp)
+		draw_rect(rect_p, bdrp, false, 1.5 if equipped else 1.0)
 		if equipped:
-			pcol = C_ACCENT
+			draw_rect(Rect2(rect_p.position.x, rect_p.position.y, 3.0, rect_p.size.y),
+				C_ACCENT)
+		var pname: String = String(pdef["name"]).to_upper()
+		var pcol := C_ACCENT if equipped else (C_TEXT if rank_ok else C_UNAVAIL)
 		draw_string(font, Vector2(rect_p.position.x + 10, rect_p.position.y + 12),
-			pname, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, pcol)
-		draw_string(font, Vector2(rect_p.position.x + 10, rect_p.position.y + 24),
-			String(pdef.get("desc", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+			pname, HORIZONTAL_ALIGNMENT_LEFT, int(perk_cw - 80), 10, pcol)
 		var ptag := ""
 		var ptag_col := C_DIM
 		if equipped:
-			ptag = "[ EQUIPPED ]"; ptag_col = C_ACCENT
+			ptag = "EQUIPPED"; ptag_col = C_ACCENT
 		elif not rank_ok:
 			ptag = "RANK %d REQ" % rank_req
 			ptag_col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.85)
 		elif picks_left > 0 and _armory_pending_perks.size() < slots_total:
-			ptag = "[ EQUIP ]"; ptag_col = C_GOOD
+			ptag = "+ EQUIP"; ptag_col = C_GOOD
 		else:
 			ptag = "NO PICKS" if picks_left <= 0 else "FULL"
 			ptag_col = C_WARN
-		var ptag_w: float = font.get_string_size(ptag,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-		draw_string(font,
-			Vector2(rect_p.position.x + rect_p.size.x - 10 - ptag_w,
-				rect_p.position.y + 18),
-			ptag, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ptag_col)
+		draw_string(font, Vector2(rect_p.position.x + 10, rect_p.position.y + 24),
+			ptag, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, ptag_col)
 		_armory_perk_rects.append({
 			"rect": rect_p, "perk_id": pid_s,
 			"equipped": equipped, "rank_ok": rank_ok,
 		})
-		py += 33.0
 
 	# ── Bottom bar ──────────────────────────────────────────────────────
 	var by := 720.0 - BOTTOM_H
 	draw_rect(Rect2(0, by, 1280, BOTTOM_H), Color(0.03, 0.05, 0.04, 0.95))
 	draw_line(Vector2(0, by), Vector2(1280, by), C_BORDER, 1.0)
 
-	# RESET
+	# RESET — neutral.
 	_armory_reset_rect = Rect2(24, by + 8, 160, 40)
-	draw_rect(_armory_reset_rect,
-		C_BTN_HOV if _armory_reset_hover else C_BTN_IDLE)
-	draw_rect(_armory_reset_rect, C_BTN_BDR, false, 1.0)
-	draw_string(font, Vector2(70, by + 33), "RESET",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_BTN_TXT)
+	_draw_button(font, _armory_reset_rect, "RESET",
+		1 if _armory_reset_hover else 0, C_TEXT)
 
-	# Pending cost (centered)
+	# Live pending cost (centered).
 	var cost := _armory_pending_cost()
 	var cost_str := "PENDING COST: %d PTS" % cost
 	var cost_col: Color
@@ -2067,15 +2189,12 @@ func _draw_armory(font: Font) -> void:
 	draw_string(font, Vector2(640.0 - csz * 0.5, by + 35),
 		cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, cost_col)
 
-	# CANCEL
+	# CANCEL — neutral.
 	_armory_cancel_rect = Rect2(880, by + 8, 160, 40)
-	draw_rect(_armory_cancel_rect,
-		C_BTN_HOV if _armory_cancel_hover else C_BTN_IDLE)
-	draw_rect(_armory_cancel_rect, C_BTN_BDR, false, 1.0)
-	draw_string(font, Vector2(925, by + 33), "CANCEL",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_BTN_TXT)
+	_draw_button(font, _armory_cancel_rect, "CANCEL",
+		1 if _armory_cancel_hover else 0, C_TEXT)
 
-	# APPLY
+	# APPLY — primary action, shows the live pending cost ("APPLY −80").
 	_armory_apply_rect = Rect2(1064, by + 6, 192, 44)
 	var can_apply := cost == 0 or GameManager.score >= cost
 	var abg := C_LCH_HOV if (_armory_apply_hover and can_apply) else C_LCH_IDLE
@@ -2086,7 +2205,7 @@ func _draw_armory(font: Font) -> void:
 		abdr = Color(C_LCH_BDR.r, C_LCH_BDR.g, C_LCH_BDR.b, pa)
 	draw_rect(_armory_apply_rect, abg)
 	draw_rect(_armory_apply_rect, abdr, false, 1.5)
-	var albl := "[ APPLY ]"
+	var albl := "[ APPLY −%d ]" % cost if cost > 0 else "[ APPLY ]"
 	var albl_w: float = font.get_string_size(albl,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
 	draw_string(font,
@@ -2098,11 +2217,13 @@ func _draw_armory(font: Font) -> void:
 
 func _draw_armory_panel(x: float, y: float, w: float, h: float,
 		title: String) -> void:
-	draw_rect(Rect2(x, y, w, h), Color(0.03, 0.05, 0.04))
+	draw_rect(Rect2(x, y, w, h), C_PANEL)
 	draw_rect(Rect2(x, y, w, h), C_BORDER, false, 1.0)
-	draw_rect(Rect2(x, y, w, 22), Color(0.06, 0.12, 0.08))
+	# Header band: raised fill + left accent stripe + label.
+	draw_rect(Rect2(x, y, w, 22), C_PANEL_HI)
+	draw_rect(Rect2(x, y, 3.0, 22), C_ACCENT)
 	draw_line(Vector2(x, y + 22), Vector2(x + w, y + 22), C_BORDER, 1.0)
-	draw_string(ThemeDB.fallback_font, Vector2(x + 10, y + 16),
+	draw_string(ThemeDB.fallback_font, Vector2(x + 12, y + 16),
 		title, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
 
 
@@ -2136,7 +2257,7 @@ func _armory_input(event: InputEvent) -> void:
 			return
 		if _armory_slot_rect.has_point(p):
 			_armory_slot_scroll = clampf(
-				_armory_slot_scroll + dir * 62.0, 0.0, _armory_slot_max)
+				_armory_slot_scroll + dir * 44.0, 0.0, _armory_slot_max)
 			queue_redraw()
 			return
 		if _armory_mod_rect.has_point(p):

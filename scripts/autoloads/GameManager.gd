@@ -3,7 +3,10 @@ extends Node
 # ---------------------------------------------------------------------------
 # State machine
 # ---------------------------------------------------------------------------
-enum State { MENU, BASE, BRIEFING, LOADOUT, JUMP, TACTICAL, DEBRIEF }
+# Persistent-tactical-hub flow has only two real scene states; loadout / shop /
+# drydock / debrief are in-tactical overlays, not states. (BASE / BRIEFING /
+# JUMP / LOADOUT / DEBRIEF were removed with the old scene-chain screens.)
+enum State { MENU, TACTICAL }
 var state: State = State.MENU
 
 # ---------------------------------------------------------------------------
@@ -41,7 +44,7 @@ var score: int        = 0
 var wings: Array = []                   # Array[WingData]
 var deployed_wing_indices: Array = []   # Array[int] — start flying immediately
 var reserve_wing_indices:  Array = []   # Array[int] — start docked, launch on demand
-var current_mission: MissionData = null # set on accept, read by BriefingScreen
+var current_mission: MissionData = null # legacy mission ref; live flow uses designated_mission. Still read by the LoadoutScreen overlay / TacticalView fallback.
 var debrief_data: Dictionary   = {}    # populated by TacticalView, read by DebriefScreen
 
 # ---------------------------------------------------------------------------
@@ -138,28 +141,6 @@ func new_campaign(sector_count: int, seed_val: int) -> void:
 # Flow control
 # ---------------------------------------------------------------------------
 
-# DEPRECATED (legacy linear flow). The persistent-hub refactor splits this:
-#   war tick      → WarStateManager.advance_war (jump / drydock / periodic)
-#   carrier repair + wing replenish → replenish_at_base (drydock / base docking)
-#   mission outcome record          → apply_mission_outcome
-# Retained as a shim until every caller migrates, then removed.
-func return_to_base(hull_pct: float, sector_idx: int = -1,
-		enemy_killed: Dictionary = {},
-		friendly_killed: Dictionary = {}) -> void:
-	carrier_hull_pct = hull_pct
-	if sector_idx >= 0 and not enemy_killed.is_empty():
-		WarStateManager.apply_mission_kills(sector_idx, enemy_killed)
-		debrief_data["enemy_killed"] = enemy_killed.duplicate()
-	if sector_idx >= 0 and not friendly_killed.is_empty():
-		WarStateManager.apply_friendly_losses(sector_idx, friendly_killed)
-		debrief_data["friendly_killed"] = friendly_killed.duplicate()
-	var ticks := WarStateManager.ticks_for_damage(hull_pct)
-	WarStateManager.tick(ticks)
-	replenish_at_base()
-	state = State.BASE
-	SaveManager.save_game()
-
-
 # Full carrier repair + wing replenishment + wound/model maintenance. Fired on
 # base docking / drydock in the persistent-hub flow (no scene swap, no war tick
 # — the war tick is the drydock's separate cost). The single source of truth for
@@ -236,7 +217,7 @@ func carrier_escort_count() -> int:
 
 
 # Pre-fill deployed_wing_indices with all operational wings that fit in the bay.
-# Called by BriefingScreen before transitioning to LoadoutScreen.
+# Used as the default loadout when no saved deploy/reserve set survives load.
 func set_default_loadout() -> void:
 	deployed_wing_indices.clear()
 	reserve_wing_indices.clear()
@@ -439,8 +420,8 @@ func _new_captain(rng: RandomNumberGenerator, used_names: Dictionary,
 # ---------------------------------------------------------------------------
 
 func _replenish_wings(craft_rate: float = -1.0) -> void:
-	# craft_rate < 0 → use the supply-tier replacement rate (legacy return_to_base
-	# path). Base docking passes 1.0 for a full free craft refill. Pilot
+	# craft_rate < 0 → use the supply-tier replacement rate. Base docking passes
+	# 1.0 for a full free craft refill. Pilot
 	# replacement always uses the supply-tier rate so KIA pilots stay a real loss
 	# at low supply even when craft refill is free.
 	var pilot_rate := _replacement_rate()

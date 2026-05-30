@@ -60,7 +60,7 @@ caps = {
 - **Drydock repair** — `_commit_drydock` advances `WarStateManager.ticks_for_repair(hull_before, hull_after)` ticks, proportional to hull restored (`REPAIR_HULL_PER_TICK = 0.15`, capped at 7). Repairing nothing costs nothing.
 - **Periodic** — an optional ambient timer, **OFF by default** (`periodic_tick_enabled = false`). When enabled, `TacticalView` accrues `periodic_tick_elapsed` and fires `advance_war(1, "periodic")` every `periodic_tick_interval` (default 360 s).
 
-`ticks_for_damage(hull_pct)` (the old 90–100%→1 / 60–89%→2 / 30–59%→4 / <30%→7 hull-cliff schedule) is **retained only as a deprecated helper** for the legacy `return_to_base` shim and existing tests; nothing in the persistent-hub flow calls it.
+The old `return_to_base` hull-cliff war-tick schedule (`ticks_for_damage`) was **removed** in the dead-flow cleanup — the persistent-hub flow advances the war only via `advance_war` (jump / drydock `ticks_for_repair` / periodic).
 
 **Occupied-sector exemption** — while the carrier sits in a sector (`WarStateManager.current_sector_idx`, mirror of `GameManager.current_sector_idx`, set on jump-in), `_is_exempt(idx)` skips that sector from both `_produce_fleets` and `_resolve_pressure` — the ground the player is fighting on stays stable underfoot during the global tick. The mission-casualty hooks (`apply_mission_kills` / `apply_friendly_losses`) bypass the global pass and edit the occupied sector directly; **whether that edit also flips it mid-fight is now per-mission** (`eval_flip` arg, see Per-mission flip policy above) — kept for SWEEP/INTERCEPT, deferred to resolution for DEFEND/RELIEVE/BATTLE/STRIKE/CARRIER_STRIKE. `hq_index()` is the single-source-of-truth HQ-anchor helper.
 

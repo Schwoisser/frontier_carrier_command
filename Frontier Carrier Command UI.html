@@ -1,0 +1,934 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Frontier Carrier Command — UI System &amp; Screens</title>
+<style>
+  :root {
+    /* ── Existing radar palette (locked base) ── */
+    --bg:        #08111A;   /* C_BG */
+    --grid:      #121C1A4D; /* C_GRID @30% */
+    --friendly:  #33E673;   /* C_FRIENDLY */
+    --enemy:     #EB3838;   /* C_ENEMY / C_DANGER */
+    --text:      #A6E0BF;   /* C_TEXT */
+    --dim:       #51805F;   /* C_DIM */
+    --accent:    #38EB7B;   /* C_ACCENT */
+    --warn:      #EBD11F;   /* C_WARN */
+    --select:    #FFFF80;   /* C_SELECT */
+    --hudbg:     #0A0F14;   /* C_HUD_BG @90% */
+    --hudbdr:    #243F33;   /* C_HUD_BDR */
+    --primary:   #FFB319;   /* C_PRIMARY */
+    --flash:     #FF8C1A;   /* C_FLASH */
+    --transport: #61B8FF;   /* C_TRANSPORT */
+    /* ── Proposed additions (this pass) ── */
+    --panel:     #0A1620;   /* C_PANEL    — base panel fill (elevation tier 1) */
+    --panelhi:   #12222F;   /* C_PANEL_HI — raised/selected fill (elevation tier 2) */
+    --intel:     #4FC4E0;   /* C_INTEL    — intel / scan / info cyan */
+    --bdr:       #1C3328;
+  }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Berkeley Mono", "JetBrains Mono", "IBM Plex Mono", monospace;
+    font-size: 13px;
+  }
+  header {
+    padding: 28px 32px 18px;
+    border-bottom: 1px solid var(--bdr);
+  }
+  h1 {
+    margin: 0; font-size: 18px; font-weight: 600;
+    letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent);
+  }
+  .sub { margin-top: 6px; color: var(--dim); font-size: 11px; letter-spacing: 0.04em; }
+  nav.toc {
+    margin-top: 14px; display: flex; flex-wrap: wrap; gap: 6px 16px;
+    font-size: 10.5px; letter-spacing: 0.04em;
+  }
+  nav.toc a { color: var(--dim); text-decoration: none; }
+  nav.toc a:hover { color: var(--accent); }
+  main { padding: 24px 32px 64px; display: grid; grid-template-columns: 1fr; gap: 24px; max-width: 1200px; }
+  section.panel {
+    background: var(--panel); border: 1px solid var(--bdr);
+    border-radius: 2px; padding: 18px 20px 22px;
+  }
+  section.panel h2 {
+    margin: 0 0 4px; font-size: 12px; letter-spacing: 0.10em;
+    text-transform: uppercase; color: var(--accent);
+  }
+  section.panel .note { color: var(--dim); font-size: 11px; margin-bottom: 14px; line-height: 1.5; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; }
+  .swatch {
+    display: flex; align-items: center; gap: 10px; padding: 6px 10px;
+    border: 1px solid var(--bdr); border-radius: 2px; min-width: 230px;
+  }
+  .swatch .chip { width: 22px; height: 22px; border: 1px solid #0006; flex: none; }
+  .swatch .meta { display: flex; flex-direction: column; font-size: 10.5px; line-height: 1.35; }
+  .swatch .meta b { color: var(--text); font-weight: 600; }
+  .swatch .meta i { color: var(--dim); font-style: normal; }
+  .swatch.new { border-color: var(--accent); }
+  .demo { background: var(--bg); border: 1px solid var(--bdr); border-radius: 2px; display: block; width: 100%; height: auto; }
+  .board-svg { background: var(--bg); border: 1px solid var(--hudbdr); border-radius: 2px; display: block; width: 100%; height: auto; }
+  .cap { text-align: center; color: var(--dim); font-size: 10.5px; margin-top: 8px; letter-spacing: 0.04em; text-transform: uppercase; }
+  .legend { margin-top: 10px; color: var(--dim); font-size: 10.5px; line-height: 1.55; }
+  .legend b { color: var(--text); }
+  .legend code, code { color: var(--accent); background: #0d1c16; padding: 0 3px; border-radius: 2px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; }
+  ul.annot { margin: 14px 0 0; padding-left: 0; list-style: none; font-size: 11px; line-height: 1.6; }
+  ul.annot li { padding: 4px 0 4px 16px; border-left: 2px solid var(--hudbdr); margin-bottom: 4px; color: var(--text); }
+  ul.annot li b { color: var(--accent); font-weight: 600; }
+  ul.annot li i { color: var(--dim); font-style: normal; }
+  .typerow { display: flex; align-items: baseline; gap: 16px; padding: 5px 0; border-bottom: 1px dashed var(--bdr); }
+  .typerow .role { color: var(--dim); font-size: 10.5px; width: 130px; flex: none; text-transform: uppercase; letter-spacing: 0.06em; }
+  .typerow .samp { color: var(--text); text-transform: uppercase; letter-spacing: 0.08em; }
+  /* SVG text helpers */
+  svg text { font-family: "Berkeley Mono","JetBrains Mono","IBM Plex Mono",monospace; text-transform: uppercase; letter-spacing: 0.05em; }
+  .f-acc{fill:#38EB7B} .f-text{fill:#A6E0BF} .f-dim{fill:#51805F} .f-warn{fill:#EBD11F}
+  .f-dan{fill:#EB3838} .f-pri{fill:#FFB319} .f-int{fill:#4FC4E0} .f-sel{fill:#FFFF80}
+  .f-en{fill:#EB3838} .f-fr{fill:#33E673} .f-wht{fill:#FFFFFF} .f-tr{fill:#61B8FF}
+</style>
+</head>
+<body>
+<header>
+  <h1>Frontier Carrier Command — UI System &amp; Screens</h1>
+  <div class="sub">Evolved radar-HUD direction · design tokens + component library + 11 surface boards · every element maps to a Godot <code>draw_*</code> primitive · source-of-truth for the implementation pass</div>
+  <nav class="toc">
+    <a href="#palette">Palette</a><a href="#type">Type</a><a href="#grid">Grid/Stroke</a><a href="#motifs">Motifs</a><a href="#components">Components</a>
+    <a href="#hud">1 HUD</a><a href="#transient">2 Transient</a><a href="#menu">3 Menu</a><a href="#strategic">4 Strategic</a>
+    <a href="#loadout">5 Loadout</a><a href="#shop">6 Shop</a><a href="#armory">7 Armory</a><a href="#upgrade">8 Upgrade</a>
+    <a href="#drydock">9 Drydock</a><a href="#debrief">10 Debrief</a><a href="#warmap">11 War Map</a><a href="#impl">Session-2 map</a>
+  </nav>
+</header>
+<main>
+
+  <!-- ═══════════════ DESIGN SYSTEM ═══════════════ -->
+
+  <section class="panel" id="palette">
+    <h2>Palette — base + additions</h2>
+    <div class="note">The 18-colour radar palette stays the locked base. This pass adds <b>three</b> tokens, each draw-trivial: two neutral <i>elevation-fill</i> tiers so hierarchy stops relying on near-black 3–6% brightness deltas, and an <i>intel cyan</i> that formalises today's ad-hoc transport-blue for scan/info semantics. Reuse-over-add still governs.</div>
+    <div class="row">
+      <div class="swatch"><div class="chip" style="background:#08111A"></div><div class="meta"><b>C_BG</b><i>viewport / world base</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#A6E0BF"></div><div class="meta"><b>C_TEXT</b><i>primary labels &amp; values</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#51805F"></div><div class="meta"><b>C_DIM</b><i>secondary / faded</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#38EB7B"></div><div class="meta"><b>C_ACCENT</b><i>interactive / headers</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#33E673"></div><div class="meta"><b>C_FRIENDLY</b><i>friendly blips</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#EBD11F"></div><div class="meta"><b>C_WARN</b><i>contested / caution</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#EB3838"></div><div class="meta"><b>C_ENEMY / C_DANGER</b><i>hostile / fail</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#FFB319"></div><div class="meta"><b>C_PRIMARY</b><i>mission target accent</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#FF8C1A"></div><div class="meta"><b>C_FLASH</b><i>impact / explosion</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#FFFF80"></div><div class="meta"><b>C_SELECT</b><i>selection ring</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#61B8FF"></div><div class="meta"><b>C_TRANSPORT</b><i>resupply convoy</i></div></div>
+      <div class="swatch"><div class="chip" style="background:#243F33"></div><div class="meta"><b>C_HUD_BDR</b><i>panel borders</i></div></div>
+      <div class="swatch new"><div class="chip" style="background:#0A1620"></div><div class="meta"><b>C_PANEL ✦new</b><i>panel fill · tier 1 · draw_rect</i></div></div>
+      <div class="swatch new"><div class="chip" style="background:#12222F"></div><div class="meta"><b>C_PANEL_HI ✦new</b><i>raised / selected fill · tier 2 · draw_rect</i></div></div>
+      <div class="swatch new"><div class="chip" style="background:#4FC4E0"></div><div class="meta"><b>C_INTEL ✦new</b><i>scan / intel / info · draw_* tint</i></div></div>
+    </div>
+    <div class="legend"><b>Elevation without shadows:</b> three fills — <code>C_BG</code> (world) → <code>C_PANEL</code> (panel) → <code>C_PANEL_HI</code> (raised row / selected card) — give text something to sit on so disabled (<code>C_DIM</code>) stays legible by contrast, not by darkness. No drop-shadows (un-renderable); depth reads from the fill step + a 1px <code>C_HUD_BDR</code> edge.</div>
+  </section>
+
+  <section class="panel" id="type">
+    <h2>Type ramp</h2>
+    <div class="note">Monospace, all-caps, the Background.html stack. A fixed ramp replaces today's grab-bag of sizes (and the magic-number text-width math — Session 2 uses real <code>font.get_string_size()</code>). Each step has a role; don't free-pick sizes.</div>
+    <div>
+      <div class="typerow"><span class="role">56 · title</span><span class="samp" style="font-size:34px;color:#38EB7B">FRONTIER</span></div>
+      <div class="typerow"><span class="role">22 · screen header</span><span class="samp" style="font-size:22px;color:#38EB7B">MISSION DEBRIEF</span></div>
+      <div class="typerow"><span class="role">16 · section / button</span><span class="samp" style="font-size:16px">MISSION LOADOUT</span></div>
+      <div class="typerow"><span class="role">13 · body / action</span><span class="samp" style="font-size:13px">[ LAUNCH ]</span></div>
+      <div class="typerow"><span class="role">11 · value</span><span class="samp" style="font-size:11px">HULL 84%</span></div>
+      <div class="typerow"><span class="role">10 · label</span><span class="samp" style="font-size:10px;color:#51805F">SECTOR ANTARES OUTPOST</span></div>
+      <div class="typerow"><span class="role">9 · meta / tag</span><span class="samp" style="font-size:9px;color:#51805F">DIFF 3/5 · 2 HOPS</span></div>
+    </div>
+    <div class="legend">Letter-spacing 0.05–0.10em; 600 weight on headers. Roles: <b>title</b> menu only · <b>header</b> screen/overlay titles · <b>section</b> band headers + button labels · <b>body</b> primary actions · <b>value</b> numbers that matter · <b>label</b> keys/names · <b>meta</b> tags/hints.</div>
+  </section>
+
+  <section class="panel" id="grid">
+    <h2>Spacing &amp; stroke grid</h2>
+    <div class="note">One rhythm across every surface: an 8px spacing scale, 1–2px strokes, 2px panel radius (cosmetic only — Godot draws square; "radius" reads as the corner-bracket motif instead), consistent 12–16px panel padding.</div>
+    <svg class="demo" viewBox="0 0 880 130" height="130">
+      <rect width="880" height="130" fill="#0A1620"/>
+      <g stroke="#243F33" stroke-width="1" fill="none">
+        <rect x="20" y="24" width="8" height="8"/><rect x="40" y="20" width="16" height="16"/>
+        <rect x="70" y="12" width="24" height="32"/><rect x="108" y="8" width="32" height="48"/>
+      </g>
+      <text x="20" y="74" font-size="9" class="f-dim">SPACING · 8 / 16 / 24 / 32</text>
+      <g><line x1="320" y1="28" x2="430" y2="28" stroke="#A6E0BF" stroke-width="1"/>
+         <line x1="320" y1="40" x2="430" y2="40" stroke="#A6E0BF" stroke-width="1.5"/>
+         <line x1="320" y1="52" x2="430" y2="52" stroke="#A6E0BF" stroke-width="2"/></g>
+      <text x="320" y="74" font-size="9" class="f-dim">STROKE · 1 / 1.5 / 2 px (hard, no AA softening)</text>
+      <g stroke="#38EB7B" stroke-width="1" fill="none">
+        <path d="M560 16 h-12 v12"/><path d="M708 16 h12 v12"/>
+        <path d="M560 56 h-12 v-12"/><path d="M708 56 h12 v-12"/>
+      </g>
+      <rect x="548" y="4" width="172" height="64" fill="none" stroke="#243F33" stroke-width="1"/>
+      <text x="560" y="40" font-size="9" class="f-acc">CORNER-BRACKET FRAME</text>
+      <text x="560" y="86" font-size="9" class="f-dim">panel framing motif (see Motifs)</text>
+    </svg>
+  </section>
+
+  <section class="panel" id="motifs">
+    <h2>Motif language</h2>
+    <div class="note">Four recurring shapes unify the whole UI. All four already exist somewhere (MainMenu/WarMap) — this pass makes them the consistent vocabulary for every panel/overlay.</div>
+    <div class="grid2">
+      <div>
+        <svg class="demo" viewBox="0 0 420 150" height="150">
+          <rect width="420" height="150" fill="#0A1620"/>
+          <!-- header band -->
+          <rect x="16" y="16" width="388" height="22" fill="#12222F"/>
+          <rect x="16" y="16" width="3" height="22" fill="#38EB7B"/>
+          <text x="28" y="31" font-size="11" class="f-acc">SECTION HEADER BAND</text>
+          <line x1="16" y1="46" x2="404" y2="46" stroke="#243F33" stroke-width="1" stroke-dasharray="6 4"/>
+          <text x="16" y="70" font-size="9" class="f-dim">FILLED BAND + LEFT ACCENT STRIPE + DASHED RULE</text>
+          <!-- glow ring -->
+          <g fill="none">
+            <circle cx="110" cy="112" r="22" stroke="#38EB7B" stroke-width="1" opacity="0.20"/>
+            <circle cx="110" cy="112" r="17" stroke="#38EB7B" stroke-width="1" opacity="0.40"/>
+            <circle cx="110" cy="112" r="12" stroke="#38EB7B" stroke-width="1.4" opacity="0.85"/>
+          </g>
+          <text x="150" y="116" font-size="9" class="f-dim">GLOW RING = concentric alpha arcs (draw_arc ×3)</text>
+        </svg>
+        <div class="cap">Header band · glow ring</div>
+      </div>
+      <div>
+        <svg class="demo" viewBox="0 0 420 150" height="150">
+          <rect width="420" height="150" fill="#0A1620"/>
+          <!-- dashed rule -->
+          <line x1="16" y1="30" x2="404" y2="30" stroke="#243F33" stroke-width="1" stroke-dasharray="6 4"/>
+          <text x="16" y="22" font-size="9" class="f-dim">DASHED RULE — section divider</text>
+          <!-- pills -->
+          <g>
+            <rect x="16" y="52" width="64" height="18" rx="9" fill="none" stroke="#EBD11F" stroke-width="1"/>
+            <text x="48" y="65" font-size="9" class="f-warn" text-anchor="middle">HIGH</text>
+            <rect x="90" y="52" width="64" height="18" rx="9" fill="none" stroke="#4FC4E0" stroke-width="1"/>
+            <text x="122" y="65" font-size="9" class="f-int" text-anchor="middle">INTEL</text>
+            <rect x="164" y="52" width="78" height="18" rx="9" fill="#12222F" stroke="#38EB7B" stroke-width="1"/>
+            <text x="203" y="65" font-size="9" class="f-acc" text-anchor="middle">DEPLOY</text>
+          </g>
+          <text x="16" y="92" font-size="9" class="f-dim">PILL / BADGE — rounded ends = stadium (draw_arc caps + rect)</text>
+          <!-- corner reticle -->
+          <g stroke="#38EB7B" stroke-width="1" fill="none">
+            <path d="M28 116 h-12 v12"/><path d="M392 116 h12 v12"/>
+          </g>
+          <rect x="16" y="104" width="388" height="34" fill="none" stroke="#243F33"/>
+          <text x="40" y="125" font-size="9" class="f-dim">CORNER RETICLE — frames map/overlay edges</text>
+        </svg>
+        <div class="cap">Dashed rule · pills · corner reticle</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="components">
+    <h2>Component library — states</h2>
+    <div class="note">Most flagged rough spots are one component fixed everywhere. Each component is shown idle / hover / active / disabled at <b>real</b> contrast (the recurring audit complaint was state changes signalled by a 5% alpha nudge).</div>
+
+    <svg class="demo" viewBox="0 0 880 470" height="470">
+      <rect width="880" height="470" fill="#0A1620"/>
+
+      <!-- BUTTONS -->
+      <text x="16" y="24" font-size="11" class="f-acc">BUTTONS</text>
+      <!-- ctx idle -->
+      <rect x="16" y="34" width="120" height="26" fill="#0A1620" stroke="#243F33" stroke-width="1"/>
+      <text x="76" y="51" font-size="10" class="f-dim" text-anchor="middle">STRATEGIC</text>
+      <!-- ctx hover -->
+      <rect x="148" y="34" width="120" height="26" fill="#0d2417" stroke="#38EB7B" stroke-width="1"/>
+      <text x="208" y="51" font-size="10" class="f-acc" text-anchor="middle">STRATEGIC</text>
+      <!-- ctx active -->
+      <rect x="280" y="34" width="120" height="26" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/>
+      <rect x="280" y="34" width="3" height="26" fill="#38EB7B"/>
+      <text x="342" y="51" font-size="10" class="f-acc" text-anchor="middle">STRATEGIC</text>
+      <!-- ctx disabled (with hint) -->
+      <rect x="412" y="34" width="150" height="26" fill="#0a1118" stroke="#1a2620" stroke-width="1"/>
+      <text x="487" y="48" font-size="9" class="f-dim" text-anchor="middle">SHOP</text>
+      <text x="487" y="57" font-size="7" fill="#3a5048" text-anchor="middle">DOCK AT BASE</text>
+      <text x="16" y="78" font-size="8" class="f-dim">idle · hover · active(selected) · disabled+hint</text>
+      <!-- primary action -->
+      <rect x="580" y="34" width="150" height="26" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/>
+      <text x="655" y="51" font-size="11" class="f-acc" text-anchor="middle">[ LAUNCH ]</text>
+      <!-- danger -->
+      <rect x="742" y="34" width="120" height="26" fill="#240808" stroke="#EB3838" stroke-width="1"/>
+      <text x="802" y="51" font-size="10" class="f-dan" text-anchor="middle">[ RETREAT ]</text>
+
+      <!-- BARS -->
+      <text x="16" y="108" font-size="11" class="f-acc">RESOURCE / HULL BARS</text>
+      <g>
+        <text x="16" y="130" font-size="9" class="f-dim">HULL</text>
+        <rect x="56" y="122" width="160" height="10" fill="#05100a" stroke="#243F33" stroke-width="1"/>
+        <rect x="57" y="123" width="134" height="8" fill="#38EB7B"/>
+        <text x="224" y="131" font-size="10" class="f-text">84%</text>
+        <text x="16" y="150" font-size="9" class="f-dim">FUEL</text>
+        <rect x="56" y="142" width="160" height="10" fill="#05100a" stroke="#243F33" stroke-width="1"/>
+        <rect x="57" y="143" width="78" height="8" fill="#EBD11F"/>
+        <text x="224" y="151" font-size="10" class="f-text">49%</text>
+        <text x="16" y="170" font-size="9" class="f-dim">AMMO</text>
+        <rect x="56" y="162" width="160" height="10" fill="#05100a" stroke="#243F33" stroke-width="1"/>
+        <rect x="57" y="163" width="30" height="8" fill="#EB3838"/>
+        <text x="224" y="171" font-size="10" class="f-text">19%</text>
+      </g>
+      <text x="300" y="130" font-size="8" class="f-dim">_pct_col: &gt;60% accent · &gt;30% warn · ≤30% danger</text>
+      <!-- segmented budget gauge -->
+      <text x="300" y="156" font-size="9" class="f-dim">BAY BUDGET</text>
+      <g>
+        <rect x="380" y="148" width="14" height="12" fill="#38EB7B"/><rect x="397" y="148" width="14" height="12" fill="#38EB7B"/>
+        <rect x="414" y="148" width="14" height="12" fill="#38EB7B"/><rect x="431" y="148" width="14" height="12" fill="#38EB7B"/>
+        <rect x="448" y="148" width="14" height="12" fill="#38EB7B"/><rect x="465" y="148" width="14" height="12" fill="#38EB7B"/>
+        <rect x="482" y="148" width="14" height="12" fill="none" stroke="#243F33"/><rect x="499" y="148" width="14" height="12" fill="none" stroke="#243F33"/>
+        <text x="524" y="158" font-size="10" class="f-text">6 / 8</text>
+      </g>
+      <text x="300" y="180" font-size="8" class="f-dim">segmented gauge (filled rect per slot) — readable at a glance vs 5px ticks</text>
+
+      <!-- CHIPS -->
+      <text x="16" y="212" font-size="11" class="f-acc">NOTIFICATION CHIPS</text>
+      <rect x="16" y="222" width="260" height="22" fill="#0a141e" stroke="#EBD11F" stroke-width="1"/>
+      <rect x="16" y="222" width="3" height="22" fill="#EBD11F"/>
+      <text x="28" y="237" font-size="11" class="f-warn">REINFORCEMENTS DETECTED</text>
+      <rect x="288" y="222" width="220" height="22" fill="#0a141e" stroke="#38EB7B" stroke-width="1"/>
+      <rect x="288" y="222" width="3" height="22" fill="#38EB7B"/>
+      <text x="300" y="237" font-size="11" class="f-acc">ANTARES → CONTESTED</text>
+      <rect x="520" y="222" width="240" height="22" fill="#1a1205" stroke="#FFB319" stroke-width="1.4"/>
+      <rect x="520" y="222" width="3" height="22" fill="#FFB319"/>
+      <text x="532" y="237" font-size="11" class="f-pri">ENEMY CARRIER JUMPING — 32S</text>
+      <text x="16" y="262" font-size="8" class="f-dim">general (warn) · war-tick (control colour) · primary-target (orange, pulse) — left accent stripe shared</text>
+
+      <!-- KV ROW + striping -->
+      <text x="16" y="294" font-size="11" class="f-acc">STAT / KV ROWS (zebra)</text>
+      <g>
+        <rect x="16" y="304" width="380" height="20" fill="#0d1a24"/>
+        <text x="26" y="318" font-size="10" class="f-dim">PRIMARY TARGET</text><text x="386" y="318" font-size="11" class="f-text" text-anchor="end">CRUISER · ANTARES</text>
+        <rect x="16" y="324" width="380" height="20" fill="#0a1620"/>
+        <text x="26" y="338" font-size="10" class="f-dim">SCORE GAINED</text><text x="386" y="338" font-size="11" class="f-acc" text-anchor="end">+420</text>
+        <rect x="16" y="344" width="380" height="20" fill="#0d1a24"/>
+        <text x="26" y="358" font-size="10" class="f-dim">CARRIER HULL</text><text x="386" y="358" font-size="11" class="f-warn" text-anchor="end">52%</text>
+      </g>
+      <text x="420" y="318" font-size="8" class="f-dim">alternating fill (C_PANEL / C_PANEL_HI-ish)</text>
+      <text x="420" y="332" font-size="8" class="f-dim">so dense rows track horizontally —</text>
+      <text x="420" y="346" font-size="8" class="f-dim">fixes Debrief / armory row-soup</text>
+
+      <!-- SCROLLBAR -->
+      <text x="16" y="392" font-size="11" class="f-acc">SCROLLBAR</text>
+      <rect x="16" y="402" width="6" height="56" fill="#0a1620" stroke="#1a2620"/>
+      <rect x="16" y="402" width="6" height="24" fill="#38EB7B" opacity="0.7"/>
+      <text x="34" y="420" font-size="8" class="f-dim">6px track (was 3px) · always visible when scrollable · accent thumb</text>
+    </svg>
+    <ul class="annot">
+      <li><b>State contrast</b> — idle uses panel fill + dim border; hover lifts border to <code>C_ACCENT</code> + faint green fill; active adds the left accent stripe + 1.5px border + <code>C_PANEL_HI</code> fill. <i>No state is signalled by alpha alone.</i></li>
+      <li><b>Disabled carries its reason</b> — a gated button (SHOP at sea) shows the hint inline (<code>DOCK AT BASE</code>) instead of just dimming. draw_* note: same <code>_draw_ctx_button</code>, second text line.</li>
+      <li><b>Segmented budget gauge</b> replaces the 5px tick markers — one filled rect per slot, countable at a glance even at 12 slots.</li>
+      <li><b>Zebra rows</b> (alternating <code>C_PANEL</code>/raised fill) make dense stat/pilot/variant lists scannable — pure <code>draw_rect</code> per row.</li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ SURFACE BOARDS ═══════════════ -->
+
+  <section class="panel" id="hud">
+    <h2>1 · In-mission HUD</h2>
+    <div class="note">The always-on combat HUD. Goals: group the top bar into legible clusters (nav · ops · resources · resupply), give buttons a shared aligned grid, raise state contrast, and de-crowd the wings panel into a two-line cell.</div>
+    <svg class="board-svg" viewBox="0 0 1280 720" height="720">
+      <rect width="1280" height="720" fill="#08111A"/>
+      <!-- faint world grid -->
+      <g stroke="#121C1A" stroke-width="1" opacity="0.5">
+        <line x1="0" y1="160" x2="1280" y2="160"/><line x1="0" y1="320" x2="1280" y2="320"/><line x1="0" y1="480" x2="1280" y2="480"/>
+        <line x1="380" y1="44" x2="380" y2="648"/><line x1="640" y1="44" x2="640" y2="648"/><line x1="900" y1="44" x2="900" y2="648"/>
+      </g>
+      <!-- a couple of world blips for context -->
+      <g><circle cx="560" cy="300" r="5" fill="#33E673"/><circle cx="600" cy="330" r="4" fill="#33E673"/>
+         <path d="M820 360 l10 4 l-10 4 z" fill="#EB3838"/><circle cx="900" cy="280" r="5" fill="#FFB319"/></g>
+
+      <!-- ── TOP BAR (two rows, 48px) ── -->
+      <rect x="0" y="0" width="1280" height="48" fill="#0A1620"/>
+      <line x1="0" y1="48" x2="1280" y2="48" stroke="#243F33" stroke-width="1"/>
+      <!-- cluster dividers -->
+      <line x1="392" y1="6" x2="392" y2="42" stroke="#1a2620"/><line x1="792" y1="6" x2="792" y2="42" stroke="#1a2620"/><line x1="952" y1="6" x2="952" y2="42" stroke="#1a2620"/>
+      <!-- OPS cluster (mission + target) row 1 -->
+      <rect x="12" y="6" width="3" height="16" fill="#FFB319"/>
+      <text x="24" y="19" font-size="11" class="f-pri">CARRIER STRIKE</text>
+      <text x="150" y="19" font-size="10" class="f-dan">CARRIER · ANTARES OUTPOST</text>
+      <rect x="300" y="11" width="70" height="7" fill="#05100a" stroke="#243F33"/><rect x="301" y="12" width="40" height="5" fill="#EB3838"/>
+      <!-- resource bars row 2 -->
+      <text x="16" y="40" font-size="9" class="f-dim">HULL</text><rect x="52" y="32" width="92" height="9" fill="#05100a" stroke="#243F33"/><rect x="53" y="33" width="74" height="7" fill="#38EB7B"/><text x="150" y="40" font-size="9" class="f-text">80%</text>
+      <text x="190" y="40" font-size="9" class="f-dim">FUEL</text><rect x="226" y="32" width="92" height="9" fill="#05100a" stroke="#243F33"/><rect x="227" y="33" width="46" height="7" fill="#EBD11F"/><text x="324" y="40" font-size="9" class="f-text">50%</text>
+      <!-- NAV cluster: context buttons row1 + zoom/time row2 -->
+      <rect x="400" y="6" width="84" height="17" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/><rect x="400" y="6" width="3" height="17" fill="#38EB7B"/><text x="442" y="19" font-size="9" class="f-acc" text-anchor="middle">STRATEGIC</text>
+      <rect x="490" y="6" width="64" height="17" fill="#0a1118" stroke="#1a2620"/><text x="522" y="18" font-size="9" class="f-dim" text-anchor="middle">SHOP</text>
+      <rect x="560" y="6" width="76" height="17" fill="#0a1118" stroke="#1a2620"/><text x="598" y="18" font-size="9" class="f-dim" text-anchor="middle">DRYDOCK</text>
+      <text x="400" y="40" font-size="9" class="f-dim">ZOOM 0.4x</text>
+      <rect x="490" y="29" width="56" height="15" fill="#12222F" stroke="#38EB7B"/><text x="518" y="40" font-size="9" class="f-acc" text-anchor="middle">TIME 5x</text>
+      <!-- TRAVEL cluster: JUMP / RETREAT -->
+      <rect x="640" y="6" width="144" height="17" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="712" y="19" font-size="10" class="f-acc" text-anchor="middle">[ JUMP ▶ ] -10% FUEL</text>
+      <rect x="640" y="28" width="144" height="16" fill="#0a1118" stroke="#1a2620"/><text x="712" y="40" font-size="9" class="f-dim" text-anchor="middle">DOCK AT EXIT JP</text>
+      <!-- RESUPPLY panel (right, both rows) -->
+      <rect x="960" y="2" width="312" height="44" fill="#0e1a08"/><rect x="960" y="2" width="3" height="44" fill="#38EB7B"/>
+      <text x="1116" y="22" font-size="12" class="f-acc" text-anchor="middle">[ RESUPPLY ▶ ]</text>
+      <text x="1116" y="38" font-size="8" class="f-dim" text-anchor="middle">ONE CALL · ADJACENT FRIENDLY SECTOR</text>
+
+      <!-- ── WINGS PANEL (left, two-line cells) ── -->
+      <rect x="0" y="48" width="232" height="600" fill="#0A1620"/><line x1="232" y1="48" x2="232" y2="648" stroke="#243F33"/>
+      <rect x="0" y="48" width="232" height="20" fill="#12222F"/><rect x="0" y="48" width="3" height="20" fill="#38EB7B"/><text x="10" y="62" font-size="10" class="f-acc">WINGS · 5</text>
+      <!-- carrier row (selected) -->
+      <rect x="4" y="72" width="224" height="40" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/>
+      <g transform="translate(22,92)"><rect x="-7" y="-5" width="14" height="10" fill="none" stroke="#38EB7B"/><line x1="-9" y1="0" x2="9" y2="0" stroke="#38EB7B"/></g>
+      <text x="40" y="86" font-size="10" class="f-acc">CV1 · SUPERCARRIER</text>
+      <rect x="40" y="92" width="120" height="7" fill="#05100a" stroke="#243F33"/><rect x="41" y="93" width="100" height="5" fill="#38EB7B"/>
+      <text x="40" y="108" font-size="9" class="f-dim">HOLD · HULL 80%</text>
+      <text x="222" y="86" font-size="9" class="f-acc" text-anchor="end">WP2</text>
+      <!-- wing row flying -->
+      <rect x="4" y="116" width="224" height="40" fill="#0d1a24" stroke="#243F33"/>
+      <g transform="translate(22,136)"><path d="M0 -7 l6 12 l-6 -3 l-6 3 z" fill="#33E673"/></g>
+      <text x="40" y="130" font-size="10" class="f-text">A · FIGHTER</text><text x="222" y="130" font-size="9" class="f-text" text-anchor="end">5/5</text>
+      <rect x="40" y="136" width="120" height="7" fill="#05100a" stroke="#243F33"/><rect x="41" y="137" width="108" height="5" fill="#38EB7B"/>
+      <text x="40" y="152" font-size="9" class="f-acc">ATTACK · &quot;HAWK&quot;</text>
+      <!-- wing row docked -->
+      <rect x="4" y="160" width="224" height="40" fill="#0a1118" stroke="#1a2620"/>
+      <g transform="translate(22,180)"><path d="M0 -7 l6 12 l-6 -3 l-6 3 z" fill="#51805F"/></g>
+      <text x="40" y="174" font-size="10" class="f-dim">B · BOMBER</text><text x="222" y="174" font-size="9" class="f-warn" text-anchor="end">3/5</text>
+      <rect x="40" y="180" width="120" height="7" fill="#05100a" stroke="#243F33"/><rect x="41" y="181" width="60" height="5" fill="#EBD11F"/>
+      <text x="40" y="196" font-size="9" class="f-warn">REARM 14S · &quot;TUSK&quot;</text>
+      <!-- wing row winchester -->
+      <rect x="4" y="204" width="224" height="40" fill="#0d1a24" stroke="#243F33"/>
+      <g transform="translate(22,224)"><path d="M0 -7 l6 12 l-6 -3 l-6 3 z" fill="#33E673"/></g>
+      <text x="40" y="218" font-size="10" class="f-text">C · GUNSHIP</text><text x="222" y="218" font-size="9" class="f-text" text-anchor="end">5/5</text>
+      <rect x="40" y="224" width="120" height="7" fill="#05100a" stroke="#243F33"/><rect x="41" y="225" width="110" height="5" fill="#38EB7B"/>
+      <text x="40" y="240" font-size="9" class="f-dan">WINCHESTER · RTB</text>
+
+      <!-- ── MINIMAP (bottom-right) ── -->
+      <rect x="1086" y="512" width="186" height="132" fill="#0A1620" stroke="#243F33"/>
+      <g stroke="#38EB7B" stroke-width="1" fill="none" opacity="0.8"><path d="M1098 524 h-10 v10" transform="translate(0,0)"/></g>
+      <rect x="1086" y="512" width="40" height="14" fill="#12222F"/><text x="1092" y="523" font-size="9" class="f-acc">MAP</text>
+      <circle cx="1140" cy="585" r="3" fill="#33E673"/><circle cx="1200" cy="560" r="2.5" fill="#EB3838"/><circle cx="1230" cy="600" r="2.5" fill="#FFB319"/>
+      <rect x="1120" y="560" width="70" height="44" fill="none" stroke="#FFFFFF" opacity="0.18"/>
+
+      <!-- ── WING DETAIL PANEL (bottom) ── -->
+      <rect x="0" y="648" width="1280" height="72" fill="#0A1620"/><line x1="0" y1="648" x2="1280" y2="648" stroke="#243F33"/>
+      <!-- portrait + name -->
+      <rect x="10" y="656" width="26" height="26" fill="#12222F" stroke="#38EB7B"/><text x="23" y="673" font-size="10" class="f-acc" text-anchor="middle">H</text>
+      <text x="44" y="668" font-size="13" class="f-fr">FIGHTER WING</text>
+      <text x="44" y="684" font-size="9" class="f-dim">&quot;HAWK&quot; · SKILL 4 · K:7</text>
+      <rect x="10" y="690" width="120" height="8" fill="#05100a" stroke="#243F33"/><rect x="11" y="691" width="104" height="6" fill="#38EB7B"/>
+      <!-- ordnance -->
+      <g transform="translate(150,656)">
+        <text x="0" y="10" font-size="8" class="f-dim">MSL</text><rect x="0" y="13" width="56" height="7" fill="#05100a" stroke="#243F33"/><rect x="1" y="14" width="40" height="5" fill="#38EB7B"/>
+        <text x="0" y="34" font-size="8" class="f-dim">TORP</text><rect x="0" y="37" width="56" height="7" fill="#05100a" stroke="#243F33"/><rect x="1" y="38" width="20" height="5" fill="#FFB319"/>
+        <text x="66" y="10" font-size="8" class="f-dim">AMMO</text><rect x="66" y="13" width="56" height="7" fill="#05100a" stroke="#243F33"/><rect x="67" y="14" width="48" height="5" fill="#EBD11F"/>
+        <text x="66" y="34" font-size="8" class="f-int">PING 1 [P]</text>
+      </g>
+      <!-- order cluster -->
+      <g font-size="11">
+        <rect x="320" y="656" width="100" height="52" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/><text x="370" y="688" class="f-acc" text-anchor="middle">ATTACK</text><text x="410" y="670" font-size="9" class="f-dim" text-anchor="end">2</text>
+        <rect x="424" y="656" width="100" height="52" fill="#0d1a24" stroke="#243F33"/><text x="474" y="688" class="f-text" text-anchor="middle">ESCORT</text><text x="514" y="670" font-size="9" class="f-dim" text-anchor="end">1</text>
+        <rect x="528" y="656" width="100" height="52" fill="#0d1a24" stroke="#243F33"/><text x="578" y="688" class="f-text" text-anchor="middle">STRIKE</text><text x="618" y="670" font-size="9" class="f-dim" text-anchor="end">3</text>
+        <rect x="632" y="656" width="100" height="52" fill="#0d1a24" stroke="#243F33"/><text x="682" y="688" class="f-text" text-anchor="middle">PATROL</text><text x="722" y="670" font-size="9" class="f-dim" text-anchor="end">4</text>
+        <rect x="736" y="656" width="100" height="52" fill="#0d1a24" stroke="#243F33"/><text x="786" y="688" class="f-text" text-anchor="middle">RECALL</text><text x="826" y="670" font-size="9" class="f-dim" text-anchor="end">5</text>
+        <rect x="840" y="656" width="100" height="52" fill="#0d1a24" stroke="#243F33"/><text x="890" y="688" class="f-text" text-anchor="middle">RECON</text><text x="930" y="670" font-size="9" class="f-dim" text-anchor="end">6</text>
+      </g>
+      <!-- engagement readouts -->
+      <text x="1270" y="642" font-size="10" class="f-dim" text-anchor="end">T+05:32 · TICK 127</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Top bar → four labelled clusters</b> (<i>OPS</i> mission+target+hull/fuel · <i>NAV</i> context buttons + zoom/time · <i>TRAVEL</i> JUMP/RETREAT · <i>RESUPPLY</i>), separated by 1px dividers. Buttons share one baseline grid instead of the current hardcoded x=540/622/704/790/960. <i>draw_*: same rects, re-coordinated + one draw_line per divider.</i></li>
+      <li><b>Wings panel = two-line cell</b> — line 1 bay+type + craft badge, line 2 HP bar + (order / dock-timer / pilot). Kills the horizontal crowding; selected row uses <code>C_PANEL_HI</code> + 1.5px accent border, not a 6% fill nudge.</li>
+      <li><b>Craft badge colour</b> 5/5 text · 3/5 warn · 0 danger — unchanged logic, bigger/clearer.</li>
+      <li><b>Minimap</b> gains a filled <code>MAP</code> header tab + corner reticle so it reads as a framed instrument; viewport rect + blips unchanged.</li>
+      <li><b>Ability charge</b> (<code>PING 1 [P]</code>) moves into the ordnance block in <code>C_INTEL</code> — info-class, distinct from combat ordnance.</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="transient">
+    <h2>2 · Transient overlays</h2>
+    <div class="note">Rosette, inspect tooltip, chip stack, pause, end banner — drawn over a dimmed world. Chip stack gains overflow handling (<code>+N MORE</code>) so it can't run off-screen.</div>
+    <div class="grid2">
+      <div>
+        <svg class="demo" viewBox="0 0 420 300" height="300">
+          <rect width="420" height="300" fill="#08111A"/>
+          <!-- rosette -->
+          <g transform="translate(150,150)">
+            <circle r="110" fill="none" stroke="#243F33" stroke-width="0.6" opacity="0.5"/>
+            <g fill="#0d2417" stroke="#38EB7B" stroke-width="1">
+              <path d="M0 -32 A32 32 0 0 1 27 -16 L78 -45 A92 92 0 0 0 0 -92 Z" opacity="0.55"/>
+              <path d="M27 -16 A32 32 0 0 1 27 16 L78 45 A92 92 0 0 0 78 -45 Z" fill="#10381f" opacity="0.8"/>
+            </g>
+            <circle r="32" fill="#0a1118" stroke="#38EB7B" stroke-width="1.2"/>
+            <text y="-2" font-size="11" class="f-acc" text-anchor="middle">A</text>
+            <text y="12" font-size="8" class="f-fr" text-anchor="middle">FIGHTER</text>
+            <text x="0" y="-100" font-size="10" class="f-fr" text-anchor="middle">ESCORT</text>
+            <text x="92" y="0" font-size="10" class="f-sel" text-anchor="middle">ATTACK</text>
+          </g>
+          <text x="60" y="285" font-size="9" class="f-dim">ORDER ROSETTE · hover slice brightens to C_SELECT</text>
+        </svg>
+        <div class="cap">Order rosette</div>
+      </div>
+      <div>
+        <svg class="demo" viewBox="0 0 420 300" height="300">
+          <rect width="420" height="300" fill="#08111A"/>
+          <!-- chip stack -->
+          <rect x="90" y="14" width="240" height="22" fill="#1a1205" stroke="#FFB319" stroke-width="1.4"/><rect x="90" y="14" width="3" height="22" fill="#FFB319"/><text x="102" y="29" font-size="11" class="f-pri">ENEMY CARRIER JUMPING — 28S</text>
+          <rect x="100" y="40" width="220" height="20" fill="#0a141e" stroke="#EBD11F"/><rect x="100" y="40" width="3" height="20" fill="#EBD11F"/><text x="111" y="54" font-size="10" class="f-warn">WAR ADVANCED (JUMP)</text>
+          <rect x="110" y="64" width="200" height="18" fill="#0a141e" stroke="#38EB7B"/><text x="120" y="77" font-size="9" class="f-acc">ANTARES → CONTESTED</text>
+          <rect x="120" y="86" width="180" height="18" fill="#0a141e" stroke="#51805F"/><text x="130" y="99" font-size="9" class="f-dim">+3 MORE SECTOR CHANGES</text>
+          <!-- inspect tooltip -->
+          <rect x="150" y="140" width="180" height="120" fill="#0a1620" stroke="#EB3838"/>
+          <text x="160" y="156" font-size="10" class="f-en">[ CRUISER ]</text>
+          <line x1="150" y1="162" x2="330" y2="162" stroke="#EB3838" stroke-width="0.8"/>
+          <text x="160" y="178" font-size="10" class="f-text">HULL   62%</text>
+          <text x="160" y="194" font-size="10" class="f-text">ATK 1.10  DEF 0.08</text>
+          <text x="160" y="210" font-size="10" class="f-text">RANGE  880</text>
+          <text x="160" y="226" font-size="9" class="f-dim">HEAVY GUNS · LONG RANGE</text>
+          <text x="160" y="246" font-size="9" class="f-warn">AI: ADVANCE</text>
+          <text x="150" y="285" font-size="9" class="f-dim">CHIP STACK (overflow rolled up) · INSPECT TOOLTIP</text>
+        </svg>
+        <div class="cap">Chip stack · inspect tooltip</div>
+      </div>
+    </div>
+    <ul class="annot">
+      <li><b>Chip stack overflow</b> — cap visible chips, roll the rest into <code>+N MORE …</code> (already exists for war-tick; extend to the general band so chips never stack off-screen). <i>draw_*: existing <code>_draw_wartick_chips</code> pattern.</i></li>
+      <li><b>Tooltip</b> gets a zebra-free but clearly-divided header (accent rule under the type) and consistent label/value columns.</li>
+      <li><b>Rosette</b> unchanged in mechanic; hover slice → <code>C_SELECT</code> fill lift (today it's a small alpha change).</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="menu">
+    <h2>3 · Main menu</h2>
+    <div class="note">Title + radar backdrop are already strong; tighten button affordance (chevron + index + label on one baseline) and footer.</div>
+    <svg class="board-svg" viewBox="0 0 1280 720" height="720">
+      <rect width="1280" height="720" fill="#08111A"/>
+      <g stroke="#121C1A" stroke-width="1" opacity="0.6"><line x1="0" y1="80" x2="1280" y2="80"/><line x1="0" y1="640" x2="1280" y2="640"/><line x1="80" y1="0" x2="80" y2="720"/><line x1="1200" y1="0" x2="1200" y2="720"/></g>
+      <g fill="none" stroke="#1c3328"><circle cx="640" cy="360" r="120"/><circle cx="640" cy="360" r="220"/><circle cx="640" cy="360" r="320" stroke-dasharray="6 8"/><circle cx="640" cy="360" r="420" stroke-dasharray="6 8"/></g>
+      <path d="M640 360 L900 300 A320 320 0 0 0 760 160 Z" fill="#38EB7B" opacity="0.05"/>
+      <!-- corner brackets -->
+      <g stroke="#38EB7B" stroke-width="1.5" fill="none"><path d="M36 18 h-18 v18"/><path d="M1244 18 h18 v18"/><path d="M36 702 h-18 v-18"/><path d="M1244 702 h18 v-18"/></g>
+      <!-- title -->
+      <text x="640" y="150" font-size="11" class="f-dim" text-anchor="middle" letter-spacing="6">// FLEET COMMAND TERMINAL · OPS-07</text>
+      <text x="640" y="210" font-size="56" class="f-acc" text-anchor="middle" letter-spacing="8">FRONTIER</text>
+      <text x="640" y="262" font-size="56" class="f-text" text-anchor="middle" letter-spacing="8">CARRIER COMMAND</text>
+      <text x="640" y="292" font-size="12" class="f-dim" text-anchor="middle">PERSISTENT-HUB CAMPAIGN · DYNAMIC WAR</text>
+      <line x1="500" y1="306" x2="780" y2="306" stroke="#38EB7B" stroke-width="2" opacity="0.6"/>
+      <!-- buttons -->
+      <g>
+        <rect x="400" y="340" width="480" height="50" fill="#0d2417" stroke="#38EB7B" stroke-width="1.5"/><rect x="400" y="340" width="3" height="50" fill="#38EB7B"/>
+        <text x="432" y="371" font-size="16" class="f-acc">▸  NEW GAME — SMALL</text><text x="864" y="371" font-size="11" class="f-dim" text-anchor="end">01</text>
+        <rect x="400" y="400" width="480" height="50" fill="#0a1620" stroke="#243F33"/><text x="432" y="431" font-size="16" class="f-text">▸  NEW GAME — MEDIUM</text><text x="864" y="431" font-size="11" class="f-dim" text-anchor="end">02</text>
+        <rect x="400" y="460" width="480" height="50" fill="#0a1620" stroke="#243F33"/><text x="432" y="491" font-size="16" class="f-text">▸  NEW GAME — LARGE</text><text x="864" y="491" font-size="11" class="f-dim" text-anchor="end">03</text>
+        <rect x="400" y="520" width="480" height="50" fill="#0a1620" stroke="#243F33"/><text x="432" y="551" font-size="16" class="f-text">▸  LOAD GAME</text><text x="864" y="551" font-size="11" class="f-dim" text-anchor="end">04</text>
+        <rect x="400" y="580" width="480" height="50" fill="#1a0808" stroke="#3a1a1a"/><text x="432" y="611" font-size="16" class="f-dim">▸  QUIT</text><text x="864" y="611" font-size="11" class="f-dim" text-anchor="end">05</text>
+      </g>
+      <text x="40" y="700" font-size="10" class="f-dim">BUILD 0.9 · PERSISTENT-HUB</text>
+      <text x="1240" y="700" font-size="10" class="f-dim" text-anchor="end">SAVE: ANTARES · TICK 127</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Button baseline</b> — chevron, label, and right-aligned index share one row baseline; hover = accent border + left stripe + panel-hi fill; QUIT carries the danger tint.</li>
+      <li><b>Footer</b> split build-tag (left) / save-status (right) with fixed safe margins (no crowding at long save names).</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="strategic">
+    <h2>4 · Strategic overlay</h2>
+    <div class="note">War map (left) + sidebar (right). Biggest fix: real selected/hover hierarchy on the 3 mission cards (today dark-on-dark), and a clearer FRIENDLY/ENEMY intel split. SAVE &amp; QUIT pulled out of the action stack.</div>
+    <svg class="board-svg" viewBox="0 0 1280 720" height="720">
+      <rect width="1280" height="720" fill="#08111A"/>
+      <!-- map region with corner reticle -->
+      <rect x="8" y="8" width="876" height="704" fill="#0A1620" stroke="#243F33"/>
+      <g stroke="#38EB7B" stroke-width="1" fill="none" opacity="0.8"><path d="M28 16 h-12 v12"/><path d="M864 16 h12 v12"/><path d="M28 704 h-12 v-12"/><path d="M864 704 h12 v-12"/></g>
+      <rect x="20" y="20" width="200" height="18" fill="#12222F"/><text x="28" y="33" font-size="9" class="f-acc">FRONTIER MAP // OPS-07</text>
+      <!-- hexes + lanes -->
+      <g stroke="#243F33" stroke-width="1.5" stroke-dasharray="7 5"><line x1="180" y1="200" x2="360" y2="280"/><line x1="360" y1="280" x2="560" y2="240"/><line x1="360" y1="280" x2="420" y2="460"/><line x1="560" y1="240" x2="720" y2="360"/></g>
+      <!-- active route accent -->
+      <g stroke="#38EB7B" stroke-width="2" stroke-dasharray="8 4" opacity="0.7"><line x1="180" y1="200" x2="360" y2="280"/><line x1="360" y1="280" x2="560" y2="240"/></g>
+      <g>
+        <!-- friendly hq -->
+        <path d="M180 184 l14 8 v16 l-14 8 l-14 -8 v-16 z" fill="#0c1a10" stroke="#33E673" stroke-width="1.6"/>
+        <circle cx="180" cy="200" r="20" fill="none" stroke="#33E673" stroke-dasharray="3 3"/><text x="180" y="204" font-size="9" class="f-fr" text-anchor="middle">HQ</text>
+        <!-- you are here (current) -->
+        <path d="M360 264 l14 8 v16 l-14 8 l-14 -8 v-16 z" fill="#0c1a10" stroke="#33E673" stroke-width="1.6"/>
+        <circle cx="360" cy="280" r="22" fill="none" stroke="#38EB7B" stroke-width="1.4"/><circle cx="360" cy="280" r="27" fill="none" stroke="#38EB7B" opacity="0.4"/>
+        <path d="M360 250 l4 6 h-8 z" fill="#38EB7B"/><path d="M360 310 l4 -6 h-8 z" fill="#38EB7B"/>
+        <!-- contested -->
+        <path d="M560 224 l14 8 v16 l-14 8 l-14 -8 v-16 z" fill="#1a1605" stroke="#EBD11F" stroke-width="1.6"/>
+        <!-- enemy -->
+        <path d="M720 344 l14 8 v16 l-14 8 l-14 -8 v-16 z" fill="#1a0808" stroke="#EB3838" stroke-width="1.6"/>
+        <path d="M420 444 l14 8 v16 l-14 8 l-14 -8 v-16 z" fill="#1a0808" stroke="#EB3838" stroke-width="1.6"/>
+      </g>
+      <text x="200" y="204" font-size="9" class="f-dim">CADRE PRIME</text>
+      <text x="580" y="244" font-size="9" class="f-dim">ANTARES</text>
+      <!-- legend -->
+      <rect x="24" y="624" width="240" height="76" fill="#0a1620" stroke="#243F33"/>
+      <text x="34" y="642" font-size="9" class="f-acc">LEGEND</text>
+      <path d="M40 654 l7 4 v8 l-7 4 l-7 -4 v-8 z" fill="#0c1a10" stroke="#33E673"/><text x="56" y="666" font-size="9" class="f-dim">FRIENDLY</text>
+      <path d="M150 654 l7 4 v8 l-7 4 l-7 -4 v-8 z" fill="#1a1605" stroke="#EBD11F"/><text x="166" y="666" font-size="9" class="f-dim">CONTESTED</text>
+      <path d="M40 678 l7 4 v8 l-7 4 l-7 -4 v-8 z" fill="#1a0808" stroke="#EB3838"/><text x="56" y="690" font-size="9" class="f-dim">ENEMY</text>
+
+      <!-- sidebar -->
+      <rect x="892" y="8" width="380" height="704" fill="#0A1620" stroke="#243F33"/>
+      <rect x="892" y="8" width="380" height="22" fill="#12222F"/><rect x="892" y="8" width="3" height="22" fill="#38EB7B"/><text x="902" y="23" font-size="11" class="f-acc">STRATEGIC COMMAND</text>
+      <!-- carrier status -->
+      <text x="902" y="50" font-size="10" class="f-dim">CARRIER</text><text x="1262" y="50" font-size="11" class="f-text" text-anchor="end">SUPERCARRIER · HULL 80%</text>
+      <text x="902" y="68" font-size="10" class="f-dim">LOCATION</text><text x="1262" y="68" font-size="11" class="f-fr" text-anchor="end">CADRE PRIME (FRIENDLY)</text>
+      <line x1="902" y1="80" x2="1262" y2="80" stroke="#243F33" stroke-dasharray="6 4"/>
+      <!-- mission cards -->
+      <rect x="900" y="92" width="3" height="14" fill="#38EB7B"/><text x="912" y="104" font-size="11" class="f-acc">MISSION CANDIDATES</text>
+      <!-- card selected -->
+      <rect x="900" y="112" width="364" height="64" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/><rect x="900" y="112" width="3" height="64" fill="#38EB7B"/>
+      <text x="916" y="132" font-size="12" class="f-pri">CARRIER STRIKE</text>
+      <rect x="1196" y="120" width="60" height="16" rx="8" fill="none" stroke="#EB3838"/><text x="1226" y="132" font-size="9" class="f-en" text-anchor="middle">CRITICAL</text>
+      <text x="916" y="150" font-size="10" class="f-text">ANTARES OUTPOST</text>
+      <text x="916" y="166" font-size="9" class="f-dim">DIFF 5/5 · 2 HOPS · kill the fleet carrier</text>
+      <!-- card idle -->
+      <rect x="900" y="180" width="364" height="64" fill="#0d1a24" stroke="#243F33"/>
+      <text x="916" y="200" font-size="12" class="f-text">SWEEP</text>
+      <rect x="1196" y="188" width="60" height="16" rx="8" fill="none" stroke="#EBD11F"/><text x="1226" y="200" font-size="9" class="f-warn" text-anchor="middle">MED</text>
+      <text x="916" y="218" font-size="10" class="f-text">VELA GATE</text>
+      <text x="916" y="234" font-size="9" class="f-dim">DIFF 2/5 · 1 HOP · clear the destroyer screen</text>
+      <!-- card recon-locked -->
+      <rect x="900" y="248" width="364" height="64" fill="#0a1118" stroke="#1a2620" stroke-dasharray="4 3"/>
+      <text x="916" y="268" font-size="12" class="f-dim">RECON</text>
+      <text x="1082" y="284" font-size="10" class="f-warn" text-anchor="middle">REQUIRES RECON</text>
+      <!-- sector intel -->
+      <rect x="900" y="326" width="3" height="14" fill="#38EB7B"/><text x="912" y="338" font-size="11" class="f-acc">SECTOR INTEL — ANTARES</text>
+      <rect x="1140" y="328" width="56" height="14" rx="7" fill="none" stroke="#4FC4E0"/><text x="1168" y="339" font-size="8" class="f-int" text-anchor="middle">REVEALED</text>
+      <text x="980" y="360" font-size="9" class="f-fr" text-anchor="middle">FRIENDLY</text><text x="1180" y="360" font-size="9" class="f-en" text-anchor="middle">ENEMY</text>
+      <line x1="1082" y1="350" x2="1082" y2="470" stroke="#243F33"/>
+      <g font-size="9">
+        <rect x="908" y="368" width="328" height="18" fill="#0d1a24"/>
+        <text x="918" y="381" class="f-dim">FRIGATES</text><text x="1060" y="381" class="f-text" text-anchor="end">4</text><text x="1236" y="381" class="f-text" text-anchor="end">6</text>
+        <rect x="908" y="386" width="328" height="18" fill="#0a1620"/>
+        <text x="918" y="399" class="f-dim">DESTROYERS</text><text x="1060" y="399" class="f-text" text-anchor="end">2</text><text x="1236" y="399" class="f-text" text-anchor="end">3</text>
+        <rect x="908" y="404" width="328" height="18" fill="#0d1a24"/>
+        <text x="918" y="417" class="f-dim">CRUISERS</text><text x="1060" y="417" class="f-text" text-anchor="end">0</text><text x="1236" y="417" class="f-text" text-anchor="end">1</text>
+        <rect x="908" y="422" width="328" height="18" fill="#0a1620"/>
+        <text x="918" y="435" class="f-dim">CARRIERS</text><text x="1060" y="435" class="f-text" text-anchor="end">0</text><text x="1236" y="435" class="f-pri" text-anchor="end">1</text>
+      </g>
+      <!-- save & quit (separated) -->
+      <rect x="896" y="640" width="376" height="24" fill="#1a1205" stroke="#EBD11F"/><text x="1084" y="656" font-size="11" class="f-warn" text-anchor="middle">[ SAVE &amp; QUIT TO MENU ]</text>
+      <!-- designate / close -->
+      <rect x="896" y="672" width="248" height="30" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="1020" y="691" font-size="12" class="f-acc" text-anchor="middle">[ DESIGNATE ]</text>
+      <rect x="1150" y="672" width="122" height="30" fill="#0a1620" stroke="#243F33"/><text x="1211" y="691" font-size="12" class="f-text" text-anchor="middle">CLOSE</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Mission cards</b> now have a clear 3-state ladder: idle (<code>C_PANEL</code> + dim border), hover (accent border), selected (<code>C_PANEL_HI</code> + left stripe + 1.5px border). Recon-locked card uses a dashed border + centred <code>REQUIRES RECON</code> instead of a clickable-looking grey rect.</li>
+      <li><b>Intel split</b> — zebra fleet rows under explicit FRIENDLY/ENEMY column heads + a divider; <code>[ REVEALED ]</code> tag in <code>C_INTEL</code>.</li>
+      <li><b>SAVE &amp; QUIT</b> lifted onto its own warn-bordered bar above the DESIGNATE/CLOSE action pair, so a session exit isn't buried under mission actions.</li>
+      <li><b>YOU-ARE-HERE</b> = double ring + 4 chevrons (distinct from the dashed HQ ring and dashed selection ring).</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="loadout">
+    <h2>5 · Loadout tab — restructured wing row</h2>
+    <div class="note">The audit's worst offender (8+ columns crammed into one 72px row). Re-laid-out as a two-line cell with a left state-rail, so deploy state / craft health / pilot all read instantly.</div>
+    <svg class="board-svg" viewBox="0 0 1280 720" height="720">
+      <rect width="1280" height="720" fill="#08111A"/>
+      <!-- header -->
+      <rect x="0" y="0" width="1280" height="40" fill="#12222F"/><rect x="0" y="0" width="4" height="40" fill="#38EB7B"/>
+      <text x="20" y="26" font-size="16" class="f-acc">MISSION LOADOUT</text>
+      <text x="260" y="26" font-size="13" class="f-text">CARRIER STRIKE · ANTARES</text>
+      <text x="1260" y="26" font-size="10" class="f-dim" text-anchor="end">CLICK A WING TO CYCLE DEPLOY / RESERVE / STANDBY</text>
+      <!-- left list -->
+      <text x="24" y="60" font-size="11" class="f-acc">WING ROSTER</text>
+      <!-- row deploy -->
+      <rect x="24" y="68" width="700" height="64" fill="#12222F" stroke="#243F33"/><rect x="24" y="68" width="6" height="64" fill="#38EB7B"/>
+      <g transform="translate(58,100)"><path d="M0 -10 l8 16 l-8 -4 l-8 4 z" fill="#33E673"/></g>
+      <text x="86" y="90" font-size="13" class="f-text">FIGHTER WING</text><text x="86" y="106" font-size="9" class="f-dim">1 BAY · MODEL: CURRENT</text>
+      <!-- craft gauge -->
+      <g transform="translate(300,84)">
+        <text x="0" y="8" font-size="8" class="f-dim">CRAFT</text>
+        <rect x="0" y="12" width="12" height="14" fill="#33E673"/><rect x="14" y="12" width="12" height="14" fill="#33E673"/><rect x="28" y="12" width="12" height="14" fill="#33E673"/><rect x="42" y="12" width="12" height="14" fill="#33E673"/><rect x="56" y="12" width="12" height="14" fill="#33E673"/>
+        <text x="76" y="24" font-size="10" class="f-text">5/5</text>
+      </g>
+      <!-- pilot -->
+      <rect x="430" y="80" width="24" height="24" fill="#0a1620" stroke="#38EB7B"/><text x="442" y="97" font-size="10" class="f-acc" text-anchor="middle">H</text>
+      <text x="462" y="92" font-size="11" class="f-text">&quot;HAWK&quot;</text><text x="462" y="106" font-size="9" class="f-dim">ACE · SKILL 4</text>
+      <!-- armory + status -->
+      <rect x="600" y="78" width="64" height="22" fill="#0a1620" stroke="#38EB7B"/><text x="632" y="93" font-size="9" class="f-acc" text-anchor="middle">ARMORY</text>
+      <rect x="600" y="104" width="64" height="20" rx="10" fill="#12222F" stroke="#38EB7B"/><text x="632" y="118" font-size="9" class="f-acc" text-anchor="middle">DEPLOY</text>
+
+      <!-- row reserve -->
+      <rect x="24" y="136" width="700" height="64" fill="#0d1a24" stroke="#243F33"/><rect x="24" y="136" width="6" height="64" fill="#EBD11F"/>
+      <g transform="translate(58,168)"><path d="M0 -10 l8 16 l-8 -4 l-8 4 z" fill="#33E673"/></g>
+      <text x="86" y="158" font-size="13" class="f-text">BOMBER WING</text><text x="86" y="174" font-size="9" class="f-warn">2 BAYS · MODEL: OUTDATED</text>
+      <g transform="translate(300,152)"><text x="0" y="8" font-size="8" class="f-dim">CRAFT</text>
+        <rect x="0" y="12" width="12" height="14" fill="#33E673"/><rect x="14" y="12" width="12" height="14" fill="#33E673"/><rect x="28" y="12" width="12" height="14" fill="#33E673"/><rect x="42" y="12" width="12" height="14" fill="none" stroke="#243F33"/><rect x="56" y="12" width="12" height="14" fill="none" stroke="#243F33"/>
+        <text x="76" y="24" font-size="10" class="f-warn">3/5</text></g>
+      <rect x="430" y="148" width="24" height="24" fill="#0a1620" stroke="#243F33"/><text x="442" y="165" font-size="10" class="f-dim" text-anchor="middle">T</text>
+      <text x="462" y="160" font-size="11" class="f-text">&quot;TUSK&quot;</text><text x="462" y="174" font-size="9" class="f-dim">VETERAN · SKILL 3</text>
+      <rect x="600" y="146" width="64" height="22" fill="#0a1620" stroke="#38EB7B"/><text x="632" y="161" font-size="9" class="f-acc" text-anchor="middle">ARMORY</text>
+      <rect x="600" y="172" width="64" height="20" rx="10" fill="#1a1605" stroke="#EBD11F"/><text x="632" y="186" font-size="9" class="f-warn" text-anchor="middle">RESERVE</text>
+
+      <!-- row standby -->
+      <rect x="24" y="204" width="700" height="64" fill="#0a1118" stroke="#1a2620"/><rect x="24" y="204" width="6" height="64" fill="#3a5048"/>
+      <text x="86" y="234" font-size="13" class="f-dim">SCOUT WING</text><text x="86" y="250" font-size="9" class="f-dim">1 BAY · STANDBY</text>
+      <rect x="600" y="240" width="64" height="20" rx="10" fill="#0a1118" stroke="#3a5048"/><text x="632" y="254" font-size="9" class="f-dim" text-anchor="middle">STANDBY</text>
+      <!-- scrollbar -->
+      <rect x="730" y="68" width="6" height="540" fill="#0a1620" stroke="#1a2620"/><rect x="730" y="68" width="6" height="160" fill="#38EB7B" opacity="0.7"/>
+
+      <!-- right panel -->
+      <rect x="756" y="46" width="500" height="610" fill="#0A1620" stroke="#243F33"/>
+      <!-- tabs -->
+      <rect x="756" y="46" width="166" height="28" fill="#12222F" stroke="#38EB7B"/><text x="839" y="65" font-size="11" class="f-acc" text-anchor="middle">LOADOUT</text>
+      <rect x="922" y="46" width="167" height="28" fill="#0a1620" stroke="#243F33"/><text x="1005" y="65" font-size="11" class="f-text" text-anchor="middle">SHOP</text>
+      <rect x="1089" y="46" width="167" height="28" fill="#1a1205" stroke="#EBD11F"/><text x="1172" y="65" font-size="11" class="f-warn" text-anchor="middle">UPGRADE ✦</text>
+      <!-- budgets -->
+      <text x="772" y="98" font-size="10" class="f-dim">SCORE</text><text x="1240" y="98" font-size="11" class="f-acc" text-anchor="end">1 240 PTS</text>
+      <rect x="764" y="108" width="3" height="14" fill="#38EB7B"/><text x="776" y="120" font-size="11" class="f-acc">BAY BUDGET</text>
+      <g transform="translate(900,110)">
+        <rect x="0" y="0" width="22" height="14" fill="#38EB7B"/><rect x="25" y="0" width="22" height="14" fill="#38EB7B"/><rect x="50" y="0" width="22" height="14" fill="#38EB7B"/><rect x="75" y="0" width="22" height="14" fill="#38EB7B"/><rect x="100" y="0" width="22" height="14" fill="#38EB7B"/><rect x="125" y="0" width="22" height="14" fill="#38EB7B"/><rect x="150" y="0" width="22" height="14" fill="none" stroke="#243F33"/><rect x="175" y="0" width="22" height="14" fill="none" stroke="#243F33"/>
+        <text x="232" y="12" font-size="11" class="f-text">6/8</text></g>
+      <rect x="764" y="138" width="3" height="14" fill="#38EB7B"/><text x="776" y="150" font-size="11" class="f-acc">ESCORT BUDGET</text>
+      <g transform="translate(900,140)"><rect x="0" y="0" width="22" height="14" fill="#38EB7B"/><rect x="25" y="0" width="22" height="14" fill="#38EB7B"/><rect x="50" y="0" width="22" height="14" fill="none" stroke="#243F33"/><rect x="75" y="0" width="22" height="14" fill="none" stroke="#243F33"/><rect x="100" y="0" width="22" height="14" fill="none" stroke="#243F33"/><rect x="125" y="0" width="22" height="14" fill="none" stroke="#243F33"/><text x="160" y="12" font-size="11" class="f-text">2/6</text></g>
+      <line x1="772" y1="170" x2="1240" y2="170" stroke="#243F33" stroke-dasharray="6 4"/>
+      <text x="772" y="190" font-size="11" class="f-acc">DEPLOYING</text>
+      <g font-size="10">
+        <rect x="772" y="200" width="468" height="18" fill="#0d1a24"/><text x="782" y="213" class="f-acc">▶ FIGHTER WING</text><text x="1230" y="213" class="f-dim" text-anchor="end">&quot;HAWK&quot;</text>
+        <rect x="772" y="220" width="468" height="18" fill="#0a1620"/><text x="782" y="233" class="f-warn">⚓ BOMBER WING</text><text x="1230" y="233" class="f-dim" text-anchor="end">RESERVE</text>
+      </g>
+
+      <!-- bottom bar -->
+      <rect x="0" y="664" width="1280" height="56" fill="#0A1620"/><line x1="0" y1="664" x2="1280" y2="664" stroke="#243F33"/>
+      <rect x="24" y="676" width="160" height="34" fill="#0a1620" stroke="#243F33"/><text x="104" y="698" font-size="12" class="f-text" text-anchor="middle">◂ BACK</text>
+      <rect x="400" y="674" width="480" height="40" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="640" y="700" font-size="15" class="f-acc" text-anchor="middle">[ LAUNCH ]</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Two-line wing cell + left state-rail</b> — a 6px colour rail (green deploy / amber reserve / steel standby) replaces the easy-to-miss checkbox; line 1 = type + craft gauge + pilot, line 2 = role/model + status pill + ARMORY. Kills the horizontal crowding.</li>
+      <li><b>Segmented bay/escort gauges</b> (filled rect per slot) replace the 5px tick markers — countable at 8/12 slots.</li>
+      <li><b>UPGRADE tab</b> flagged with a ✦ + warn border only when available (not a constant pulse).</li>
+      <li><b>Model status</b> (OUTDATED) promoted to a coloured sub-label, not a hidden text-colour cue.</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="shop">
+    <h2>6 · Shop tab</h2>
+    <div class="note">Refit / mods / purchase-wings. Fix: affordability + blocking-constraint messaging is currently sz-8 dim; promote it to a clear inline state on each row.</div>
+    <svg class="board-svg" viewBox="0 0 1280 360" height="360">
+      <rect width="1280" height="360" fill="#0A1620"/>
+      <rect x="0" y="0" width="1280" height="26" fill="#12222F"/><rect x="0" y="0" width="3" height="26" fill="#38EB7B"/><text x="14" y="18" font-size="11" class="f-acc">WING SHOP</text>
+      <text x="1266" y="18" font-size="10" class="f-acc" text-anchor="end">1 240 PTS · BAYS 2 FREE · ESCORTS 4 FREE</text>
+      <!-- purchase wing rows -->
+      <rect x="14" y="38" width="1252" height="60" fill="#0d1a24" stroke="#243F33"/>
+      <g transform="translate(46,68)"><path d="M0 -9 l7 14 l-7 -3 l-7 3 z" fill="#33E673"/></g>
+      <text x="72" y="60" font-size="13" class="f-text">DESTROYER</text><text x="72" y="76" font-size="9" class="f-dim">2 ESCORT · LONG-LANCE TORPEDO PLATFORM</text>
+      <text x="980" y="74" font-size="22" class="f-acc" text-anchor="end">1100</text><text x="990" y="74" font-size="9" class="f-dim">PTS</text>
+      <rect x="1090" y="52" width="160" height="32" fill="#0a1f2e" stroke="#4FC4E0" stroke-width="1.4"/><text x="1170" y="73" font-size="11" class="f-int" text-anchor="middle">[ BUY ]</text>
+      <!-- locked row (req) -->
+      <rect x="14" y="104" width="1252" height="60" fill="#0a1118" stroke="#1a2620"/>
+      <g transform="translate(46,134)"><path d="M0 -9 l7 14 l-7 -3 l-7 3 z" fill="#51805F"/></g>
+      <text x="72" y="126" font-size="13" class="f-dim">CRUISER</text><text x="72" y="142" font-size="9" class="f-dim">3 ESCORT · HEAVY BOMBARDMENT · SIEGE MODE</text>
+      <text x="980" y="140" font-size="22" class="f-dim" text-anchor="end">2000</text><text x="990" y="140" font-size="9" class="f-dim">PTS</text>
+      <rect x="1010" y="118" width="240" height="32" fill="#1a1205" stroke="#EBD11F"/><text x="1130" y="139" font-size="10" class="f-warn" text-anchor="middle">REQUIRES FLEET CARRIER</text>
+      <!-- unaffordable row -->
+      <rect x="14" y="170" width="1252" height="60" fill="#0d1a24" stroke="#243F33"/>
+      <g transform="translate(46,200)"><path d="M0 -9 l7 14 l-7 -3 l-7 3 z" fill="#33E673"/></g>
+      <text x="72" y="192" font-size="13" class="f-text">STEALTH FIGHTER</text><text x="72" y="208" font-size="9" class="f-dim">1 BAY · CLOAKED DEEP-STRIKE</text>
+      <text x="980" y="206" font-size="22" class="f-dan" text-anchor="end">300</text><text x="990" y="206" font-size="9" class="f-dim">PTS</text>
+      <rect x="1010" y="184" width="240" height="32" fill="#1a0808" stroke="#3a1a1a"/><text x="1130" y="205" font-size="10" class="f-dan" text-anchor="middle">120 PTS SHORT</text>
+      <!-- refit strip -->
+      <rect x="14" y="240" width="1252" height="26" fill="#12222F"/><text x="24" y="258" font-size="10" class="f-acc">REFIT &amp; UPGRADES</text>
+      <rect x="14" y="272" width="620" height="22" fill="#0d1a24"/><text x="24" y="287" font-size="10" class="f-text">REFILL 2 CRAFT — BOMBER</text><text x="624" y="287" font-size="11" class="f-acc" text-anchor="end">120 PTS</text>
+      <rect x="646" y="272" width="620" height="22" fill="#0d1a24"/><text x="656" y="287" font-size="10" class="f-text">MODEL → CURRENT — BOMBER</text><text x="1256" y="287" font-size="11" class="f-acc" text-anchor="end">200 PTS</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Blocking constraints are full-size inline states</b> — <code>REQUIRES FLEET CARRIER</code> (warn), <code>120 PTS SHORT</code> (danger) replace sz-8 dim captions, so why-can't-I-buy reads instantly.</li>
+      <li><b>BUY button</b> uses <code>C_INTEL</code> (a purchase/transaction accent, distinct from the green confirm actions) — affordable only; gated rows show the reason in the button slot.</li>
+      <li><b>Cost</b> at the 22-size value step, colour-coded by affordability.</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="armory">
+    <h2>7 · Armory — master/detail</h2>
+    <div class="note">Today: four independent scroll columns (cognitive overload). Re-laid-out as <b>master/detail</b> — pick a hardpoint on the left, configure it on the right — plus a docked perks/mods strip. One primary scroll region.</div>
+    <svg class="board-svg" viewBox="0 0 1280 560" height="560">
+      <rect width="1280" height="560" fill="#08111A"/>
+      <rect x="0" y="0" width="1280" height="36" fill="#12222F"/><rect x="0" y="0" width="4" height="36" fill="#38EB7B"/>
+      <text x="20" y="24" font-size="16" class="f-acc">ARMORY — FIGHTER WING</text>
+      <text x="1260" y="24" font-size="11" class="f-warn" text-anchor="end">PENDING: −80 PTS</text>
+      <!-- master: hardpoints -->
+      <text x="24" y="62" font-size="11" class="f-acc">HARDPOINTS</text>
+      <g>
+        <rect x="24" y="70" width="420" height="40" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/><rect x="24" y="70" width="4" height="40" fill="#38EB7B"/>
+        <text x="40" y="88" font-size="11" class="f-text">NOSE CANNON L</text><text x="40" y="102" font-size="9" class="f-int">L_CANNON · GATLING</text><text x="430" y="94" font-size="9" class="f-acc" text-anchor="end">▸</text>
+        <rect x="24" y="114" width="420" height="40" fill="#0d1a24" stroke="#243F33"/><text x="40" y="132" font-size="11" class="f-text">NOSE CANNON R</text><text x="40" y="146" font-size="9" class="f-dim">L_CANNON · STOCK</text>
+        <rect x="24" y="158" width="420" height="40" fill="#0d1a24" stroke="#243F33"/><text x="40" y="176" font-size="11" class="f-text">INNER M-CANNON ×2</text><text x="40" y="190" font-size="9" class="f-warn">M_CANNON · RAILGUN (pending)</text>
+        <rect x="24" y="202" width="420" height="40" fill="#0d1a24" stroke="#243F33"/><text x="40" y="220" font-size="11" class="f-text">BELLY MISSILE</text><text x="40" y="234" font-size="9" class="f-dim">MISSILE · STOCK</text>
+      </g>
+      <!-- detail: variant catalog for selected slot -->
+      <rect x="464" y="58" width="792" height="320" fill="#0A1620" stroke="#243F33"/>
+      <rect x="464" y="58" width="792" height="24" fill="#12222F"/><text x="476" y="75" font-size="11" class="f-acc">NOSE CANNON L — L_CANNON VARIANTS</text>
+      <!-- variant rows -->
+      <g>
+        <rect x="476" y="92" width="768" height="56" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/>
+        <text x="490" y="114" font-size="12" class="f-acc">GATLING</text><text x="490" y="132" font-size="9" class="f-dim">RNG 0.85× · RPM 1.40× · DMG 0.90× · spread feel</text>
+        <text x="1230" y="124" font-size="11" class="f-int" text-anchor="end">OWNED</text>
+        <rect x="476" y="152" width="768" height="56" fill="#0d1a24" stroke="#243F33"/>
+        <text x="490" y="174" font-size="12" class="f-text">AUTO-CANNON</text><text x="490" y="192" font-size="9" class="f-dim">stock · all multipliers 1.00×</text><text x="1230" y="184" font-size="11" class="f-dim" text-anchor="end">STOCK</text>
+        <rect x="476" y="212" width="768" height="56" fill="#0d1a24" stroke="#243F33"/>
+        <text x="490" y="234" font-size="12" class="f-text">AP LASER</text><text x="490" y="252" font-size="9" class="f-dim">RNG 1.10× · DMG 1.25× vsCAP 1.30× · warm/heavy</text>
+        <rect x="1140" y="226" width="104" height="28" fill="#0a1f2e" stroke="#4FC4E0"/><text x="1192" y="245" font-size="10" class="f-int" text-anchor="middle">140 PTS</text>
+      </g>
+      <!-- mods + perks docked strip -->
+      <rect x="464" y="386" width="792" height="150" fill="#0A1620" stroke="#243F33"/>
+      <rect x="464" y="386" width="3" height="150" fill="#38EB7B"/>
+      <text x="478" y="406" font-size="11" class="f-acc">FRAME MODS (2 SLOTS)</text>
+      <rect x="478" y="416" width="200" height="26" fill="#12222F" stroke="#38EB7B"/><text x="490" y="433" font-size="10" class="f-acc">ARMOR PLATING</text>
+      <rect x="686" y="416" width="200" height="26" fill="#0d1a24" stroke="#243F33"/><text x="698" y="433" font-size="10" class="f-text">+ SLOT EMPTY</text>
+      <text x="478" y="470" font-size="11" class="f-acc">PILOT PERKS — &quot;HAWK&quot; (ACE)</text>
+      <rect x="478" y="480" width="240" height="26" fill="#12222F" stroke="#38EB7B"/><text x="490" y="497" font-size="10" class="f-acc">ACE PILOT · 15% CRIT</text>
+      <rect x="726" y="480" width="240" height="26" fill="#0d1a24" stroke="#243F33"/><text x="738" y="497" font-size="10" class="f-text">HUNTER (RANK 4) · LOCKED</text>
+      <!-- apply/cancel -->
+      <rect x="980" y="496" width="130" height="32" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="1045" y="517" font-size="12" class="f-acc" text-anchor="middle">APPLY −80</text>
+      <rect x="1118" y="496" width="126" height="32" fill="#0a1620" stroke="#243F33"/><text x="1181" y="517" font-size="12" class="f-text" text-anchor="middle">CANCEL</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Master/detail</b> collapses 4 scroll columns to 1: hardpoint list (master, left) drives the variant catalog (detail, right). Selected slot + pending changes carry a clear highlight; <code>(pending)</code> variants in <code>C_WARN</code>.</li>
+      <li><b>Mods + perks</b> dock in a fixed strip (no 3rd/4th scrollbar) with explicit slot-empty / locked states.</li>
+      <li><b>Variant stat strip</b> stays one line but at the label size; cost as an <code>C_INTEL</code> buy chip; APPLY shows the live pending cost.</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="upgrade">
+    <h2>8 · Upgrade tab</h2>
+    <div class="note">Current-vs-new carrier. Make the A→B delta the hero: side-by-side cards with a bold delta column.</div>
+    <svg class="board-svg" viewBox="0 0 1280 360" height="360">
+      <rect width="1280" height="360" fill="#0A1620"/>
+      <text x="640" y="34" font-size="12" class="f-warn" text-anchor="middle">CARRIER TRANSFER AUTHORIZED · 20 MISSIONS COMPLETED</text>
+      <!-- current card -->
+      <rect x="120" y="56" width="380" height="200" fill="#0d1a24" stroke="#243F33"/>
+      <text x="140" y="80" font-size="9" class="f-dim">[ CURRENT ]</text>
+      <text x="140" y="104" font-size="14" class="f-text">FLEET CARRIER</text>
+      <line x1="140" y1="114" x2="480" y2="114" stroke="#243F33"/>
+      <g transform="translate(310,160)"><rect x="-30" y="-16" width="60" height="32" fill="none" stroke="#51805F" stroke-width="1.5"/><line x1="-34" y1="0" x2="34" y2="0" stroke="#51805F"/></g>
+      <text x="140" y="216" font-size="10" class="f-dim">BAYS 8 · ESCORT 4 · ATK 0.60 · DEF 0.07</text>
+      <!-- arrow -->
+      <text x="640" y="166" font-size="40" class="f-warn" text-anchor="middle">▸</text>
+      <!-- new card -->
+      <rect x="780" y="56" width="380" height="200" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/><rect x="780" y="56" width="4" height="200" fill="#38EB7B"/>
+      <text x="800" y="80" font-size="9" class="f-acc">[ NEW ]</text>
+      <text x="800" y="104" font-size="14" class="f-acc">SUPERCARRIER</text>
+      <line x1="800" y1="114" x2="1140" y2="114" stroke="#243F33"/>
+      <g transform="translate(970,160)"><rect x="-40" y="-20" width="80" height="40" fill="none" stroke="#38EB7B" stroke-width="1.5"/><line x1="-44" y1="0" x2="44" y2="0" stroke="#38EB7B"/></g>
+      <text x="800" y="216" font-size="10" class="f-text">BAYS 12 · ESCORT 6 · ATK 0.80 · DEF 0.04</text>
+      <!-- delta + accept -->
+      <g font-size="11">
+        <rect x="120" y="272" width="1040" height="20" fill="#0d1a24"/>
+        <text x="140" y="286" class="f-dim">BAY SLOTS</text><text x="640" y="286" class="f-text" text-anchor="middle">8 → 12</text><text x="1140" y="286" class="f-acc" text-anchor="end">+4</text>
+      </g>
+      <rect x="120" y="300" width="1040" height="36" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="640" y="324" font-size="13" class="f-acc" text-anchor="middle">[ ACCEPT TRANSFER ]</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Delta column</b> — each stat row reads <code>label · A → B · +Δ</code> with the delta in <code>C_ACCENT</code>; the side-by-side cards (new = raised fill + accent) reinforce it.</li>
+      <li>Carrier silhouettes scaled up; new-card stat advantages are obvious without parsing.</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="drydock">
+    <h2>9 · Drydock overlay</h2>
+    <div class="note">Repair-to options with a live cost preview on each row (today the cost only shows on the REPAIR-TO line above the options).</div>
+    <svg class="demo" viewBox="0 0 520 360" height="360" style="margin:0 auto;max-width:520px">
+      <rect width="520" height="360" fill="#0A1620" stroke="#243F33"/>
+      <g stroke="#38EB7B" stroke-width="1" fill="none" opacity="0.8"><path d="M28 16 h-12 v12"/><path d="M492 16 h12 v12"/><path d="M28 344 h-12 v-12"/><path d="M492 344 h12 v-12"/></g>
+      <rect x="16" y="16" width="488" height="24" fill="#12222F"/><rect x="16" y="16" width="3" height="24" fill="#38EB7B"/><text x="28" y="33" font-size="12" class="f-acc">DRYDOCK — HULL REPAIR</text>
+      <text x="28" y="64" font-size="11" class="f-dim">CURRENT HULL</text><text x="492" y="64" font-size="11" class="f-warn" text-anchor="end">52%</text>
+      <line x1="16" y1="78" x2="504" y2="78" stroke="#243F33" stroke-dasharray="6 4"/>
+      <text x="28" y="98" font-size="10" class="f-acc">REPAIR TARGET</text>
+      <!-- options with per-row cost -->
+      <rect x="16" y="108" width="488" height="34" fill="#0a1118" stroke="#1a2620"/><text x="30" y="130" font-size="11" class="f-dim">REPAIR TO 25% — ALREADY MET</text>
+      <rect x="16" y="146" width="488" height="34" fill="#0a1118" stroke="#1a2620"/><text x="30" y="168" font-size="11" class="f-dim">REPAIR TO 50% — ALREADY MET</text>
+      <rect x="16" y="184" width="488" height="34" fill="#12222F" stroke="#38EB7B" stroke-width="1.5"/><rect x="16" y="184" width="3" height="34" fill="#38EB7B"/><text x="30" y="206" font-size="11" class="f-acc">REPAIR TO 75%</text><text x="492" y="206" font-size="11" class="f-warn" text-anchor="end">+2 TICKS</text>
+      <rect x="16" y="222" width="488" height="34" fill="#0d1a24" stroke="#243F33"/><text x="30" y="244" font-size="11" class="f-text">REPAIR TO 100%</text><text x="492" y="244" font-size="11" class="f-warn" text-anchor="end">+4 TICKS</text>
+      <!-- buttons -->
+      <rect x="16" y="296" width="240" height="40" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="136" y="321" font-size="12" class="f-acc" text-anchor="middle">[ CONFIRM · +2 TICKS ]</text>
+      <rect x="264" y="296" width="240" height="40" fill="#0a1620" stroke="#243F33"/><text x="384" y="321" font-size="12" class="f-text" text-anchor="middle">CANCEL</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Per-row cost</b> — every selectable target shows its <code>+N TICKS</code> inline; already-met targets read <code>ALREADY MET</code> and are visibly inert (no border/fill state).</li>
+      <li><b>CONFIRM echoes the live cost</b> (<code>+2 TICKS</code>) so the war-tick price is unmissable before committing.</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="debrief">
+    <h2>10 · Debrief screen</h2>
+    <div class="note">Outcomes / wing performance / war update. Zebra rows make the dense pilot + war-update lists trackable; the drydock-repair hint is promoted near the action.</div>
+    <svg class="board-svg" viewBox="0 0 1280 720" height="720">
+      <rect width="1280" height="720" fill="#08111A"/>
+      <!-- header -->
+      <rect x="0" y="0" width="1280" height="60" fill="#0A1620"/><line x1="0" y1="60" x2="1280" y2="60" stroke="#243F33"/>
+      <text x="20" y="36" font-size="22" class="f-acc">ANTARES OUTPOST · CARRIER STRIKE</text>
+      <text x="20" y="52" font-size="10" class="f-dim">TICK 127 · SUPPLY TIER 2 · DEBRIEF</text>
+      <rect x="1080" y="10" width="180" height="40" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="1170" y="36" font-size="18" class="f-acc" text-anchor="middle">SUCCESS</text>
+      <line x1="16" y1="68" x2="1264" y2="68" stroke="#243F33" stroke-dasharray="6 4"/>
+      <!-- outcomes -->
+      <rect x="16" y="76" width="3" height="14" fill="#38EB7B"/><text x="28" y="88" font-size="12" class="f-acc">OUTCOMES</text>
+      <g font-size="11">
+        <rect x="16" y="96" width="1248" height="22" fill="#0d1a24"/><text x="28" y="111" class="f-dim">PRIMARY TARGET</text><text x="1256" y="111" class="f-text" text-anchor="end">FLEET CARRIER — DESTROYED</text>
+        <rect x="16" y="118" width="1248" height="22" fill="#0a1620"/><text x="28" y="133" class="f-dim">SCORE GAINED</text><text x="1256" y="133" class="f-acc" text-anchor="end">+600</text>
+        <rect x="16" y="140" width="1248" height="22" fill="#0d1a24"/><text x="28" y="155" class="f-dim">ENEMY DESTROYED</text><text x="1256" y="155" class="f-text" text-anchor="end">1 CARRIER · 2 DESTROYERS · 4 FRIGATES</text>
+        <rect x="16" y="162" width="1248" height="22" fill="#0a1620"/><text x="28" y="177" class="f-dim">FRIENDLY LOSSES</text><text x="1256" y="177" class="f-dan" text-anchor="end">1 DESTROYER</text>
+        <rect x="16" y="184" width="1248" height="22" fill="#0d1a24"/><text x="28" y="199" class="f-dim">CARRIER HULL</text><text x="1256" y="199" class="f-warn" text-anchor="end">52%</text>
+      </g>
+      <!-- wing perf -->
+      <rect x="16" y="224" width="3" height="14" fill="#38EB7B"/><text x="28" y="236" font-size="12" class="f-acc">WING PERFORMANCE</text>
+      <g font-size="11">
+        <rect x="16" y="244" width="1248" height="24" fill="#0d1a24"/><rect x="24" y="248" width="16" height="16" fill="#0a1620" stroke="#38EB7B"/><text x="32" y="260" font-size="9" class="f-acc" text-anchor="middle">H</text><text x="52" y="260" class="f-text">A · FIGHTER · &quot;HAWK&quot;</text><text x="700" y="260" class="f-text">K: 5</text><text x="1256" y="260" font-size="9" class="f-acc" text-anchor="end">RANK UP → ACE</text>
+        <rect x="16" y="268" width="1248" height="24" fill="#0a1620"/><rect x="24" y="272" width="16" height="16" fill="#0a1620" stroke="#243F33"/><text x="32" y="284" font-size="9" class="f-dim" text-anchor="middle">T</text><text x="52" y="284" class="f-text">B · BOMBER · &quot;TUSK&quot;</text><text x="700" y="284" class="f-text">K: 2</text><text x="1256" y="284" font-size="9" class="f-warn" text-anchor="end">−2 CRAFT</text>
+        <rect x="16" y="292" width="1248" height="24" fill="#0d1a24"/><rect x="24" y="296" width="16" height="16" fill="#0a1620" stroke="#243F33"/><text x="32" y="308" font-size="9" class="f-dim" text-anchor="middle">V</text><text x="52" y="308" class="f-dim">D · GUNSHIP · &quot;VOLT&quot;</text><text x="700" y="308" class="f-text">K: 0</text><text x="1256" y="308" font-size="9" class="f-dan" text-anchor="end">KIA</text>
+      </g>
+      <!-- war update -->
+      <rect x="16" y="336" width="3" height="14" fill="#38EB7B"/><text x="28" y="348" font-size="12" class="f-acc">WAR UPDATE</text>
+      <g font-size="10">
+        <rect x="16" y="356" width="1248" height="22" fill="#0d1a24"/><text x="28" y="371" class="f-text">ANTARES OUTPOST</text>
+        <rect x="980" y="359" width="80" height="16" rx="8" fill="none" stroke="#EB3838"/><text x="1020" y="371" class="f-en" text-anchor="middle">ENEMY</text>
+        <text x="1110" y="371" class="f-dim" text-anchor="middle">▸</text>
+        <rect x="1150" y="359" width="100" height="16" rx="8" fill="none" stroke="#EBD11F"/><text x="1200" y="371" class="f-warn" text-anchor="middle">CONTESTED</text>
+      </g>
+      <!-- footer -->
+      <rect x="0" y="664" width="1280" height="56" fill="#0A1620"/><line x1="0" y1="664" x2="1280" y2="664" stroke="#243F33"/>
+      <text x="20" y="688" font-size="11" class="f-warn">CARRIER HULL 52% — BELOW NOMINAL</text>
+      <text x="20" y="704" font-size="9" class="f-int">▸ REPAIR AT DRYDOCK (FRIENDLY BASE) BEFORE THE NEXT STRIKE</text>
+      <rect x="400" y="672" width="480" height="40" fill="#0e2a08" stroke="#38EB7B" stroke-width="1.5"/><text x="640" y="698" font-size="13" class="f-acc" text-anchor="middle">[ RESUME — STILL IN SECTOR ]</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Zebra rows</b> across outcomes / wing-performance / war-update so dense lines track left-to-right (the audit's "pilot roster hard to track" + "control shifts hard to parse").</li>
+      <li><b>Control shifts</b> render as two pills + arrow (ENEMY ▸ CONTESTED) instead of small coloured words.</li>
+      <li><b>Drydock hint</b> promoted to <code>C_INTEL</code> next to the RESUME button (was sz-9 dim, orphaned).</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="warmap">
+    <h2>11 · War-map display</h2>
+    <div class="note">The reusable hex renderer (used by Strategic). Larger hexes, distinct markers, legible route + legend. Shown standalone here; embeds into board 4.</div>
+    <svg class="demo" viewBox="0 0 880 460" height="460">
+      <rect width="880" height="460" fill="#0A1620" stroke="#243F33"/>
+      <g stroke="#38EB7B" stroke-width="1" fill="none" opacity="0.8"><path d="M28 16 h-12 v12"/><path d="M852 16 h12 v12"/><path d="M28 444 h-12 v-12"/><path d="M852 444 h12 v-12"/></g>
+      <rect x="20" y="20" width="200" height="18" fill="#12222F"/><text x="28" y="33" font-size="9" class="f-acc">FRONTIER MAP // OPS-07</text>
+      <g stroke="#243F33" stroke-width="1.5" stroke-dasharray="7 5"><line x1="150" y1="160" x2="330" y2="240"/><line x1="330" y1="240" x2="540" y2="200"/><line x1="330" y1="240" x2="400" y2="380"/><line x1="540" y1="200" x2="700" y2="300"/></g>
+      <g stroke="#38EB7B" stroke-width="2.2" stroke-dasharray="8 4" opacity="0.75"><line x1="330" y1="240" x2="540" y2="200"/><line x1="540" y1="200" x2="700" y2="300"/></g>
+      <!-- hexes (bigger) -->
+      <path d="M150 140 l18 10 v20 l-18 10 l-18 -10 v-20 z" fill="#0c1a10" stroke="#33E673" stroke-width="1.8"/><circle cx="150" cy="160" r="26" fill="none" stroke="#33E673" stroke-dasharray="3 3"/><text x="150" y="164" font-size="10" class="f-fr" text-anchor="middle">HQ</text>
+      <path d="M330 220 l18 10 v20 l-18 10 l-18 -10 v-20 z" fill="#0c1a10" stroke="#33E673" stroke-width="1.8"/><circle cx="330" cy="240" r="28" fill="none" stroke="#38EB7B" stroke-width="1.4"/><circle cx="330" cy="240" r="34" fill="none" stroke="#38EB7B" opacity="0.4"/><path d="M330 206 l5 7 h-10 z" fill="#38EB7B"/><path d="M330 274 l5 -7 h-10 z" fill="#38EB7B"/>
+      <path d="M540 180 l18 10 v20 l-18 10 l-18 -10 v-20 z" fill="#1a1605" stroke="#EBD11F" stroke-width="1.8"/>
+      <path d="M700 280 l18 10 v20 l-18 10 l-18 -10 v-20 z" fill="#1a0808" stroke="#EB3838" stroke-width="1.8"/><text x="700" y="304" font-size="11" class="f-en" text-anchor="middle">✶</text>
+      <path d="M400 360 l18 10 v20 l-18 10 l-18 -10 v-20 z" fill="#1a0808" stroke="#EB3838" stroke-width="1.8"/>
+      <text x="186" y="164" font-size="9" class="f-dim">CADRE PRIME</text><text x="376" y="244" font-size="9" class="f-dim">VELA GATE</text><text x="586" y="204" font-size="9" class="f-dim">ANTARES</text>
+      <!-- legend -->
+      <rect x="24" y="372" width="280" height="72" fill="#0a1620" stroke="#243F33"/>
+      <text x="34" y="390" font-size="9" class="f-acc">LEGEND</text>
+      <path d="M44 400 l8 4 v8 l-8 4 l-8 -4 v-8 z" fill="#0c1a10" stroke="#33E673"/><text x="60" y="412" font-size="9" class="f-dim">FRIENDLY</text>
+      <path d="M150 400 l8 4 v8 l-8 4 l-8 -4 v-8 z" fill="#1a1605" stroke="#EBD11F"/><text x="166" y="412" font-size="9" class="f-dim">CONTESTED</text>
+      <path d="M44 424 l8 4 v8 l-8 4 l-8 -4 v-8 z" fill="#1a0808" stroke="#EB3838"/><text x="60" y="436" font-size="9" class="f-dim">ENEMY · ✶ ORIGIN</text>
+      <g stroke="#38EB7B" stroke-width="2" stroke-dasharray="6 3"><line x1="150" y1="430" x2="180" y2="430"/></g><text x="190" y="434" font-size="9" class="f-dim">ROUTE</text>
+    </svg>
+    <ul class="annot">
+      <li><b>Bigger hexes + 1.8px strokes</b> for distance legibility; <b>YOU-ARE-HERE</b> = double ring + chevrons, <b>selection</b> = dashed ring, <b>HQ</b> = dashed ring + label — three visually distinct markers.</li>
+      <li><b>Route</b> at 2.2px brighter dash so it separates from the dim jump lanes; legend explains origin marker (✶) vs ordinary enemy.</li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ SESSION-2 MAP ═══════════════ -->
+  <section class="panel" id="impl">
+    <h2>Session-2 implementation map</h2>
+    <div class="note">When this direction is approved, the implementation session mirrors it into the procedural renderer. No raster/texture/shader anywhere — every board element above is one of: <code>draw_rect</code>, <code>draw_line</code>, <code>draw_arc</code>, <code>draw_circle</code>, <code>draw_colored_polygon</code>, <code>draw_polyline</code>, <code>draw_string</code>.</div>
+    <div class="legend">
+      <b>1. Tokens first</b> — add <code>C_PANEL</code>, <code>C_PANEL_HI</code>, <code>C_INTEL</code> to the <code>C_*</code> block in <code>TacticalView.gd</code> + document in <code>SPRITES.md</code> (palette + the header-band / pill / corner-reticle / glow-ring / segmented-gauge / zebra-row motifs).<br>
+      <b>2. Shared helpers</b> — extend the existing draw helpers into a small component set reused everywhere: <code>_draw_ctx_button</code> (states + disabled hint), <code>_draw_resbar</code>/<code>_draw_hull_bar</code> (unchanged), new <code>_draw_pill</code>, <code>_draw_header_band</code>, <code>_draw_seg_gauge</code>, <code>_draw_zebra_row</code>, <code>_draw_glow_ring</code>. Replace magic-number text widths with <code>font.get_string_size()</code>.<br>
+      <b>3. Surfaces</b> — apply per board: HUD (<code>_draw_hud</code> + wings/detail/minimap helpers), then the six screen scripts (<code>MainMenu</code>, <code>StrategicOverlay</code>, <code>LoadoutScreen</code> loadout/shop/armory/upgrade, <code>DrydockOverlay</code>, <code>DebriefScreen</code>, <code>WarMapDisplay</code>).<br>
+      <b>4. Verify</b> — scene-hosted parse smoke + full test suite + visual spot-check at zoom 0.045 and 1×; confirm no mid-mission modal, fog-of-war intact, palette additions documented.
+    </div>
+  </section>
+
+</main>
+</body>
+</html>
