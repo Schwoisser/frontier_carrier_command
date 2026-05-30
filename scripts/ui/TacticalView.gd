@@ -300,14 +300,6 @@ const PANIC_DURATION          := 2.0
 const CARRIER_DRIFT_TRIGGER_RANGE := 1900.0  # ~ attack_range × 1.05 + buffer
 const CARRIER_DRIFT_MIN_DIST      := 1500.0  # below this distance, push harder
 
-# Player Carrier — Cruise Boost. With a waypoint and no visible enemy inside
-# CARRIER_CRUISE_CLEAR_RANGE, the carrier sails at CARRIER_CRUISE_MULT × its
-# base speed so empty-sector transit across the 19800-wide map isn't tedious.
-# The boost lapses the moment an enemy enters detection range, dropping the
-# carrier back to combat-deliberate speed.
-const CARRIER_CRUISE_MULT        := 5.0
-const CARRIER_CRUISE_CLEAR_RANGE := 2200.0
-
 # Player Carrier — Auto-Broadside posture. While anchored (no waypoint) the
 # carrier rotates to put a heavy enemy capital on its beam, then buffs the
 # port/starboard cannons. Only port and starboard slots get the buff (arc
@@ -677,6 +669,12 @@ var _selected_id     := -1      # selected wing id
 var _pulse        := 0.0
 var _paused       := false
 var _mission_time := 0.0    # seconds since mission start (paused with _paused)
+
+# Movement time-acceleration (player fast-forward). Scales ONLY unit movement
+# (position / accel / turn / hazard pushback) — combat timing, projectiles,
+# ability durations, FX and UI run at normal speed. Session-only, not persisted.
+const _TIME_STEPS: Array[float] = [1.0, 2.0, 5.0, 10.0, 20.0]
+var _time_scale_idx := 0
 
 # Fog of war — last known position of each enemy (id → {pos, facing, type})
 var _last_known: Dictionary = {}
@@ -1073,6 +1071,8 @@ const JUMP_FUEL_COST := 0.10
 var _btn_jump   := Rect2()
 var _jump_hover := false
 var _jumping: bool = false
+var _btn_timescale := Rect2()
+var _timescale_hover := false
 
 # ---------------------------------------------------------------------------
 # Overlay manager (Part 10). One overlay open at a time. The hosted node is
@@ -1392,6 +1392,8 @@ func _process(delta: float) -> void:
 		_perf_end("process_total")
 		return
 
+	var move_delta := delta * _time_scale()
+
 	if _mission_state == "active":
 		_mission_time += delta
 
@@ -1423,7 +1425,7 @@ func _process(delta: float) -> void:
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked or unit.team != 0:
 			continue
-		_move_friendly(unit, delta)
+		_move_friendly(unit, move_delta)
 		unit.push_trail()
 	_perf_end("ai_friendly")
 
@@ -1431,12 +1433,12 @@ func _process(delta: float) -> void:
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked or unit.team != 1:
 			continue
-		_move_enemy(unit, delta)
+		_move_enemy(unit, move_delta)
 		unit.push_trail()
 	_perf_end("ai_enemy")
 
 	_perf_begin("hazard")
-	_apply_hazard_pushback(delta)
+	_apply_hazard_pushback(move_delta)
 	_perf_end("hazard")
 
 	_perf_begin("weapons")
@@ -1595,6 +1597,10 @@ func _process(delta: float) -> void:
 	_perf_end("fog")
 	queue_redraw()
 	_perf_end("process_total")
+
+
+func _time_scale() -> float:
+	return _TIME_STEPS[_time_scale_idx]
 
 
 # ---------------------------------------------------------------------------
@@ -2457,6 +2463,32 @@ func _draw_hud() -> void:
 	draw_string(font, Vector2(700, 40), "ZOOM %.1fx" % cam_zoom,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
+	# Time-acceleration chip — row 2, compact, between the ZOOM readout (ends
+	# ~745) and the RETREAT button (starts at 790). Always enabled; cycles the
+	# movement time-scale. Tinted accent while >1x, neutral at 1x. Mirrors the
+	# context-button chrome (see _draw_ctx_button) but compact to fit the gap.
+	_btn_timescale = Rect2(746, 23, 42, 19)
+	var ts_active := _time_scale() > 1.0
+	var ts_bg: Color
+	var ts_bdr: Color
+	var ts_txt: Color
+	if ts_active:
+		ts_bg = Color(0.04, 0.16, 0.10) if _timescale_hover else Color(0.02, 0.10, 0.06)
+		ts_bdr = C_ACCENT
+		ts_txt = C_ACCENT
+	else:
+		ts_bg = Color(0.06, 0.06, 0.08) if not _timescale_hover \
+			else Color(0.08, 0.10, 0.12)
+		ts_bdr = Color(0.20, 0.28, 0.24)
+		ts_txt = C_DIM
+	draw_rect(_btn_timescale, ts_bg)
+	draw_rect(_btn_timescale, ts_bdr, false, 1.0)
+	var ts_label := "TIME %dx" % int(_time_scale())
+	var ts_label_w := float(ts_label.length()) * 5.0
+	draw_string(font, Vector2(_btn_timescale.position.x + (42 - ts_label_w) * 0.5,
+		_btn_timescale.position.y + 14),
+		ts_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ts_txt)
+
 	# Row 2 — carrier resbar trio: HULL · FUEL · AMMO
 	if _carrier_id in _units:
 		var ch: float = (_units[_carrier_id] as TUnit).hull
@@ -3175,6 +3207,9 @@ func _input(event: InputEvent) -> void:
 			# Strategic button hover
 			var prev_st := _strategic_hover
 			_strategic_hover = _btn_strategic.has_point(event.position)
+			# Time-scale chip hover
+			var prev_ts := _timescale_hover
+			_timescale_hover = _btn_timescale.has_point(event.position)
 			# Shop / Drydock context-button hover (Part 6)
 			var prev_sh := _shop_hover
 			_shop_hover = _btn_shop.has_point(event.position)
@@ -3200,6 +3235,7 @@ func _input(event: InputEvent) -> void:
 			if prev != _order_btn_hover or prev_rs != _resupply_hover \
 					or prev_rt != _retreat_hover or prev_jp != _jump_hover \
 					or prev_st != _strategic_hover \
+					or prev_ts != _timescale_hover \
 					or prev_sh != _shop_hover or prev_dd != _drydock_hover \
 					or prev_hh != _hangar_hover_id or prev_lw != _launch_wing_hover:
 				queue_redraw()
@@ -3210,6 +3246,10 @@ func _input(event: InputEvent) -> void:
 			match event.keycode:
 				KEY_SPACE:
 					_paused = not _paused
+					queue_redraw()
+				KEY_T:
+					_time_scale_idx = (_time_scale_idx + 1) % _TIME_STEPS.size()
+					SoundManager.ui_click()
 					queue_redraw()
 				KEY_F11:
 					_perf_dump()
@@ -3974,6 +4014,13 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 	# enabled.
 	if _btn_strategic.has_point(screen_pos):
 		_open_strategic_overlay()
+		queue_redraw()
+		return
+
+	# Time-scale chip — always enabled. Cycles the movement time acceleration.
+	if _btn_timescale.has_point(screen_pos):
+		_time_scale_idx = (_time_scale_idx + 1) % _TIME_STEPS.size()
+		SoundManager.ui_click()
 		queue_redraw()
 		return
 
@@ -5310,12 +5357,7 @@ func _move_carrier(carrier: TUnit, delta: float) -> void:
 	# Ease off thrust as we close the last few hundred units so we don't overshoot.
 	var slow := clampf(dist / 200.0, 0.25, 1.0)
 	var thrust_dir := Vector2.RIGHT.rotated(carrier.facing)
-	# Cruise Boost — sail faster when the sector is clear. Drops back to base
-	# speed the instant a visible enemy enters detection range.
-	var cruise := CARRIER_CRUISE_MULT \
-		if _nearest_enemy_to_carrier(carrier, CARRIER_CRUISE_CLEAR_RANGE) == null \
-		else 1.0
-	var desired_vel := thrust_dir * carrier.speed * cruise * align * slow
+	var desired_vel := thrust_dir * carrier.speed * align * slow
 	carrier.velocity = carrier.velocity.move_toward(desired_vel, carrier.accel * delta)
 	carrier.position += carrier.velocity * delta
 
