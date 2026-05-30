@@ -305,7 +305,7 @@ const CARRIER_DRIFT_MIN_DIST      := 1500.0  # below this distance, push harder
 # base speed so empty-sector transit across the 19800-wide map isn't tedious.
 # The boost lapses the moment an enemy enters detection range, dropping the
 # carrier back to combat-deliberate speed.
-const CARRIER_CRUISE_MULT        := 2.4
+const CARRIER_CRUISE_MULT        := 5.0
 const CARRIER_CRUISE_CLEAR_RANGE := 2200.0
 
 # Player Carrier — Auto-Broadside posture. While anchored (no waypoint) the
