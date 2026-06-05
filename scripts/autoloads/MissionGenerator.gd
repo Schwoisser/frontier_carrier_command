@@ -58,7 +58,13 @@ func generate_mission() -> MissionData:
 	mission = _try_logistic_strike(sectors, hq_idx)
 	if mission: return mission
 
-	if randf() < ESCORT_PICK_CHANCE:
+	# Deterministic dispatch gates (multiplayer Phase 1, Agent #3). Seed from the
+	# campaign seed (part of the synchronized lobby handshake) so every client picks
+	# the same mission. Distinct seed salts keep the ESCORT and RECON gates on
+	# independent streams. Mirrors the seeded STRIKE-posture RNG below.
+	var escort_rng := RandomNumberGenerator.new()
+	escort_rng.seed = hash([WarStateManager.campaign_seed, "ESCORT_PICK"])
+	if escort_rng.randf() < ESCORT_PICK_CHANCE:
 		mission = _try_escort_resupply(sectors, hq_idx)
 		if mission: return mission
 
@@ -68,7 +74,9 @@ func generate_mission() -> MissionData:
 	mission = _try_defend(sectors, hq_idx)
 	if mission: return mission
 
-	if randf() < RECON_PICK_CHANCE:
+	var recon_rng := RandomNumberGenerator.new()
+	recon_rng.seed = hash([WarStateManager.campaign_seed, "RECON_PICK"])
+	if recon_rng.randf() < RECON_PICK_CHANCE:
 		mission = _try_recon(sectors, hq_idx)
 		if mission: return mission
 

@@ -4,6 +4,7 @@ const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const Weapons = preload("res://scripts/data/Weapons.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
+const SimRand = preload("res://scripts/net/SimRandom.gd")
 
 # =============================================================================
 #  TacticalView — real-time RTS combat layer
@@ -708,6 +709,28 @@ var _mission_engaged_time := -1.0
 const SIM_DT: float = 1.0 / 30.0
 var _sim_tick: int = 0
 var _sim_accum: float = 0.0
+
+# Determinism salts (multiplayer Phase 1, Agent #3). Distinct per-purpose salts
+# folded into SimRandom keys so two rolls that share the same (tick, ids) tuple
+# (e.g. the cannon hit gate and the damage roll on the same shot) draw from
+# independent streams instead of correlating. Arbitrary fixed integers — only
+# their distinctness and stability across builds matters for lockstep.
+const _SALT_CANNON_HIT: int    = 0x4849_5400      # "HIT"  — cannon hit gate
+const _SALT_CANNON_DMG: int    = 0x444D_4700      # "DMG"  — damage roll (cannon)
+const _SALT_CANNON_MISS: int   = 0x4D49_5353      # "MISS" — cannon miss lateral jitter
+const _SALT_ACE_CRIT: int      = 0x4143_4500      # "ACE"  — ACE crit roll
+const _SALT_PROJ_DMG: int      = 0x5044_4D47      # "PDMG" — damage roll (projectile impact)
+const _SALT_PROJ_EVADE: int    = 0x4556_4144      # "EVAD" — missile/torpedo evasion
+const _SALT_PD_INTERCEPT: int  = 0x5044_4943      # "PDIC" — PD-bubble intercept
+const _SALT_STEALTH_ENC: int   = 0x5354_4C48      # "STLH" — stealth-encounter frame roll
+const _SALT_PATROL_ANGLE: int  = 0x5054_524C      # "PTRL" — PATROL/RECON patrol_angle
+
+# Monotonic projectile id, advanced once per spawned missile/torpedo. Spawn order
+# is itself a deterministic function of sim state (the _update_weapons walk over
+# _units is identically ordered on every client), so this counter — and any
+# SimRandom key built from it — is reproducible across lockstep peers. Mission-
+# only runtime state; not persisted.
+var _proj_next_id: int = 0
 
 # Movement time-acceleration (player fast-forward). Scales ONLY unit movement
 # (position / accel / turn / hazard pushback) — combat timing, projectiles,
@@ -1615,7 +1638,9 @@ func _sim_step() -> void:
 		_encounter_timer -= delta
 		if _encounter_timer <= 0.0:
 			_encounter_timer = 180.0
-			if randf() < 0.03:
+			# Deterministic frame roll (Agent #3) — keyed on the sim tick (+ salt)
+			# so the encounter fires on the same tick for every lockstep peer.
+			if SimRand.chance(SimRand.mix([_sim_tick, _SALT_STEALTH_ENC]), 0.03):
 				_maybe_stealth_encounter()
 
 	# Notification timer
@@ -4474,6 +4499,7 @@ func _unload_sector() -> void:
 			_register_wing_craft(u)
 	# Transient visual / projectile lists — a shot must not cross sectors.
 	_projectiles.clear()
+	_proj_next_id = 0    # restart the deterministic projectile-id stream per sector
 	_tracers.clear()
 	_flashes.clear()
 	_explosions.clear()
@@ -6895,7 +6921,7 @@ func _skill_mult(attacker: TUnit) -> float:
 # Defense is *not* a damage subtractor — it gates hit chance only (cannons miss
 # more, missiles/torpedoes "dodge" at impact). Once a hit is registered, the
 # damage rolled here lands in full.
-func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
+func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit, roll_key: int) -> float:
 	var dmul: float = float(w.get("damage_mul", 1.0))
 	# Cruiser Siege Mode boosts every damage roll while anchored.
 	if attacker.siege_until > _mission_time:
@@ -6904,7 +6930,11 @@ func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> float:
 	if _broadside_buff_active(attacker, w):
 		dmul *= BROADSIDE_DAMAGE_MUL
 	var bias: float = _bias_for_target(w, defender)
-	var att_roll: float = randf() * attacker.attack_power * _skill_mult(attacker) * dmul * bias
+	# Deterministic roll (multiplayer Phase 1, Agent #3) — replaces global randf().
+	# roll_key is built by the caller from already-synchronized state (tick + ids)
+	# so every lockstep peer rolls the same value; preserves the variable-damage feel.
+	var roll: float = SimRand.randf_key(roll_key)
+	var att_roll: float = roll * attacker.attack_power * _skill_mult(attacker) * dmul * bias
 	return att_roll * DAMAGE_SCALE
 
 
@@ -6927,7 +6957,15 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		CANNON_HIT_BASE + attacker.cannon_hit_bonus - defender.defense * EVASION_SCALE,
 		CANNON_HIT_MIN, CANNON_HIT_MAX
 	)
-	if randf() >= hit_chance:
+	# Deterministic per-shot rolls (multiplayer Phase 1, Agent #3). Key on already-
+	# synchronized state: sim tick, attacker id, hardpoint index, defender id. The
+	# hardpoint index disambiguates simultaneous shots from one attacker the same
+	# tick; per-purpose salts keep hit / miss-jitter / crit on independent streams.
+	# (weapons.find matches the dict by reference — w is mutated in place, never
+	#  re-inserted, so the index is stable for the unit's lifetime.)
+	var hp_index: int = attacker.weapons.find(w)
+	var base_key: int = SimRand.mix([_sim_tick, attacker.id, hp_index, defender.id])
+	if not SimRand.chance(SimRand.mix([base_key, _SALT_CANNON_HIT]), hit_chance):
 		# Miss — tracer flies past the target along the muzzle→target vector,
 		# overshooting by CANNON_MISS_OVERSHOOT with a small lateral jitter so
 		# the near-miss reads visually. No damage, no flash, no hit sound.
@@ -6935,7 +6973,9 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		var dist: float = dir.length()
 		var fwd: Vector2 = (dir / dist) if dist > 0.001 else Vector2.RIGHT
 		var perp: Vector2 = Vector2(-fwd.y, fwd.x)
-		var lateral: float = (randf() * 2.0 - 1.0) * CANNON_MISS_LATERAL
+		var lateral: float = SimRand.randf_range_key(
+			SimRand.mix([base_key, _SALT_CANNON_MISS]),
+			-CANNON_MISS_LATERAL, CANNON_MISS_LATERAL)
 		var miss_to: Vector2 = muzzle + fwd * (dist * CANNON_MISS_OVERSHOOT) + perp * lateral
 		_tracers.append({
 			"from": muzzle, "to": miss_to,
@@ -6944,9 +6984,10 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		})
 		return
 	# Hit — roll damage, draw tracer to target, apply.
-	var dmg := _roll_damage(attacker, w, defender)
+	var dmg := _roll_damage(attacker, w, defender, SimRand.mix([base_key, _SALT_CANNON_DMG]))
 	# ACE_PILOT perk — flat crit chance on cannon hits.
-	if attacker.perk_ace_pilot and dmg > 0.001 and randf() < Weapons.ACE_CRIT_CHANCE:
+	if attacker.perk_ace_pilot and dmg > 0.001 \
+			and SimRand.chance(SimRand.mix([base_key, _SALT_ACE_CRIT]), Weapons.ACE_CRIT_CHANCE):
 		dmg *= Weapons.ACE_CRIT_BONUS
 	_tracers.append({
 		"from": muzzle, "to": defender.position,
@@ -7101,8 +7142,13 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 			turn_rate *= 1.5
 	elif kind == "torpedo":
 		turn_rate = Weapons.TORPEDO_TURN * float(w.get("torpedo_turn_mul", 1.0))
+	# Deterministic per-projectile id — keys the impact damage / evasion rolls so
+	# they stay reproducible across lockstep peers (see _SALT_PROJ_* / _proj_next_id).
+	var pid: int = _proj_next_id
+	_proj_next_id += 1
 	_projectiles.append({
 		"kind": kind,
+		"pid": pid,
 		"pos": muzzle,
 		"vel": vel,
 		"speed": speed,
@@ -7177,7 +7223,12 @@ func _advance_projectiles(delta: float) -> void:
 				var ppos: Vector2 = p["pos"]
 				if ppos.distance_squared_to(pd_carrier.position) \
 						<= PD_BUBBLE_RADIUS * PD_BUBBLE_RADIUS:
-					if randf() < PD_BUBBLE_INTERCEPT_PCT:
+					# Deterministic per-tick intercept roll (Agent #3). Key on the
+					# sim tick + projectile id so the compounding per-tick rolls stay
+					# reproducible across lockstep peers.
+					var pd_key: int = SimRand.mix([
+						_sim_tick, int(p.get("pid", 0)), pd_carrier.id, _SALT_PD_INTERCEPT])
+					if SimRand.chance(pd_key, PD_BUBBLE_INTERCEPT_PCT):
 						_projectiles.remove_at(i)
 						i -= 1
 						continue
@@ -7224,8 +7275,11 @@ func _advance_projectiles(delta: float) -> void:
 				# Evasion roll — defense subtracts from the impact chance.
 				# Small / agile craft (high defense) often jink the warhead;
 				# capitals (low defense) almost never dodge. Failed roll
-				# consumes the projectile harmlessly.
-				if randf() < tgt.defense * EVASION_SCALE:
+				# consumes the projectile harmlessly. Deterministic (Agent #3):
+				# keyed on the sim tick + projectile id + target id.
+				var evade_key: int = SimRand.mix([
+					_sim_tick, int(p.get("pid", 0)), tgt.id, _SALT_PROJ_EVADE])
+				if SimRand.chance(evade_key, tgt.defense * EVASION_SCALE):
 					_projectiles.remove_at(i)
 					i -= 1
 					continue
@@ -7372,13 +7426,17 @@ func _torpedo_hit_radius(tgt: TUnit) -> float:
 
 
 func _apply_projectile_impact(p: Dictionary, defender: TUnit) -> void:
+	# Deterministic damage-roll key (Agent #3) — projectile id + target id keyed
+	# on the impact tick, so the impact damage matches across lockstep peers.
+	var dmg_key: int = SimRand.mix([
+		_sim_tick, int(p.get("pid", 0)), defender.id, _SALT_PROJ_DMG])
 	var attacker_id: int = int(p["attacker_id"])
 	if not (attacker_id in _units):
 		# Attacker died mid-flight — still resolve, but skill_mult will be 1.0
 		var fake := TUnit.new()
 		fake.attack_power = 1.0
 		fake.team = int(p["team"])
-		_apply_damage(fake, defender, _roll_damage_synthetic(p, defender))
+		_apply_damage(fake, defender, _roll_damage_synthetic(p, defender, dmg_key))
 		return
 	var attacker: TUnit = _units[attacker_id]
 	# Synthesize a weapon dict for the bias/dmul lookup
@@ -7387,12 +7445,12 @@ func _apply_projectile_impact(p: Dictionary, defender: TUnit) -> void:
 		"bias_capital": float(p["bias_capital"]),
 		"bias_fighter": float(p["bias_fighter"]),
 	}
-	var dmg := _roll_damage(attacker, fake_w, defender)
+	var dmg := _roll_damage(attacker, fake_w, defender, dmg_key)
 	if dmg > 0.001:
 		_apply_damage(attacker, defender, dmg)
 
 
-func _roll_damage_synthetic(p: Dictionary, defender: TUnit) -> float:
+func _roll_damage_synthetic(p: Dictionary, defender: TUnit, roll_key: int) -> float:
 	# Fallback when the attacker no longer exists. Use stored multipliers
 	# against a baseline 1.0 attack_power so something still gets applied.
 	var dmul: float = float(p["damage_mul"])
@@ -7405,7 +7463,8 @@ func _roll_damage_synthetic(p: Dictionary, defender: TUnit) -> float:
 		bias = float(p["bias_capital"])
 	elif defender.is_wing:
 		bias = float(p["bias_fighter"])
-	var att_roll: float = randf() * 1.0 * dmul * bias
+	# Deterministic roll (Agent #3) — same projectile-keyed stream as the live path.
+	var att_roll: float = SimRand.randf_key(roll_key) * 1.0 * dmul * bias
 	return att_roll * DAMAGE_SCALE
 
 
@@ -10022,12 +10081,17 @@ func _assign_order(unit: TUnit, order: int) -> void:
 			unit.strike_target_id = _primary_id
 		WingOrder.PATROL:
 			unit.patrol_center = unit.position
-			unit.patrol_angle  = randf() * TAU
+			# Deterministic (Agent #3): _assign_order is reachable through the
+			# networked command path (SET_ORDER), so a replayed remote PATROL must
+			# pick the same start angle on every peer. Key on the sim tick + unit id.
+			unit.patrol_angle  = SimRand.randf_key(
+				SimRand.mix([_sim_tick, unit.id, _SALT_PATROL_ANGLE])) * TAU
 		WingOrder.RECALL:
 			unit.strike_target_id = -1
 		WingOrder.RECON:
 			unit.patrol_center = unit.position
-			unit.patrol_angle  = randf() * TAU
+			unit.patrol_angle  = SimRand.randf_key(
+				SimRand.mix([_sim_tick, unit.id, _SALT_PATROL_ANGLE])) * TAU
 
 
 func _consume_carrier_ammo_on_dock(wing: TUnit) -> void:
