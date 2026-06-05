@@ -51,7 +51,7 @@ Color constants live near the top of `TacticalView.gd` as `C_*`. Full palette:
 - `C_ENEMY` — enemy blip red
 - `C_TEXT` — primary HUD text
 - `C_DIM` — secondary / faded HUD text
-- `C_ACCENT` — interactive / highlight green (RETREAT, scan rings)
+- `C_ACCENT` — interactive / highlight green (JUMP affordance, scan rings)
 - `C_WARN` — warning amber (rearm timers, mid-hull)
 - `C_DANGER` — danger red (low hull, primary target tag, transport-lost message)
 - `C_SELECT` — selection ring yellow
@@ -82,13 +82,13 @@ Stock variants (`AUTO_CANNON`, `STD_MISSILE`, `HEAVY_TORP`, etc.) carry no role 
 
 ## Travel Jump Points & Friendly Base
 
-The persistent-hub refactor adds two world-anchored zone draws to `_draw_world`, both mirroring the existing retreat-zone draw (faint activation ring + glyph + pulse + label, all scaled by `cam_zoom`). No new palette entries — both reuse `C_*`.
+The persistent-hub refactor adds two world-anchored zone draws to `_draw_world` — the travel jump points and the friendly base (faint activation ring + glyph + pulse + label, all scaled by `cam_zoom`). No new palette entries — both reuse `C_*`. (The old dedicated exit/retreat jump-zone draw was removed; abandoning a mission now goes through the travel JPs.)
 
 **Travel jump-point blips** — one per adjacent sector, from `_travel_jps` (`{pos, neighbor_idx}`). Each draws a faint activation ring (`TRAVEL_JP_RADIUS × cam_zoom`), an 8-dash outer ring, a solid inner ring + centre dot, three forward chevrons pointing out of the sector toward the destination, and the destination sector name label. The ring/chevrons/label are tinted by the **destination** sector's control color via `_sector_control_color(neighbor_idx)` — FRIENDLY green / CONTESTED `C_WARN` amber / ENEMY `C_ENEMY` red — so the player reads the destination's allegiance before committing the jump. The JP the carrier is parked on brightens and adds a `[ JUMP READY ]` prompt.
 
 **Objective routing highlight** — when `GameManager.designated_target_idx >= 0`, the next hop toward it (`_next_hop_toward`, falling back to direct adjacency) gets an extra `C_PRIMARY` orange ring + centred `OBJECTIVE` tag drawn on top of the destination-tinted ring. Marks which jump advances the designated mission.
 
-**Friendly-base blip** — when `_base_pos != Vector2.ZERO`, a station glyph (hexagon ring + inner hub + four docking spokes) and a dock-zone activation ring (`DOCK_RADIUS × cam_zoom`) draw at the base. Tinted `C_ACCENT` when the carrier is in dock range (`_carrier_at_friendly_base()`), `C_DIM` otherwise — same in-range/out-of-range convention as the retreat zone. Label reads `FRIENDLY BASE`, with a `[ DOCKED — SHOP / DRYDOCK ]` prompt when docked.
+**Friendly-base blip** — when `_base_pos != Vector2.ZERO`, a station glyph (hexagon ring + inner hub + four docking spokes) and a dock-zone activation ring (`DOCK_RADIUS × cam_zoom`) draw at the base. Tinted `C_ACCENT` when the carrier is in dock range (`_carrier_at_friendly_base()`), `C_DIM` otherwise. Label reads `FRIENDLY BASE`, with a `[ DOCKED — SHOP / DRYDOCK ]` prompt when docked.
 
 ## Projectile Impact Explosions
 

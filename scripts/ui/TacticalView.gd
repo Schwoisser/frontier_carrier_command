@@ -3,6 +3,7 @@ extends Node2D
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const Weapons = preload("res://scripts/data/Weapons.gd")
+const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 
 # =============================================================================
 #  TacticalView — real-time RTS combat layer
@@ -343,7 +344,13 @@ const ORDER_LABELS := ["ESCORT", "ATTACK", "STRIKE", "PATROL", "RECALL", "RECON"
 # ---------------------------------------------------------------------------
 class TUnit:
 	var id: int = 0
-	var team: int = 0          # 0 friendly / 1 enemy
+	var team: int = 0          # team slot. SP: 0 friendly / 1 enemy. MP: 0..3 player
+							   # teams; AI-controlled enemy team uses the highest slot.
+	# Owning network peer for command authority — "may this peer order this unit?".
+	# 0 == local/single-player (no authority check). Set at spawn to the controlling
+	# player's peer_id; AI/NPC/enemy units stay 0 and are driven by deterministic AI,
+	# not player commands. See scripts/net/CommandData.gd.
+	var owner_peer_id: int = 0
 	var unit_type: String = "" # "carrier","cruiser","destroyer","frigate" or wing key
 	var is_wing: bool = false
 	var is_carrier: bool = false
@@ -691,10 +698,21 @@ var _mission_time := 0.0    # seconds since mission start (paused with _paused)
 # sector load. Session-only, not persisted.
 var _mission_engaged_time := -1.0
 
+# Fixed-timestep simulation (multiplayer Phase 0 seam). The sim advances only in
+# whole SIM_DT steps via an accumulator in _process; _sim_tick is the canonical
+# tick counter (SimRandom keys, lockstep scheduling). Session-only, not persisted.
+# NOT YET a synchronized clock: the local accumulator discards time past the
+# spiral-of-death cap, so on a hitch _sim_tick can drift between machines. Phase-1
+# LockstepEngine takes over tick advancement (barrier-gated) and makes it the
+# shared clock; until then it is a local free-running counter, fine for SP.
+const SIM_DT: float = 1.0 / 30.0
+var _sim_tick: int = 0
+var _sim_accum: float = 0.0
+
 # Movement time-acceleration (player fast-forward). Scales ONLY unit movement
 # (position / accel / turn / hazard pushback) — combat timing, projectiles,
 # ability durations, FX and UI run at normal speed. Session-only, not persisted.
-const _TIME_STEPS: Array[float] = [1.0, 2.0, 5.0, 10.0, 20.0]
+const _TIME_STEPS: Array[float] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
 var _time_scale_idx := 0
 
 # Fog of war — last known position of each enemy (id → {pos, facing, type})
@@ -1110,7 +1128,7 @@ var _encounter_timer: float = 0.0
 
 # Travel jump points (Part 2) — one per adjacent sector of the current sector,
 # placed on the tactical-map edge by strategic bearing. Distinct from
-# _jump_points (enemy-wave spawn origins) and _retreat_jp (back-jump anchor).
+# _jump_points (enemy-wave spawn origins) and the travel jump points (_travel_jps).
 # Each entry: {pos: Vector2, neighbor_idx: int}. Mission-only; rebuilt on every
 # sector load in _spawn_sector_contents.
 var _travel_jps: Array = []
@@ -1193,14 +1211,11 @@ var _resupply_hover   := false
 var _resupply_msg     := ""
 var _resupply_msg_ttl := 0.0
 
-# Friendly retreat jump point — placed behind the carrier spawn. When the
-# carrier overlaps it, the [ RETREAT ▶ ] button activates and ends the
-# mission as a tactical withdrawal — treated as a non-success outcome,
-# but the player still gets 50% of the per-kill score (RETREAT_SCORE_MULT).
-var _retreat_jp: Vector2 = Vector2.ZERO
-const RETREAT_RADIUS := 90.0
-var _btn_retreat   := Rect2()
-var _retreat_hover := false
+# Abandoning a designated mission is a tactical withdrawal — a non-success
+# outcome that still grants 50% of the per-kill score (RETREAT_SCORE_MULT). It
+# is triggered by jumping out via a normal travel jump point (_begin_jump); the
+# old dedicated exit jump node + RETREAT button were removed. `_retreated` flags
+# the withdrawal so _resolve_mission_consequences applies the consolation.
 var _retreated: bool = false
 const RETREAT_SCORE_MULT := 0.5
 
@@ -1441,7 +1456,36 @@ func _process(delta: float) -> void:
 		_perf_end("process_total")
 		return
 
-	var move_delta := delta * _time_scale()
+	# Overlays freeze the sim entirely (matching the periodic-tick gate below and
+	# the legacy per-frame behaviour). Camera/_pulse above still run.
+	if _overlay_active():
+		queue_redraw()
+		_perf_end("process_total")
+		return
+
+	# Fixed-timestep accumulator (multiplayer Phase 0 seam). The sim advances only
+	# in whole SIM_DT steps; render happens every frame. Cap at 5 steps/frame and
+	# drop excess accumulated time to avoid a spiral-of-death on a long hitch.
+	_sim_accum += delta
+	var _sim_steps := 0
+	while _sim_accum >= SIM_DT and _sim_steps < 5:
+		_sim_accum -= SIM_DT
+		_sim_steps += 1
+		_sim_step()
+	if _sim_accum >= SIM_DT:
+		_sim_accum = 0.0
+
+	queue_redraw()
+	_perf_end("process_total")
+
+
+# One fixed simulation step. All gameplay mutation lives here so the sim only ever
+# advances in whole SIM_DT increments (lockstep requirement). _sim_tick is the
+# canonical tick counter consumed by SimRandom keys and the lockstep engine.
+func _sim_step() -> void:
+	_sim_tick += 1
+	var delta := SIM_DT
+	var move_delta := SIM_DT * _time_scale()
 
 	if _mission_state == "active":
 		_mission_time += delta
@@ -1649,8 +1693,6 @@ func _process(delta: float) -> void:
 	_perf_begin("fog")
 	_update_visibility()
 	_perf_end("fog")
-	queue_redraw()
-	_perf_end("process_total")
 
 
 func _time_scale() -> float:
@@ -1971,53 +2013,13 @@ func _draw_world() -> void:
 	# _jump_points stays as invisible spawn-origin data for ambient stealth
 	# encounters (_maybe_stealth_encounter); only the misleading draw is gone.
 
-	# Friendly retreat jump point — radar-blip aesthetic, accent-tinted,
-	# distinct from the enemy JPs above. Two concentric pulsing rings, a
-	# dashed outer ring, three rearward chevrons (◂◂◂) pointing out of the
-	# sector, plus an "EXIT JUMP" label. Highlights when the carrier is
-	# inside RETREAT_RADIUS.
-	if _retreat_jp != Vector2.ZERO:
-		var rjps := w2s(_retreat_jp)
-		if _on_screen(rjps, 80.0):
-			var carrier_in: bool = _carrier_in_retreat_zone()
-			var pulse: float = 0.45 + abs(sin(_pulse * 1.4)) * 0.35
-			var base_col: Color = C_ACCENT if carrier_in else C_DIM
-			var ring_col := Color(base_col.r, base_col.g, base_col.b, pulse)
-			var faint_col := Color(base_col.r, base_col.g, base_col.b, pulse * 0.45)
-			# Activation radius (matches RETREAT_RADIUS in world units, scales
-			# with camera zoom so the dock circle reads at any zoom level)
-			var rr: float = RETREAT_RADIUS * cam_zoom
-			draw_arc(rjps, rr, 0.0, TAU, 36, faint_col, 1.0)
-			# Dashed outer ring — 16 segments (8 dashes)
-			var outer_r: float = 18.0
-			for i in 16:
-				if i % 2 == 0:
-					var a0: float = float(i) / 16.0 * TAU + _pulse * 0.5
-					var a1: float = float(i + 1) / 16.0 * TAU + _pulse * 0.5
-					draw_arc(rjps, outer_r, a0, a1, 4, ring_col, 1.4)
-			# Solid inner ring
-			draw_arc(rjps, 10.0, 0.0, TAU, 16, ring_col, 1.6)
-			# Centre cross-hair
-			draw_line(rjps + Vector2(-4, 0), rjps + Vector2(4, 0), ring_col, 1.0)
-			draw_line(rjps + Vector2(0, -4), rjps + Vector2(0, 4), ring_col, 1.0)
-			draw_circle(rjps, 1.4, ring_col)
-			# Three rearward chevrons (◂◂◂) — exit indicator pointing -x
-			for i in 3:
-				var ox := -22.0 - float(i) * 6.0
-				var alpha := 1.0 - float(i) * 0.28
-				var c_col := Color(base_col.r, base_col.g, base_col.b, pulse * alpha)
-				draw_line(rjps + Vector2(ox, 0), rjps + Vector2(ox + 4, -3), c_col, 1.4)
-				draw_line(rjps + Vector2(ox, 0), rjps + Vector2(ox + 4,  3), c_col, 1.4)
-			# Label — "EXIT JUMP" above, optional "[ DOCK ]" prompt below when active
-			draw_string(ThemeDB.fallback_font, rjps + Vector2(-22, -26),
-				"EXIT JUMP", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, base_col)
-			if carrier_in:
-				draw_string(ThemeDB.fallback_font, rjps + Vector2(-26, 32),
-					"[ CARRIER IN ZONE ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+	# (The dedicated exit/retreat jump node was removed — leaving / abandoning a
+	# mission now goes through the normal travel jump points, so there's no
+	# separate node to draw.)
 
-	# Friendly base (Part 6) — station blip + dock-zone ring. Mirrors the
-	# retreat-zone world draw: C_ACCENT when the carrier is in dock range,
-	# C_DIM otherwise. A small concentric station glyph marks the dockable point.
+	# Friendly base (Part 6) — station blip + dock-zone ring. C_ACCENT when the
+	# carrier is in dock range, C_DIM otherwise; a small concentric station glyph
+	# marks the dockable point.
 	if _base_pos != Vector2.ZERO:
 		var bsp := w2s(_base_pos)
 		if _on_screen(bsp, 80.0):
@@ -2554,16 +2556,8 @@ func _draw_hud() -> void:
 			else "MOVE TO JUMP POINT"
 		_draw_button_disabled(font, _btn_jump, "JUMP", jp_hint)
 
-	# ── RETREAT button — TRAVEL cluster row 2 (JUMP takes row 1). Active uses
-	# the danger tint (abandoning the mission); otherwise dim + "DOCK AT EXIT JP".
-	var can_retreat := _carrier_in_retreat_zone() and _mission_state == "active" \
-		and _mission != null
-	_btn_retreat = Rect2(790, 23, 156, 19)
-	if can_retreat:
-		_draw_button_state(font, _btn_retreat, "[ RETREAT ◂ ]",
-			_retreat_hover, true, 9, C_DANGER)
-	else:
-		_draw_button_disabled(font, _btn_retreat, "RETREAT", "DOCK AT EXIT JP")
+	# (RETREAT button removed — abandoning a mission is now just jumping out via
+	# a normal travel jump point; see _begin_jump.)
 
 	# ── CALL RESUPPLY panel (right cluster, spans both rows) ──────────────
 	# Three states by colour: ready (accent) · in-transit (warn) · gated
@@ -2810,14 +2804,11 @@ func _draw_wing_panel(su: TUnit, font: Font) -> void:
 		var is_current := su.order == i
 		var is_hover   := _order_btn_hover == i
 		# BUTTON-STATE recipe — current order = active (C_PANEL_HI + stripe +
-		# 1.5px border); idle/hover otherwise. Label colour follows the tint.
+		# 1.5px border). Label colour: accent when current/hover, C_TEXT when idle.
+		# (The helper draws the label once in the passed tint — no re-stamp.)
 		var lbl: String = ORDER_LABELS[i]
-		_draw_button_state(font, br, lbl, is_hover, is_current, 11, C_ACCENT)
-		if not (is_current or is_hover):
-			# Re-stamp idle label in C_TEXT (recipe tints with accent by default).
-			var lw := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
-			draw_string(font, Vector2(bx + (btn_w - lw) * 0.5, panel_y + 40),
-				lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_TEXT)
+		var lcol: Color = C_ACCENT if (is_current or is_hover) else C_TEXT
+		_draw_button_state(font, br, lbl, is_hover, is_current, 11, lcol)
 		# Keyboard shortcut hint, top-right.
 		draw_string(font, Vector2(bx + btn_w - 14, panel_y + 18),
 			str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
@@ -3024,12 +3015,22 @@ func _draw_hangar_panel(font: Font) -> void:
 			status_str = "WINCHESTER"
 			status_col = C_DANGER
 		elif unit.docked:
-			if unit.dock_timer > 0.0:
-				status_str = "REARM %ds" % int(ceil(unit.dock_timer))
-				status_col = C_WARN
-			else:
+			# A wing relaunches as a group: status must track the SLOWEST craft
+			# (max dock_timer) and only read READY when every craft is ready —
+			# not the leader's own timer (which can finish first on a damaged wing).
+			var hwd: WingData = GameManager.wings[unit.wing_idx] \
+				if unit.wing_idx >= 0 and unit.wing_idx < GameManager.wings.size() else null
+			var hmulti: bool = hwd != null and hwd.max_craft > 1
+			var hready: bool = _wing_all_ready_to_launch(unit.wing_idx, 0) if hmulti \
+				else unit.dock_timer <= 0.0
+			if hready:
 				status_str = "READY"
 				status_col = C_ACCENT
+			else:
+				var hleft: float = _wing_max_dock_timer(unit.wing_idx, 0) if hmulti \
+					else unit.dock_timer
+				status_str = "REARM %ds" % maxi(1, int(ceil(hleft)))
+				status_col = C_WARN
 		else:
 			status_str = _order_code(unit.order)
 			status_col = _order_code_col(unit.order)
@@ -3221,7 +3222,7 @@ func _input(event: InputEvent) -> void:
 						if _rosette_hover >= 0 \
 								and _rosette_wing_id in _units \
 								and _units[_rosette_wing_id].is_wing:
-							_assign_order(_units[_rosette_wing_id], _rosette_hover)
+							submit_command(CommandDataScript.set_order(_rosette_wing_id, _rosette_hover))
 						_rosette_open    = false
 						_rosette_wing_id = -1
 						_rosette_hover   = -1
@@ -3256,9 +3257,6 @@ func _input(event: InputEvent) -> void:
 			# Resupply button hover
 			var prev_rs := _resupply_hover
 			_resupply_hover = _btn_resupply.has_point(event.position)
-			# Retreat button hover
-			var prev_rt := _retreat_hover
-			_retreat_hover = _btn_retreat.has_point(event.position)
 			# Jump button hover
 			var prev_jp := _jump_hover
 			_jump_hover = _btn_jump.has_point(event.position)
@@ -3291,7 +3289,7 @@ func _input(event: InputEvent) -> void:
 			var prev_lw := _launch_wing_hover
 			_launch_wing_hover = _btn_launch_wing.has_point(event.position)
 			if prev != _order_btn_hover or prev_rs != _resupply_hover \
-					or prev_rt != _retreat_hover or prev_jp != _jump_hover \
+					or prev_jp != _jump_hover \
 					or prev_st != _strategic_hover \
 					or prev_ts != _timescale_hover \
 					or prev_sh != _shop_hover or prev_dd != _drydock_hover \
@@ -3344,23 +3342,20 @@ func _input(event: InputEvent) -> void:
 						if sw and not sw.stance.is_empty():
 							var keys: Array = sw.stance.keys()
 							var i: int = sw.stance_cursor % keys.size()
-							_stance_toggle(sw, String(keys[i]))
+							submit_command(CommandDataScript.stance_toggle(sw.id, String(keys[i])))
 							sw.stance_cursor = (i + 1) % keys.size()
 				# Right-click carrier waypoint clear
 				KEY_X:
 					if _selected_id in _units and _units[_selected_id].is_wing:
-						var xw: TUnit = _units[_selected_id]
-						xw.waypoints.clear()
-						if xw.order == WingOrder.WAYPOINT:
-							xw.order = WingOrder.ESCORT
+						submit_command(CommandDataScript.clear_waypoints(_units[_selected_id].id))
 					elif _carrier_id in _units:
-						_units[_carrier_id].waypoints.clear()
+						submit_command(CommandDataScript.clear_waypoints(_carrier_id))
 					queue_redraw()
 
 
 func _hotkey_order(order: int) -> void:
 	if _selected_id in _units and _units[_selected_id].is_wing:
-		_assign_order(_units[_selected_id], order)
+		submit_command(CommandDataScript.set_order(_selected_id, order))
 		queue_redraw()
 
 
@@ -4018,6 +4013,9 @@ func _gunship_protectee(gunship: TUnit) -> TUnit:
 
 
 func _try_delete_waypoint(screen_pos: Vector2) -> bool:
+	# Hit-test ONLY — the actual remove_at happens in _apply_command so the
+	# mutation stays on the command path. Returns true if a waypoint was hit
+	# (and a DELETE_WAYPOINT command submitted), false otherwise.
 	var hit_r: float = 14.0 / cam_zoom
 	# Check selected wing waypoints first
 	if _selected_id in _units:
@@ -4026,10 +4024,7 @@ func _try_delete_waypoint(screen_pos: Vector2) -> bool:
 			for i in sw.waypoints.size():
 				var wp: Vector2 = sw.waypoints[i]
 				if w2s(wp).distance_to(screen_pos) <= hit_r * cam_zoom:
-					sw.waypoints.remove_at(i)
-					if sw.waypoints.is_empty():
-						sw.order = WingOrder.ESCORT
-					queue_redraw()
+					submit_command(CommandDataScript.delete_waypoint(sw.id, i))
 					return true
 	# Fall back to carrier waypoints
 	if not (_carrier_id in _units):
@@ -4038,8 +4033,7 @@ func _try_delete_waypoint(screen_pos: Vector2) -> bool:
 	for i in carrier.waypoints.size():
 		var wp: Vector2 = carrier.waypoints[i]
 		if w2s(wp).distance_to(screen_pos) <= hit_r * cam_zoom:
-			carrier.waypoints.remove_at(i)
-			queue_redraw()
+			submit_command(CommandDataScript.delete_waypoint(_carrier_id, i))
 			return true
 	return false
 
@@ -4056,13 +4050,13 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 	if _btn_launch_wing.has_point(screen_pos) and _selected_id in _units:
 		var dw: TUnit = _units[_selected_id]
 		if dw.is_wing and dw.docked:
-			_launch_wing(dw)
+			submit_command(CommandDataScript.launch_wing(dw.id))
 			queue_redraw()
 			return
 
 	# Resupply button
 	if _btn_resupply.has_point(screen_pos) and _can_call_resupply():
-		_call_resupply()
+		submit_command(CommandDataScript.call_resupply())
 		queue_redraw()
 		return
 
@@ -4108,23 +4102,15 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 			queue_redraw()
 		return
 
-	# Retreat button — abandoning a DESIGNATED mission mid-fight is a failure
-	# (50%-kill consolation + outcome_tier 0; RECON keeps its tiered partial
-	# credit in _resolve_mission_consequences). Only fires with a live mission on
-	# the friendly exit JP — an ambient sector (no designated mission) has no
-	# objective to fail, so jumping out is pure navigation (the JUMP button).
-	if _btn_retreat.has_point(screen_pos) and _carrier_in_retreat_zone() \
-		and _mission_state == "active" and _mission != null:
-		_retreated = true
-		_end_mission("TACTICAL WITHDRAWAL", false)
-		queue_redraw()
-		return
+	# (No RETREAT button — abandoning a designated mission is now done by jumping
+	# out via a normal travel jump point, which resolves it as a withdrawal; see
+	# _begin_jump.)
 
 	# Check order buttons first
 	for i in _order_btn_rects.size():
 		if _order_btn_rects[i].has_point(screen_pos):
 			if _selected_id in _units:
-				_assign_order(_units[_selected_id], i)
+				submit_command(CommandDataScript.set_order(_selected_id, i))
 			queue_redraw()
 			return
 
@@ -4136,9 +4122,7 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 		var su: TUnit = _resolve_to_leader(_units[_selected_id])
 		if su != null and su.is_wing:
 			_selected_id = su.id
-			su.waypoints.clear()
-			su.order = WingOrder.STRIKE
-			su.strike_target_id = clicked_enemy.id
+			submit_command(CommandDataScript.set_strike_target(su.id, clicked_enemy.id))
 			queue_redraw()
 			return
 
@@ -4155,13 +4139,11 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 		var sel: TUnit = _resolve_to_leader(_units[_selected_id])
 		if sel != null and sel.is_wing and not sel.docked:
 			_selected_id = sel.id
-			sel.waypoints.append(world_pos)
-			sel.order = WingOrder.WAYPOINT
+			submit_command(CommandDataScript.add_waypoint(sel.id, world_pos))
 			queue_redraw()
 			return
 	if _carrier_id in _units:
-		var carrier: TUnit = _units[_carrier_id]
-		carrier.waypoints.append(world_pos)
+		submit_command(CommandDataScript.add_waypoint(_carrier_id, world_pos))
 		queue_redraw()
 
 
@@ -4374,6 +4356,7 @@ func _load_sector(dest_idx: int) -> void:
 	_mission_engaged_time = -1.0
 	_relieve_relief_reached = false
 	_intercept_forward_kills = 0
+	_retreated = false   # jump-abandon may have set it; clear for the new sector
 	_ai_tuning = _enemy_ai_tuning(WarStateManager.supply_tier)
 
 	_spawn_sector_contents()
@@ -4440,16 +4423,27 @@ func _begin_jump(neighbor_idx: int) -> void:
 		return
 	if GameManager.fuel < JUMP_FUEL_COST:
 		return
-	# RECON bank-on-jump (Hybrid rework): leaving the sector is the natural
-	# "done here" action, so bank whatever nodes were scanned instead of forcing
-	# a ~10k-px RTB to the exit JP + RETREAT. Tier 3 already auto-ended; this
-	# covers tiers 1/2/0. Applies score + intel inline (no debrief — jumping
-	# forfeits it); _load_sector resets _mission/_mission_state on arrival.
-	if _mission != null and _mission_state == "active" \
-			and _mission.mission_type == MissionData.MissionType.RECON:
-		_mission.outcome_tier = _nodes_done()
-		_resolve_mission_consequences()
-		_notif("RECON BANKED — %d/3 NODES" % _nodes_done(), 3.0)
+	# Jumping out of a live designated-mission sector ABANDONS it — the normal
+	# travel JP is the leave/withdraw affordance now (the dedicated exit jump node
+	# + RETREAT button were removed). Resolve inline, no debrief (jumping forfeits
+	# it); _load_sector resets _mission/_mission_state on arrival.
+	#   RECON  — bank whatever nodes were scanned (tiers 1/2/0; tier 3 auto-ended).
+	#   others — tactical withdrawal: 50%-kill consolation via the _retreated path.
+	if _mission != null and _mission_state == "active":
+		# Capture flip-suppression before resolving (it keys off the live state),
+		# so we settle the occupied sector's deferred flip exactly as _end_mission
+		# would — the jump path bypasses _end_mission.
+		var was_flip_suppressed := _flip_suppressed_for_mission()
+		if _mission.mission_type == MissionData.MissionType.RECON:
+			_mission.outcome_tier = _nodes_done()
+			_resolve_mission_consequences()
+			_notif("RECON BANKED — %d/3 NODES" % _nodes_done(), 3.0)
+		else:
+			_retreated = true
+			_resolve_mission_consequences()
+			_notif("MISSION ABANDONED — TACTICAL WITHDRAWAL", 3.0)
+		if was_flip_suppressed:
+			_settle_occupied_flip()
 
 	_jumping = true
 	_apply_jump_cost()
@@ -4612,8 +4606,6 @@ func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
 	carrier.facing = facing
 	carrier.velocity = Vector2.ZERO
 	carrier.waypoints.clear()
-	# Friendly retreat / back-jump anchor sits behind the arrival point.
-	_retreat_jp = pos - Vector2(795.0, 0.0)
 	# Re-form airborne wings around the carrier; clear engagement state.
 	var slot := 0
 	for u: TUnit in _units.values():
@@ -4665,8 +4657,6 @@ func _spawn_carrier() -> void:
 	_populate_weapons(u)
 	_units[u.id] = u
 	_carrier_id = u.id
-	# Friendly retreat jump point — placed ~280 px behind carrier spawn.
-	_retreat_jp = Vector2(620.0, WORLD_H * 0.5)
 
 
 func _spawn_wings() -> void:
@@ -8098,9 +8088,9 @@ func _check_mission() -> void:
 
 		MissionData.MissionType.RECON:
 			# Auto-end only on full success — all 3 nodes scanned. Partial
-			# clears (1 / 2 nodes) resolve when the player RTBs at the exit
-			# jump point with the RETREAT button; _finish reads outcome_tier
-			# to apply the tier-scaled reward.
+			# clears (1 / 2 nodes) bank when the player JUMPs out of the sector
+			# (_begin_jump stamps outcome_tier = _nodes_done()); _finish reads
+			# outcome_tier to apply the tier-scaled reward.
 			if _scan_done:
 				if _mission != null:
 					_mission.outcome_tier = 3
@@ -9864,12 +9854,18 @@ func _draw_minimap(font: Font) -> void:
 # ---------------------------------------------------------------------------
 
 func _can_call_resupply() -> bool:
+	# One call per sector visit (reset on sector load). Availability keys off the
+	# CURRENT sector, not a designated mission — a supply run can reach the carrier
+	# whenever it's in friendly space or adjacent to it. (Previously gated on the
+	# mission target sector, so it never fired in an ambient friendly sector.)
 	if _resupply_called:
 		return false
-	if _mission == null:
+	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
 		return false
-	var target: SectorData = WarStateManager.sectors[_mission.target_sector_idx]
-	return target.has_friendly_adjacent(WarStateManager.sectors)
+	var here: SectorData = WarStateManager.sectors[_current_sector_idx]
+	if here.control == SectorData.SectorControl.FRIENDLY:
+		return true
+	return here.has_friendly_adjacent(WarStateManager.sectors)
 
 
 func _call_resupply() -> void:
@@ -9933,6 +9929,81 @@ func _do_resupply() -> void:
 	_resupply_msg     = "RESUPPLY COMPLETE"
 	_resupply_msg_ttl = 3.0
 	print("[Tactical] Resupply complete — all resources restored.")
+
+
+# ---------------------------------------------------------------------------
+# Command layer (multiplayer Phase 0 seam)
+#
+# Every state-MUTATING player action is expressed as a CommandData and routed
+# through submit_command() → _apply_command(). Local-only actions (selection,
+# camera, zoom, inspect, rosette, hover) stay direct in _input. See
+# scripts/net/CommandData.gd and specs/multiplayer-plan.md §2.
+# ---------------------------------------------------------------------------
+
+# Single entry point for all state-mutating player actions. In single-player
+# (no net session) it applies immediately. Phase-1 LockstepEngine replaces the
+# body to stamp peer+exec_tick, broadcast, and apply on the scheduled tick.
+func submit_command(cmd) -> void:
+	_apply_command(cmd)
+
+
+# Executes a command's mutation. MUST be the only place these mutations happen,
+# so all clients running the same command sequence reach identical state.
+func _apply_command(cmd) -> void:
+	var K := CommandDataScript.Kind
+
+	# Resupply has no target unit — handle before the unit lookup/gate.
+	if cmd.kind == K.CALL_RESUPPLY:
+		if _can_call_resupply():
+			_call_resupply()
+		queue_redraw()
+		return
+
+	var unit: TUnit = _units.get(cmd.unit_id) as TUnit
+	if unit == null:
+		return
+
+	# Ownership gate — skipped for local/single-player (peer_id 0). A networked
+	# command may only act on a unit the issuing peer owns.
+	if cmd.peer_id != 0 and unit.owner_peer_id != cmd.peer_id:
+		return
+
+	match cmd.kind:
+		K.SET_ORDER:
+			_assign_order(unit, cmd.i0)
+		K.SET_STRIKE_TARGET:
+			unit.waypoints.clear()
+			unit.order = WingOrder.STRIKE
+			unit.strike_target_id = cmd.i0
+		K.ADD_WAYPOINT:
+			unit.waypoints.append(cmd.v0)
+			if unit.is_wing:
+				unit.order = WingOrder.WAYPOINT
+		K.CLEAR_WAYPOINTS:
+			unit.waypoints.clear()
+			if unit.is_wing and unit.order == WingOrder.WAYPOINT:
+				unit.order = WingOrder.ESCORT
+		K.DELETE_WAYPOINT:
+			if cmd.i0 >= 0 and cmd.i0 < unit.waypoints.size():
+				unit.waypoints.remove_at(cmd.i0)
+				# Preserve legacy behavior: a wing whose last waypoint is removed
+				# drops back to ESCORT (matches the old _try_delete_waypoint).
+				if unit.is_wing and unit.waypoints.is_empty() \
+						and unit.order == WingOrder.WAYPOINT:
+					unit.order = WingOrder.ESCORT
+		K.STANCE_TOGGLE:
+			_stance_toggle(unit, cmd.s0)
+		K.LAUNCH_WING:
+			if unit.is_wing and unit.docked:
+				_launch_wing(unit)
+		K.CARRIER_JUMP:
+			_begin_insys_jump(unit, cmd.v0)
+	queue_redraw()
+
+
+# Phase-0 stub — real implementation lands with the in-system jump ability.
+func _begin_insys_jump(_unit, _dest: Vector2) -> void:
+	pass  # TODO(mp Agent #6): 10s uninterruptible channel + fleet teleport
 
 
 # ---------------------------------------------------------------------------
@@ -12474,20 +12545,8 @@ func _all_type_dead(type: String) -> bool:
 	return true
 
 
-func _carrier_in_retreat_zone() -> bool:
-	if _retreat_jp == Vector2.ZERO:
-		return false
-	if not (_carrier_id in _units):
-		return false
-	var c: TUnit = _units[_carrier_id]
-	if c.hull <= 0.0:
-		return false
-	return c.position.distance_to(_retreat_jp) <= RETREAT_RADIUS
-
-
 # Friendly-base anchor for the current sector (Part 6). When the current sector
-# has_friendly_base(), place a dockable base near the friendly map edge —
-# DISTINCT from _retreat_jp so the back-jump anchor and the base don't overlap.
+# has_friendly_base(), place a dockable base near the friendly map edge.
 # Cleared (ZERO) on non-friendly sectors so _carrier_at_friendly_base() reads
 # false. Called from _spawn_sector_contents on every sector load.
 func _spawn_friendly_base() -> void:
@@ -12498,15 +12557,12 @@ func _spawn_friendly_base() -> void:
 	var sec: SectorData = WarStateManager.sectors[_current_sector_idx]
 	if not sec.has_friendly_base():
 		return
-	# Near the friendly edge but offset from _retreat_jp (which sits at
-	# x≈620, WORLD_H*0.5) so the dock zone and the back-jump anchor read as
-	# two separate map fixtures.
+	# Near the friendly map edge, in from the carrier arrival lane.
 	_base_pos = Vector2(900.0, WORLD_H * 0.5)
 
 
 # True when the live carrier is parked within DOCK_RADIUS of the friendly base.
 # Gate for the SHOP / DRYDOCK context buttons + the free wing-replenish dock.
-# Mirrors _carrier_in_retreat_zone.
 func _carrier_at_friendly_base() -> bool:
 	if _base_pos == Vector2.ZERO:
 		return false
@@ -12518,9 +12574,6 @@ func _carrier_at_friendly_base() -> bool:
 	return c.position.distance_to(_base_pos) <= DOCK_RADIUS
 
 
-# Return the neighbour sector index of the travel jump point the live carrier is
-# currently parked on (within TRAVEL_JP_RADIUS), or -1 if none. Mirrors
-# _carrier_in_retreat_zone — proximity gate for the JUMP affordance.
 # Travel/navigation gate (Part 8). Jumping between sectors is allowed while a
 # mission is live ("active") OR after it has resolved ("resolved", post-debrief —
 # pure navigation, no failure, no debrief). The brief success/failure banner

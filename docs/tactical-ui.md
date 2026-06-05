@@ -12,7 +12,7 @@ Control surfaces, HUD layout, panels, and audio for the in-mission tactical view
 
 ## World
 
-- `WORLD_W = 19800`, `WORLD_H = 14140` — 8× the previous arena area (~2.83× linear). Sensor and weapon ranges are unchanged, so the bigger map gives more empty space to maneuver between contacts; spawn-anchor offsets (carrier corridor, retreat JP, BATTLE lines, hazard exclusion zone) scaled by ~2.83× to keep formation footprints proportional.
+- `WORLD_W = 19800`, `WORLD_H = 14140` — 8× the previous arena area (~2.83× linear). Sensor and weapon ranges are unchanged, so the bigger map gives more empty space to maneuver between contacts; spawn-anchor offsets (carrier corridor, BATTLE lines, hazard exclusion zone) scaled by ~2.83× to keep formation footprints proportional.
 - Default camera zoom: `0.16` (`cam_zoom` initial) — scaled from `0.45` so the initial view shows roughly the same fraction of the map as before. `ZOOM_MIN = 0.045` lets the player zoom out far enough to fit the entire map in view.
 
 ## Camera Controls
@@ -49,7 +49,7 @@ Selection is **single-unit** — there is no drag-rect, no shift-click multi-sel
 Top bar is 44 px tall, two rows. The wings panel starts at `y = 44` (directly below).
 
 - **Row 1**: mission type tag | PRIMARY target name + inline hull bar | context-button cluster (STRATEGIC · SHOP · DRYDOCK) | JUMP button | RESUPPLY panel
-- **Row 2**: carrier HULL bar | FUEL bar | AMMO (munitions) bar | ZOOM readout | RETREAT button | (RESUPPLY panel spans both rows). Bars sourced from `GameManager.fuel` and `GameManager.munitions`. Rocket and torpedo stores are tracked but not surfaced in the top bar; they're consumed on RTB docking via `_consume_carrier_ammo_on_dock`.
+- **Row 2**: carrier HULL bar | FUEL bar | AMMO (munitions) bar | ZOOM readout | TIME chip | (RESUPPLY panel spans both rows). Bars sourced from `GameManager.fuel` and `GameManager.munitions`. Rocket and torpedo stores are tracked but not surfaced in the top bar; they're consumed on RTB docking via `_consume_carrier_ammo_on_dock`.
 
 The PRIMARY target tag (mission type → target name + inline hull bar) is shown only while a designated mission is live; in an ambient sector with no designated mission the slot is blank.
 
@@ -59,9 +59,9 @@ The PRIMARY target tag (mission type → target name + inline hull bar) is shown
 - **SHOP** (`_btn_shop`) — base-gated. Opens the loadout / shop / armory overlay. Enabled only when `_carrier_at_friendly_base()`; otherwise dims with a `DOCK AT BASE` hint.
 - **DRYDOCK** (`_btn_drydock`) — base-gated. Opens the hull-repair overlay. Same `DOCK AT BASE` gate / hint as SHOP.
 
-**JUMP button** (`_btn_jump`, row 1 of the 790–946 column). Enabled (accent) when the carrier is parked on a travel jump point (`_carrier_on_travel_jp() >= 0`), there's enough fuel (`GameManager.fuel >= JUMP_FUEL_COST = 0.10`), and travel is allowed (`_can_navigate()` — mission `active` or `resolved`). Label reads `[ JUMP ▶ ]  -10% FUEL` when ready; otherwise `LOW FUEL` (on a JP but fuel-starved) or `MOVE TO JUMP POINT` (not on a JP). Press to travel to the adjacent sector (departure FX + war tick — see § Jump Points & Friendly Base).
+**JUMP button** (`_btn_jump`, in the 790–946 column). Enabled (accent) when the carrier is parked on a travel jump point (`_carrier_on_travel_jp() >= 0`), there's enough fuel (`GameManager.fuel >= JUMP_FUEL_COST = 0.10`), and travel is allowed (`_can_navigate()` — mission `active` or `resolved`). Label reads `[ JUMP ▶ ]  -10% FUEL` when ready; otherwise `LOW FUEL` (on a JP but fuel-starved) or `MOVE TO JUMP POINT` (not on a JP). Press to travel to the adjacent sector (departure FX + war tick — see § Jump Points & Friendly Base).
 
-**RETREAT button** (`_btn_retreat`, row 2 of the 790–946 column). Only enabled when the carrier is parked on the friendly exit jump point (`_carrier_in_retreat_zone()`) **and** a designated mission is live (`_mission_state == "active"` and `_mission != null`); otherwise reads `DOCK AT EXIT JP` and is disabled. Press to **abandon the designated mission** — a failure (`outcome_tier = 0`, 50%-kill consolation score; RECON keeps its tiered partial credit). It does *not* end the session: the carrier stays in the sector. Post-resolution sector-to-sector travel is pure navigation via JUMP, never RETREAT.
+**Abandoning a mission** has no dedicated button or exit node — you simply **JUMP out** of the sector via a normal travel jump point while a designated mission is still live (`_mission_state == "active"`). `_begin_jump` resolves it as a tactical withdrawal before the sector unloads: RECON banks its tiered partial (`outcome_tier = _nodes_done()`, "RECON BANKED"); every other mission takes the `_retreated` path — a non-success outcome with a 50%-kill consolation score, plus its `_settle_occupied_flip` for flip-suppressed missions. No debrief overlay (jumping forfeits it). Post-resolution sector-to-sector travel is the same JUMP, just with no live mission to abandon.
 
 - **RESUPPLY panel** — far right, danger-tint border, spans both rows (`_btn_resupply`, 320×44). See § Resupply.
 
@@ -85,8 +85,8 @@ While an overlay is open: the world + HUD are dimmed behind a scrim; the sim is 
 ## Jump Points & Friendly Base
 
 - **Travel jump points** (`_travel_jps`, `TRAVEL_JP_RADIUS = 90`) — one per adjacent sector, rebuilt on every sector load (`_setup_travel_jps`). Each is a world ring tinted by the *destination* sector's control color (friendly green / contested amber / enemy red) with the destination name. Fly the carrier onto a JP and press JUMP (or it highlights `[ JUMP READY ]`); the next-hop JP toward the designated target gets a `C_PRIMARY` ring + `OBJECTIVE` tag. Jumping spends `JUMP_FUEL_COST` fuel, plays departure jump FX, and triggers a war tick before the destination sector loads.
-- **Legacy retreat JP** (`_retreat_jp`, `RETREAT_RADIUS = 90`) — placed behind the carrier spawn, distinct from the travel JPs. Gates the RETREAT button (abandon the designated mission), not navigation.
-- **Friendly base** — sectors with `has_friendly_base()` spawn a dockable base station (`_base_pos`, `DOCK_RADIUS = 90`), distinct from the retreat JP. Parking within `DOCK_RADIUS` of `_base_pos` (`_carrier_at_friendly_base()`) docks the carrier: it heals + refills wings for free (once per dock via the `_docked_at_base` edge flag) and enables the SHOP / DRYDOCK context buttons. Carrier **hull** is repaired only via DRYDOCK (which costs war ticks). The base draws as a hexagon station glyph with a dock-zone ring; when docked it shows a `[ DOCKED — SHOP / DRYDOCK ]` prompt.
+- **Mission abandonment** uses the travel JPs too — there is no separate exit/retreat jump node (it was removed). Jumping out of a sector with a live designated mission resolves it as a withdrawal (see § Tactical HUD).
+- **Friendly base** — sectors with `has_friendly_base()` spawn a dockable base station (`_base_pos`, `DOCK_RADIUS = 90`). Parking within `DOCK_RADIUS` of `_base_pos` (`_carrier_at_friendly_base()`) docks the carrier: it heals + refills wings for free (once per dock via the `_docked_at_base` edge flag) and enables the SHOP / DRYDOCK context buttons. Carrier **hull** is repaired only via DRYDOCK (which costs war ticks). The base draws as a hexagon station glyph with a dock-zone ring; when docked it shows a `[ DOCKED — SHOP / DRYDOCK ]` prompt.
 
 ## Resupply
 
