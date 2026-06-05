@@ -710,6 +710,13 @@ const SIM_DT: float = 1.0 / 30.0
 var _sim_tick: int = 0
 var _sim_accum: float = 0.0
 
+# LockstepEngine autoload (multiplayer Phase 1, Agent #2). Null-guarded so SP runs
+# (and any build without the autoload) behave exactly as before. When a match is
+# active (`_lockstep.active`), the engine — not the local accumulator — drives tick
+# advancement via try_advance(); commands route through it for input-delay
+# scheduling + broadcast. See scripts/net/LockstepEngine.gd.
+@onready var _lockstep: Node = get_node_or_null("/root/LockstepEngine")
+
 # Determinism salts (multiplayer Phase 1, Agent #3). Distinct per-purpose salts
 # folded into SimRandom keys so two rolls that share the same (tick, ids) tuple
 # (e.g. the cannon hit gate and the damage roll on the same shot) draw from
@@ -1486,17 +1493,28 @@ func _process(delta: float) -> void:
 		_perf_end("process_total")
 		return
 
-	# Fixed-timestep accumulator (multiplayer Phase 0 seam). The sim advances only
-	# in whole SIM_DT steps; render happens every frame. Cap at 5 steps/frame and
-	# drop excess accumulated time to avoid a spiral-of-death on a long hitch.
-	_sim_accum += delta
-	var _sim_steps := 0
-	while _sim_accum >= SIM_DT and _sim_steps < 5:
-		_sim_accum -= SIM_DT
-		_sim_steps += 1
-		_sim_step()
-	if _sim_accum >= SIM_DT:
-		_sim_accum = 0.0
+	if _lockstep != null and _lockstep.active:
+		# Multiplayer: the LockstepEngine gates and drives tick advancement. The
+		# local accumulator does NOT step the sim here — the barrier may stall (when
+		# a peer's input is missing) and must not be papered over by local stepping.
+		# try_advance() applies queued commands in deterministic order + steps the
+		# sim for every fully-confirmed tick (capped per call), and exchanges the
+		# periodic state hash. drive() first reports the local peer ready for the
+		# next tick so the barrier completes when no local command was issued.
+		_lockstep.drive(self)
+	else:
+		# Single-player: fixed-timestep accumulator (multiplayer Phase 0 seam). The
+		# sim advances only in whole SIM_DT steps; render happens every frame. Cap at
+		# 5 steps/frame and drop excess accumulated time to avoid a spiral-of-death
+		# on a long hitch. Byte-for-byte the pre-multiplayer behaviour.
+		_sim_accum += delta
+		var _sim_steps := 0
+		while _sim_accum >= SIM_DT and _sim_steps < 5:
+			_sim_accum -= SIM_DT
+			_sim_steps += 1
+			_sim_step()
+		if _sim_accum >= SIM_DT:
+			_sim_accum = 0.0
 
 	queue_redraw()
 	_perf_end("process_total")
@@ -10002,10 +10020,57 @@ func _do_resupply() -> void:
 # ---------------------------------------------------------------------------
 
 # Single entry point for all state-mutating player actions. In single-player
-# (no net session) it applies immediately. Phase-1 LockstepEngine replaces the
-# body to stamp peer+exec_tick, broadcast, and apply on the scheduled tick.
+# (no net session) it applies immediately. Under a live lockstep match the engine
+# stamps peer+exec_tick, broadcasts the command, and applies it on the scheduled
+# tick on every client (via apply_command_external) — never inline here.
 func submit_command(cmd) -> void:
+	if _lockstep != null and _lockstep.active:
+		_lockstep.submit(cmd)
+	else:
+		_apply_command(cmd)
+
+
+# LockstepEngine apply entry — runs a remote/scheduled command's mutation on the
+# tick the engine has confirmed for it. Routes through the single _apply_command
+# mutation path so all clients reach identical state. (Agent #2 hook.)
+func apply_command_external(cmd) -> void:
 	_apply_command(cmd)
+
+
+# LockstepEngine step entry — advances exactly one fixed sim tick. The engine
+# calls this once per confirmed tick after applying that tick's commands, so the
+# sim only ever advances under the barrier. (Agent #2 hook.)
+func sim_step_once() -> void:
+	_sim_step()
+
+
+# Deterministic hash over the canonical sim state, exchanged every
+# STATE_HASH_INTERVAL ticks to catch desync. Folds, for every unit SORTED by id:
+# id, team, quantized position (rounded px), quantized hull (×1000), quantized
+# facing, plus the current _sim_tick. Excludes purely-cosmetic / per-client fields
+# (velocity, fog sets, render transients). Cheap rolling fold via SimRandom.mix.
+# All clients running the identical sim must produce the identical value. (Agent
+# #2 hook.)
+func compute_state_hash() -> int:
+	var ids: Array = _units.keys()
+	ids.sort()
+	# Quantize facing to 1/1000 rad brackets so float jitter below sim relevance
+	# doesn't trip a false desync, mirroring the position/hull quantization.
+	var h: int = SimRand.mix([_sim_tick, ids.size()])
+	for uid: int in ids:
+		var u: TUnit = _units[uid] as TUnit
+		if u == null:
+			continue
+		h = SimRand.mix([
+			h,
+			u.id,
+			u.team,
+			int(round(u.position.x)),
+			int(round(u.position.y)),
+			int(round(u.hull * 1000.0)),
+			int(round(u.facing * 1000.0)),
+		])
+	return h
 
 
 # Executes a command's mutation. MUST be the only place these mutations happen,

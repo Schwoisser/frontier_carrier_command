@@ -28,6 +28,7 @@ WarStateManager="*res://scripts/autoloads/WarStateManager.gd"
 MissionGenerator="*res://scripts/autoloads/MissionGenerator.gd"
 SaveManager="*res://scripts/autoloads/SaveManager.gd"
 SoundManager="*res://scripts/autoloads/SoundManager.gd"
+LockstepEngine="*res://scripts/net/LockstepEngine.gd"
 
 [debug]
 
