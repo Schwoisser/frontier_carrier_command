@@ -4635,6 +4635,7 @@ func _spawn_carrier() -> void:
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = 0
+	u.owner_peer_id = GameManager.local_peer_id   # player carrier — controlling peer (0 in SP)
 	u.unit_type = "carrier"
 	u.is_carrier = true
 	u.position = Vector2(1415.0, WORLD_H * 0.5)
@@ -4712,6 +4713,7 @@ func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = 0
+	u.owner_peer_id = GameManager.local_peer_id   # player wing craft — controlling peer (0 in SP)
 	u.unit_type = type_key
 	u.is_wing = true
 	u.wing_idx = wing_idx
