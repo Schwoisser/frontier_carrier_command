@@ -6,7 +6,10 @@ extends Node
 # Persistent-tactical-hub flow has only two real scene states; loadout / shop /
 # drydock / debrief are in-tactical overlays, not states. (BASE / BRIEFING /
 # JUMP / LOADOUT / DEBRIEF were removed with the old scene-chain screens.)
-enum State { MENU, TACTICAL }
+# LOBBY (multiplayer Phase 1 — Agent #1) is the networked pre-match screen; the
+# match itself loads the SAME TACTICAL scene (not a fork). MENU/TACTICAL flow is
+# unchanged for single-player.
+enum State { MENU, TACTICAL, LOBBY }
 var state: State = State.MENU
 
 # ---------------------------------------------------------------------------

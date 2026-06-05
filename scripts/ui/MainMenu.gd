@@ -26,11 +26,11 @@ const C_PANEL    := Color(0.039, 0.086, 0.125)
 const C_PANEL_HI := Color(0.071, 0.133, 0.184)
 const C_INTEL    := Color(0.310, 0.769, 0.878)
 
-# Button geometry — five stacked (3 size variants + LOAD + EXIT)
+# Button geometry — six stacked (3 size variants + LOAD + MULTIPLAYER + EXIT)
 const BTN_W      := 480.0
 const BTN_H      := 50.0
 const BTN_GAP    := 10.0
-const BTN_TOP_Y  := 340.0
+const BTN_TOP_Y  := 312.0    # raised to fit six rows above the footer
 const BTN_X      := (SCREEN_W - BTN_W) * 0.5
 const BTN_PAD_L  := 32.0       # chevron + label start (one baseline: ▸ label)
 const BTN_STRIPE := 3.0
@@ -43,14 +43,14 @@ const SIZE_SMALL  := 18
 const SIZE_MEDIUM := 35
 const SIZE_LARGE  := 55
 
-enum BtnId { NEW_SMALL, NEW_MEDIUM, NEW_LARGE, LOAD_GAME, EXIT }
+enum BtnId { NEW_SMALL, NEW_MEDIUM, NEW_LARGE, LOAD_GAME, MULTIPLAYER, EXIT }
 
-const BTN_COUNT := 5
+const BTN_COUNT := 6
 
 # ---------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------
-var _btn_rects: Array[Rect2] = [Rect2(), Rect2(), Rect2(), Rect2(), Rect2()]
+var _btn_rects: Array[Rect2] = [Rect2(), Rect2(), Rect2(), Rect2(), Rect2(), Rect2()]
 var _hover_idx: int = -1
 var _confirm_until: int = -1      # msec; armed-for which BtnId (-1 = not armed)
 var _confirm_btn: int = -1        # which NEW_* button armed the confirm
@@ -241,6 +241,7 @@ func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
 		BtnId.NEW_MEDIUM: label = "NEW GAME   —   MEDIUM  (%d SECTORS)" % SIZE_MEDIUM
 		BtnId.NEW_LARGE:  label = "NEW GAME   —   LARGE   (%d SECTORS)" % SIZE_LARGE
 		BtnId.LOAD_GAME:  label = "LOAD GAME"
+		BtnId.MULTIPLAYER: label = "MULTIPLAYER"
 		BtnId.EXIT:       label = "QUIT"
 
 	if disabled:
@@ -376,7 +377,8 @@ func _input(event: InputEvent) -> void:
 			KEY_2: _activate(BtnId.NEW_MEDIUM)
 			KEY_3: _activate(BtnId.NEW_LARGE)
 			KEY_4: _activate(BtnId.LOAD_GAME)
-			KEY_5: _activate(BtnId.EXIT)
+			KEY_5: _activate(BtnId.MULTIPLAYER)
+			KEY_6: _activate(BtnId.EXIT)
 
 
 func _activate(idx: int) -> void:
@@ -386,6 +388,8 @@ func _activate(idx: int) -> void:
 		BtnId.NEW_LARGE:  _on_new_game(idx, SIZE_LARGE)
 		BtnId.LOAD_GAME:
 			_on_load_game()
+		BtnId.MULTIPLAYER:
+			_on_multiplayer()
 		BtnId.EXIT:
 			SoundManager.ui_click()
 			get_tree().quit()
@@ -425,6 +429,13 @@ func _on_load_game() -> void:
 		SoundManager.failure()
 		_load_failed_until = Time.get_ticks_msec() + LOAD_FLASH_MS
 		queue_redraw()
+
+
+func _on_multiplayer() -> void:
+	# Hand off to the in-game lobby (Agent #1). The lobby itself drives HOST /
+	# JOIN via NetManager and, on match start, loads the same TacticalView scene.
+	SoundManager.ui_click()
+	get_node("/root/Main").go_to(GameManager.State.LOBBY)
 
 
 func _confirm_armed() -> bool:

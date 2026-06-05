@@ -9,6 +9,9 @@ extends Node
 # scene-chain screens were removed in the dead-flow cleanup.)
 const SCENE_MENU     := "res://scenes/MainMenu.tscn"
 const SCENE_TACTICAL := "res://scenes/TacticalView.tscn"
+# Multiplayer pre-match lobby (Agent #1). Reached via go_to(State.LOBBY) from
+# MainMenu's MULTIPLAYER entry. The match itself loads SCENE_TACTICAL.
+const SCENE_LOBBY    := "res://scenes/LobbyScreen.tscn"
 
 # Fade durations
 const FADE_OUT := 0.12
@@ -51,6 +54,7 @@ func _finish_go_to(new_state: GameManager.State) -> void:
 	match new_state:
 		GameManager.State.MENU:     _load_screen(SCENE_MENU)
 		GameManager.State.TACTICAL: _load_screen(SCENE_TACTICAL)
+		GameManager.State.LOBBY:    _load_screen(SCENE_LOBBY)
 
 
 func _load_screen(path: String) -> void:
