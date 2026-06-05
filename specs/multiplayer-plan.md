@@ -50,6 +50,11 @@ Replace all gameplay-affecting randomness with deterministic resolution. Cosmeti
 - `_apply_command` reaches `SoundManager` side-effects (`wing_order`, resupply/launch SFX) — applying a *remote* peer's command would play the local "you issued an order" cue. **Agent #8 (UI):** gate command-issued SFX to the local peer only; sim-state is unaffected (Low, not a desync).
 - `_sim_tick` is a local free-running counter until **Agent #2**'s LockstepEngine takes over tick advancement (barrier-gated, discards no time). Until then it must not be treated as a synchronized clock.
 
+**Residual non-deterministic gameplay RNG outside Agent #3's region (found during the #3 sweep — the OWNING agent must convert these to SimRandom or they WILL desync):**
+- **Agent #5 (spawn/teams):** player wing reconcile/launch spawn-position scatter (`TacticalView` ~4651/4752/4827); resupply transport spawn-y + interceptor spawn/type/offset (~9932/9963-9967, and a `rng.randomize()` at ~9969 that makes the interceptor fully non-deterministic); `_setup_jump_points` count `randi_range(2,3)` (~10349); ESCORT-resupply intercept-frigate count `randi_range(2,3)` (~12190); DEFEND wave-2 flank flip + wave-origin y-jitter (~12527/12533).
+- **Agent #7 (AI):** enemy hangar-launch craft position scatter (`TacticalView` ~5939-5940); `_maybe_stealth_encounter` JP pick/count/offsets (~12583/12587) including a `rng.randomize()` at ~12584.
+- Every `*_rng` seeded from `hash(target_sector_idx)` (starfield, hazards, `_spawn_*` mission builders, RELIEVE triage) is ALREADY deterministic — leave those. Only the bare-global and `randomize()` sites above are the risk.
+
 ---
 
 ## 4. In-system jump ability (replaces time acceleration)
