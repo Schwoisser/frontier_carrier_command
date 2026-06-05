@@ -47,6 +47,9 @@ const MODE_TEAMS := {
 	"coop": {"teams": 1, "per_team": MAX_CLIENTS},  # humans share team 0
 }
 const TEAM_AI := 1  # in coop, the AI enemy sits on this team slot
+# Sector count for a skirmish match. All peers build the SAME map from match_seed;
+# v1 multiplayer is a single tactical battle, so a small map is plenty.
+const MATCH_MAP_SIZE := 18
 
 # ── State ─────────────────────────────────────────────────────────────────────
 var local_peer_id: int = 0      # multiplayer.get_unique_id() once connected; 0 single-player
@@ -305,6 +308,16 @@ func _begin_match(seed: int, roster: Array) -> void:
 func _begin_local(seed: int, roster: Array) -> void:
 	match_seed = seed
 	players = roster
+
+	# All peers build the IDENTICAL sector map from the shared match seed
+	# (SectorMapGenerator is deterministic) — the world MUST be byte-identical
+	# across clients for lockstep. Without this the tactical view boots into an
+	# empty WarStateManager and MissionGenerator fails in _ready. new_campaign also
+	# parks the carrier in the HQ sector with no designated mission (ambient), which
+	# is the correct skirmish start. Runs before the registry bridge below because
+	# new_campaign resets GameManager's flat (local-player) fields but leaves
+	# local_peer_id and the players registry untouched.
+	GameManager.new_campaign(MATCH_MAP_SIZE, seed)
 
 	# Bridge into GameManager's per-peer registry (Agent #4). Single-player call
 	# sites read the flat GameManager fields; networked code resolves per-peer via
