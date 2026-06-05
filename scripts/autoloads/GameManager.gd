@@ -15,6 +15,24 @@ var state: State = State.MENU
 enum CarrierClass { ESCORT, FLEET, SUPER }
 var carrier_class: CarrierClass = CarrierClass.ESCORT
 
+# ---------------------------------------------------------------------------
+# Per-player state registry (multiplayer Phase 1 — Agent #4)
+# ---------------------------------------------------------------------------
+# Multiplayer needs N players, each with their own carrier / fuel pool / wing
+# roster / score. GameManager stays the CANONICAL store for the LOCAL player —
+# every flat field below (carrier_class, carrier_hull_pct, fuel, score, wings, …)
+# remains the single source of truth and all existing single-player call sites
+# keep using it unchanged. The registry here is purely ADDITIVE: downstream
+# networked code resolves per-peer state via `GameManager.player(pid)`, while the
+# flat fields mirror the local player. `push_local_to_state` /
+# `pull_state_to_local` are the copy seam the lockstep engine and lobby use to
+# sync a peer's PlayerState with the flat fields. In single-player local_peer_id
+# is 0 and nothing changes.
+const PlayerStateScript = preload("res://scripts/net/PlayerState.gd")
+
+var local_peer_id: int = 0
+var players: Dictionary = {}   # peer_id (int) -> PlayerState
+
 const CARRIER_STATS := {
 	# `defense` is the evasion stat (0–1). Larger carriers are easier to hit —
 	# Supercarrier is the biggest target on the map. The class upgrade rewards
@@ -102,6 +120,64 @@ const _CAPTAIN_CALLSIGNS := [
 
 func _ready() -> void:
 	pass
+
+
+# ---------------------------------------------------------------------------
+# Per-player state registry (Agent #4)
+# ---------------------------------------------------------------------------
+
+# Return the PlayerState for pid, lazily creating one if absent. Defaults to the
+# local player. The flat GameManager fields stay the canonical store for the
+# local player; this registry is the per-peer companion used by networked code.
+func player(pid: int = local_peer_id) -> PlayerState:
+	if not players.has(pid):
+		var ps: PlayerState = PlayerStateScript.new()
+		ps.peer_id = pid
+		players[pid] = ps
+	return players[pid]
+
+
+# Copy the per-player scalars/refs FROM GameManager's flat local fields INTO the
+# PlayerState for pid. The seam the lockstep engine / lobby use to snapshot the
+# local player into the registry. References (wings / index arrays / owned-*) are
+# shared by reference — the PlayerState mirrors the same objects the flat fields
+# point at, so single-player behaviour is unchanged.
+func push_local_to_state(pid: int = local_peer_id) -> void:
+	var ps: PlayerState = player(pid)
+	ps.carrier_class         = int(carrier_class)
+	ps.carrier_hull_pct      = carrier_hull_pct
+	ps.missions_succeeded    = missions_succeeded
+	ps.fuel                  = fuel
+	ps.rockets               = rockets
+	ps.torpedoes             = torpedoes
+	ps.munitions             = munitions
+	ps.score                 = score
+	ps.wings                 = wings
+	ps.deployed_wing_indices = deployed_wing_indices
+	ps.reserve_wing_indices  = reserve_wing_indices
+	ps.owned_mods            = owned_mods
+	ps.owned_variants        = owned_variants
+
+
+# Inverse of push_local_to_state — copy the PlayerState scalars/refs back INTO
+# GameManager's flat local fields. The lockstep engine / lobby use this to make
+# the flat fields reflect a chosen peer's state before the existing call sites
+# read them.
+func pull_state_to_local(pid: int = local_peer_id) -> void:
+	var ps: PlayerState = player(pid)
+	carrier_class         = ps.carrier_class as CarrierClass
+	carrier_hull_pct      = ps.carrier_hull_pct
+	missions_succeeded    = ps.missions_succeeded
+	fuel                  = ps.fuel
+	rockets               = ps.rockets
+	torpedoes             = ps.torpedoes
+	munitions             = ps.munitions
+	score                 = ps.score
+	wings                 = ps.wings
+	deployed_wing_indices = ps.deployed_wing_indices
+	reserve_wing_indices  = ps.reserve_wing_indices
+	owned_mods            = ps.owned_mods
+	owned_variants        = ps.owned_variants
 
 
 # ---------------------------------------------------------------------------
