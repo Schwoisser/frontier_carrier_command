@@ -432,11 +432,11 @@ func tick_war_for_jump(target_idx: int, from_sector_idx: int = -1,
 		WarStateManager.apply_mission_kills(from_sector_idx, enemy_killed)
 	if from_sector_idx >= 0 and not friendly_killed.is_empty():
 		WarStateManager.apply_friendly_losses(from_sector_idx, friendly_killed)
-	# The jump is the strategic-round metronome (multi-commander — M3): bot
-	# commanders take one action each and the war advances one tick. With no bots
-	# registered this collapses to the legacy single advance_war(1, "jump") +
-	# occupied_sectors == {current_sector_idx}, so single-player is unchanged.
-	StrategicConductor.advance_strategic_round(1, "jump")
+	# Real-time model (multi-commander): the war advances on the deterministic
+	# strategic clock in TacticalView._sim_step, NOT on the jump — a jump just
+	# relocates the carrier (and costs fuel, handled in the tactical jump act).
+	# So this no longer ticks the war; it settles the leaving sector's casualties,
+	# updates the carrier's position, and autosaves.
 	current_sector_idx = target_idx
 	WarStateManager.set_current_sector(target_idx)
 	# Mirror the new position into the local commander's PlayerState.

@@ -1586,15 +1586,15 @@ func _sim_step() -> void:
 	if _mission_state == "active":
 		_mission_time += delta
 
-	# Optional periodic war tick (Part 5) — OFF by default. When enabled, the war
-	# breathes on a wall-clock cadence even while the player sits in a sector.
-	# Pause-aware (this runs after the _paused early-return) and gated so it never
-	# fires while an overlay is open.
-	if WarStateManager.periodic_tick_enabled and not _overlay_active():
-		WarStateManager.periodic_tick_elapsed += delta
-		if WarStateManager.periodic_tick_elapsed >= WarStateManager.periodic_tick_interval:
-			WarStateManager.periodic_tick_elapsed = 0.0
-			WarStateManager.advance_war(1, "periodic")
+	# Real-time strategic clock (multi-commander). The whole campaign breathes in
+	# this one deterministic lockstep sim: every STRATEGIC_TICK_INTERVAL sim ticks
+	# the conductor advances a strategic round — bot commanders take one action
+	# and the war produces / migrates / flips. Tick-COUNTED off _sim_tick (the
+	# lockstep clock), so it is identical on every client (this REPLACES the old
+	# wall-clock periodic tick, which summed delta and could drift between peers).
+	# Gated off while an overlay owns the screen (the sim is already paused then).
+	if not _overlay_active() and _sim_tick % StrategicConductor.STRATEGIC_TICK_INTERVAL == 0:
+		StrategicConductor.advance_strategic_round(1, "realtime")
 
 	# Expire any active speed boost whose burn window has elapsed. Used by
 	# the Heavy Fighter Dive Boost and the enemy Frigate Phantom Veil — both
