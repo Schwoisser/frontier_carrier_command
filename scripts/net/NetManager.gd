@@ -51,11 +51,28 @@ const TEAM_AI := 1  # in coop, the AI enemy sits on this team slot
 # v1 multiplayer is a single tactical battle, so a small map is plenty.
 const MATCH_MAP_SIZE := 18
 
+# Reserved high id range for VIRTUAL bot peer_ids (multi-commander campaign — M1).
+# Bots get `BOT_PEER_BASE + deterministic_index` so every client computes the
+# IDENTICAL bot id set from the shared seat array — no entropy, no per-client
+# divergence. Real ENet peer_ids are small positive ints (1 = host), so the gap
+# guarantees bot ids never collide with humans.
+const BOT_PEER_BASE := 1_000_000
+
 # ── State ─────────────────────────────────────────────────────────────────────
 var local_peer_id: int = 0      # multiplayer.get_unique_id() once connected; 0 single-player
 var match_seed: int = 0
 var match_mode: String = ""     # "1v1" | "2v2" | "4v4" | "coop"
 var players: Array = []         # authoritative on host: {peer_id, team, name} dicts
+# Host-chosen bot fill per team (multi-commander — M1). After teams are finalized,
+# _finalize_seats appends bot seats to bring each team up to its per_team capacity
+# (and at least bots_per_team where humans fall short). Set via set_bots_per_team.
+var bots_per_team: int = 0
+# Finalized seat array broadcast at match start — Array of:
+#   { peer_id, side, team, is_bot, name }
+# Produced by _finalize_seats; consumed by start_multi_commander_campaign. Humans
+# come first (join order), bots appended with virtual ids. Authoritative on host;
+# clients receive it verbatim in _begin_match.
+var seats: Array = []
 
 var _active: bool = false
 var _is_host: bool = false
@@ -165,6 +182,8 @@ func leave() -> void:
 	_ready_set = {}
 	match_mode = ""
 	match_seed = 0
+	seats = []
+	bots_per_team = 0
 	if was_active:
 		match_ended.emit()
 	lobby_changed.emit()
@@ -290,45 +309,45 @@ func start_match() -> void:
 	# so all clients generate identically thereafter.
 	match_seed = _generate_seed()
 	_finalize_teams()
-	# Broadcast begin to clients, then begin locally.
-	_begin_match.rpc(match_seed, players)
-	_begin_local(match_seed, players)
+	_finalize_seats()
+	# Broadcast begin to clients, then begin locally. The finalized seat array is
+	# the authoritative match input — clients consume it verbatim.
+	_begin_match.rpc(match_seed, players, seats)
+	_begin_local(match_seed, players, seats)
 
 
-# Host → clients: the finalized seed + roster; begin the match.
+# Host-chosen bot fill per team. Clamped to a sane range; clients don't call this
+# (the host owns the seat array and broadcasts it). Lobby steppers drive it.
+func set_bots_per_team(n: int) -> void:
+	bots_per_team = clampi(n, 0, MAX_CLIENTS)
+	lobby_changed.emit()
+
+
+# Host → clients: the finalized seed + roster + seat array; begin the match.
 @rpc("authority", "call_remote", "reliable")
-func _begin_match(seed: int, roster: Array) -> void:
+func _begin_match(seed: int, roster: Array, seat_arr: Array) -> void:
 	match_seed = seed
 	players = roster
-	_begin_local(seed, roster)
+	seats = seat_arr
+	_begin_local(seed, roster, seat_arr)
 
 
-# Shared begin path (host + clients): populate the GameManager player registry,
-# emit match_started, and hand off to the tactical view via Main.
-func _begin_local(seed: int, roster: Array) -> void:
+# Shared begin path (host + clients): boot the multi-commander campaign from the
+# shared seat array, emit match_started, and hand off to the tactical view via Main.
+func _begin_local(seed: int, roster: Array, seat_arr: Array) -> void:
 	match_seed = seed
 	players = roster
+	seats = seat_arr
 
-	# All peers build the IDENTICAL sector map from the shared match seed
-	# (SectorMapGenerator is deterministic) — the world MUST be byte-identical
-	# across clients for lockstep. Without this the tactical view boots into an
-	# empty WarStateManager and MissionGenerator fails in _ready. new_campaign also
-	# parks the carrier in the HQ sector with no designated mission (ambient), which
-	# is the correct skirmish start. Runs before the registry bridge below because
-	# new_campaign resets GameManager's flat (local-player) fields but leaves
-	# local_peer_id and the players registry untouched.
-	GameManager.new_campaign(MATCH_MAP_SIZE, seed)
-
-	# Bridge into GameManager's per-peer registry (Agent #4). Single-player call
-	# sites read the flat GameManager fields; networked code resolves per-peer via
-	# GameManager.player(pid).
+	# All peers build the IDENTICAL sector map + commander registry from the shared
+	# match seed and seat array (SectorMapGenerator + the SimRandom placement picks
+	# are deterministic) — the world MUST be byte-identical across clients for
+	# lockstep. start_multi_commander_campaign resets the local human's flat fields,
+	# populates a PlayerState per seat (humans + bots, both sides), and places each
+	# commander on a side-appropriate starting sector. Sets local_peer_id first so
+	# the boot can mirror the local human's commander into the flat fields.
 	GameManager.local_peer_id = local_peer_id
-	for p in roster:
-		var pid := int(p["peer_id"])
-		var ps := GameManager.player(pid)
-		ps.peer_id = pid
-		ps.team = int(p["team"])
-		ps.display_name = String(p["name"])
+	GameManager.start_multi_commander_campaign(MATCH_MAP_SIZE, seed, seat_arr)
 
 	match_started.emit(seed, roster)
 
@@ -374,6 +393,54 @@ func _finalize_teams() -> void:
 					assigned = t
 			counts[assigned] = int(counts[assigned]) + 1
 		p["team"] = assigned
+
+
+# Build the finalized seat array (multi-commander — M1). Runs AFTER _finalize_teams
+# so each human carries its team. Two sides only: side == team (friendly side 0 /
+# enemy side 1; coop humans on team 0, the enemy side 1 is all bots). Humans come
+# first (join order), then bot seats are appended with deterministic virtual ids
+# (BOT_PEER_BASE + running index) to fill each team up to its per_team capacity
+# (bounded by the host-chosen bots_per_team). Every client receives this verbatim,
+# so the bot id set is identical across all peers.
+func _finalize_seats() -> void:
+	seats = []
+	var cfg: Dictionary = MODE_TEAMS.get(match_mode, MODE_TEAMS["1v1"])
+	var per_team: int = int(cfg["per_team"])
+
+	# Humans first, in roster (join) order — preserves the readable host-first slot.
+	var human_on_team := {0: 0, 1: 0}
+	for p in players:
+		var team: int = int(p["team"])
+		seats.append({
+			"peer_id": int(p["peer_id"]),
+			"side": team,
+			"team": team,
+			"is_bot": false,
+			"name": String(p["name"]),
+		})
+		human_on_team[team] = int(human_on_team.get(team, 0)) + 1
+
+	# Bot fill. Deterministic virtual ids count up from BOT_PEER_BASE across both
+	# teams so the set is stable for every client. In coop the enemy side (team 1)
+	# has no humans, so it fills entirely from bots_per_team.
+	var bot_idx := 0
+	for team in [0, 1]:
+		if match_mode == "coop" and team == 0:
+			continue  # coop friendly side is humans-only; no bot fill
+		var want: int = bots_per_team
+		if match_mode != "coop":
+			# Two-team modes: don't exceed the mode's per_team capacity.
+			want = mini(bots_per_team, per_team - int(human_on_team.get(team, 0)))
+		want = maxi(0, want)
+		for _i in want:
+			seats.append({
+				"peer_id": BOT_PEER_BASE + bot_idx,
+				"side": team,
+				"team": team,
+				"is_bot": true,
+				"name": "BOT %d" % (bot_idx + 1),
+			})
+			bot_idx += 1
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

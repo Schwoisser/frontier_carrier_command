@@ -9,7 +9,7 @@ extends Node
 # LOBBY (multiplayer Phase 1 — Agent #1) is the networked pre-match screen; the
 # match itself loads the SAME TACTICAL scene (not a fork). MENU/TACTICAL flow is
 # unchanged for single-player.
-enum State { MENU, TACTICAL, LOBBY }
+enum State { MENU, TACTICAL, LOBBY, MATCH_SETUP }
 var state: State = State.MENU
 
 # ---------------------------------------------------------------------------
@@ -32,6 +32,7 @@ var carrier_class: CarrierClass = CarrierClass.ESCORT
 # sync a peer's PlayerState with the flat fields. In single-player local_peer_id
 # is 0 and nothing changes.
 const PlayerStateScript = preload("res://scripts/net/PlayerState.gd")
+const SimRand = preload("res://scripts/net/SimRandom.gd")
 
 var local_peer_id: int = 0
 var players: Dictionary = {}   # peer_id (int) -> PlayerState
@@ -232,6 +233,25 @@ func enemy_commanders() -> Array:
 
 func new_campaign(sector_count: int, seed_val: int) -> void:
 	WarStateManager.start_campaign(sector_count, seed_val)
+	_reset_local_to_fresh_campaign(seed_val)
+	# Persistent-hub flow: carrier starts in the HQ sector.
+	current_sector_idx = WarStateManager.hq_index()
+	WarStateManager.set_current_sector(current_sector_idx)
+	WarStateManager.periodic_tick_elapsed = 0.0
+	# Persistent-hub flow: the campaign begins in the tactical view (the HQ
+	# sector), not the retired BaseScreen.
+	state = State.TACTICAL
+	print("[GameMgr] Campaign started. %d wings, %d bay slots used / %d total." % [
+		wings.size(), _bays_used(), carrier_bay_count()
+	])
+
+
+# Reset GameManager's flat (local-player) fields to a fresh-campaign baseline and
+# generate a starting wing roster. Factored out of new_campaign so the
+# multi-commander boot can reuse it for the local human while populating the rest
+# of the commander registry separately. Does NOT touch WarStateManager or
+# current_sector_idx — the caller owns campaign/sector setup.
+func _reset_local_to_fresh_campaign(seed_val: int) -> void:
 	carrier_class      = CarrierClass.ESCORT
 	carrier_hull_pct   = 1.0
 	missions_succeeded = 0
@@ -242,21 +262,135 @@ func new_campaign(sector_count: int, seed_val: int) -> void:
 	munitions       = 1.0
 	owned_mods.clear()
 	owned_variants.clear()
-	# Persistent-hub flow: carrier starts in the HQ sector.
-	current_sector_idx      = WarStateManager.hq_index()
 	designated_mission      = null
 	designated_target_idx   = -1
 	designated_mission_type = 0
 	drydock_in_progress     = false
-	WarStateManager.set_current_sector(current_sector_idx)
-	WarStateManager.periodic_tick_elapsed = 0.0
-	# Persistent-hub flow: the campaign begins in the tactical view (the HQ
-	# sector), not the retired BaseScreen.
-	state           = State.TACTICAL
 	_generate_starting_wings(seed_val)
-	print("[GameMgr] Campaign started. %d wings, %d bay slots used / %d total." % [
-		wings.size(), _bays_used(), carrier_bay_count()
+
+
+# ---------------------------------------------------------------------------
+# Multi-commander campaign boot (M1)
+# ---------------------------------------------------------------------------
+# Unified SP/MP entry. `seats` is the shared seat array produced by both the SP
+# match-setup screen and the MP lobby/NetManager — an Array of Dictionaries:
+#
+#   { peer_id: int, side: int, team: int, is_bot: bool, name: String }
+#
+# Two sides only: side 0 == friendly (team 0), side 1 == enemy (team 1). One
+# seat is the local human (peer_id == GameManager.local_peer_id, is_bot false).
+#
+# Boots the war map, resets the local human exactly as new_campaign does, then
+# populates a PlayerState per seat: side/team/is_bot/commander_id/display_name,
+# reset_defaults, a per-commander starting roster (seeded seed ^ peer_id so each
+# is distinct-but-deterministic), and a DETERMINISTIC starting sector pick
+# (SimRandom keyed on seed + peer_id; never bare randi()). Friendly commanders
+# anchor near hq_index(), enemy near enemy_origin_index(); a 2nd commander on a
+# side goes to the highest-strategic_value same-side sector within 2 hops.
+func start_multi_commander_campaign(sector_count: int, seed_val: int, seats: Array) -> void:
+	WarStateManager.start_campaign(sector_count, seed_val)
+	_reset_local_to_fresh_campaign(seed_val)
+	WarStateManager.periodic_tick_elapsed = 0.0
+	state = State.TACTICAL
+
+	# Per-side anchor + the placement candidates each side draws from.
+	var hq_idx: int = WarStateManager.hq_index()
+	var origin_idx: int = WarStateManager.enemy_origin_index()
+	# Track how many commanders each side has already placed, so the 2nd+ on a
+	# side spreads to a nearby high-value sector instead of stacking on the anchor.
+	var placed_on_side := {0: 0, 1: 0}
+
+	for seat: Dictionary in seats:
+		var pid: int = int(seat.get("peer_id", 0))
+		var side: int = int(seat.get("side", 0))
+		var team: int = int(seat.get("team", side))
+		var is_bot: bool = bool(seat.get("is_bot", false))
+		var nm: String = String(seat.get("name", "CMDR %d" % pid))
+
+		var ps: PlayerState = player(pid)
+		ps.reset_defaults()
+		ps.peer_id       = pid
+		ps.side          = side
+		ps.team          = team
+		ps.is_bot        = is_bot
+		ps.commander_id  = pid
+		ps.display_name  = nm
+
+		# Each commander flies a distinct-but-deterministic starting roster. Salt
+		# the per-campaign seed with the (virtual) peer_id so every roster differs
+		# yet replays identically across clients.
+		ps.wings = _build_starting_wings(seed_val ^ pid)
+		_assign_default_loadout(ps)
+
+		# Deterministic starting-sector pick: anchor for the first commander on a
+		# side, then a nearby high-value same-side sector for the next.
+		var anchor: int = hq_idx if side == 0 else origin_idx
+		var rank: int = int(placed_on_side[side])
+		var start_idx: int = _pick_commander_start_sector(side, anchor, rank, seed_val, pid)
+		ps.current_sector_idx = start_idx
+		placed_on_side[side] = rank + 1
+
+		# Mirror the local human's commander into the canonical flat fields.
+		if pid == local_peer_id and not is_bot:
+			wings                 = ps.wings
+			deployed_wing_indices = ps.deployed_wing_indices
+			reserve_wing_indices  = ps.reserve_wing_indices
+			current_sector_idx    = start_idx
+
+	# The local human's sector drives the persistent hub's occupied-sector mirror.
+	WarStateManager.set_current_sector(current_sector_idx)
+	print("[GameMgr] Multi-commander campaign started — %d sectors, %d commanders (seed %d)." % [
+		sector_count, seats.size(), seed_val
 	])
+
+
+# Deterministic same-side starting-sector pick. The first commander on a side
+# (rank 0) takes its anchor (HQ / enemy origin). Each subsequent commander takes
+# the highest-strategic_value same-side sector within 2 hops of the anchor,
+# excluding already-claimed picks; ties (and an empty candidate set) break
+# deterministically via SimRandom keyed on (seed, peer_id). Falls back to the
+# anchor when no distinct candidate exists.
+func _pick_commander_start_sector(side: int, anchor: int, rank: int,
+		seed_val: int, pid: int) -> int:
+	if rank == 0:
+		return anchor
+	var sectors: Array = WarStateManager.sectors
+	if anchor < 0 or anchor >= sectors.size():
+		return maxi(0, anchor)
+	var want_control: int = (SectorData.SectorControl.FRIENDLY if side == 0
+			else SectorData.SectorControl.ENEMY)
+	# Gather same-side sectors within 2 hops of the anchor (BFS depth 2).
+	var candidates: Array = []
+	var visited := {anchor: true}
+	var frontier: Array = [anchor]
+	for _depth in 2:
+		var next_frontier: Array = []
+		for idx: int in frontier:
+			var s: SectorData = sectors[idx]
+			for nb: int in s.adjacent_indices:
+				if visited.has(nb):
+					continue
+				visited[nb] = true
+				next_frontier.append(nb)
+				if int(sectors[nb].control) == want_control:
+					candidates.append(nb)
+		frontier = next_frontier
+	if candidates.is_empty():
+		return anchor
+	# Highest strategic_value wins; SimRandom tiebreak keyed on (seed, pid).
+	var best: int = candidates[0]
+	var best_sv: int = int(sectors[best].strategic_value)
+	for idx: int in candidates:
+		var sv: int = int(sectors[idx].strategic_value)
+		if sv > best_sv:
+			best = idx
+			best_sv = sv
+		elif sv == best_sv and idx != best:
+			# Deterministic tiebreak — prefer the candidate the keyed roll points at.
+			if SimRand.chance(SimRand.mix([seed_val, pid, idx]), 0.5):
+				best = idx
+				best_sv = sv
+	return best
 
 
 # ---------------------------------------------------------------------------
@@ -470,7 +604,15 @@ func print_roster() -> void:
 # ---------------------------------------------------------------------------
 
 func _generate_starting_wings(seed_val: int) -> void:
-	wings.clear()
+	wings = _build_starting_wings(seed_val)
+
+
+# Build a fresh starting wing roster seeded from seed_val and return it, without
+# touching the flat `wings` field. Factored out of _generate_starting_wings so
+# the multi-commander boot can mint a distinct roster per commander (salting the
+# seed with the commander's peer_id) into a PlayerState.
+func _build_starting_wings(seed_val: int) -> Array:
+	var out: Array = []
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val ^ 0xDEADBEEF
 
@@ -500,7 +642,32 @@ func _generate_starting_wings(seed_val: int) -> void:
 		w.max_craft   = fixed
 
 		w.pilot = _new_pilot(rng, used_names, used_callsigns)
-		wings.append(w)
+		out.append(w)
+	return out
+
+
+# Pre-fill a commander's deploy set with all operational wings that fit in an
+# Escort Carrier's bay/escort budget — the per-PlayerState mirror of
+# set_default_loadout (which edits the flat fields for the local human).
+func _assign_default_loadout(ps: PlayerState) -> void:
+	ps.deployed_wing_indices = []
+	ps.reserve_wing_indices = []
+	var bays: int = CARRIER_STATS[CarrierClass.ESCORT]["bays"]
+	var escorts: int = CARRIER_STATS[CarrierClass.ESCORT]["escorts"]
+	var bays_used := 0
+	var escorts_used := 0
+	for i in ps.wings.size():
+		var w: WingData = ps.wings[i]
+		if not w.is_operational():
+			continue
+		if w.is_capital():
+			if escorts_used + w.escort_slots_used() <= escorts:
+				ps.deployed_wing_indices.append(i)
+				escorts_used += w.escort_slots_used()
+		else:
+			if bays_used + w.bay_slots_used() <= bays:
+				ps.deployed_wing_indices.append(i)
+				bays_used += w.bay_slots_used()
 
 
 func _new_pilot(rng: RandomNumberGenerator, used_names: Dictionary,

@@ -12,6 +12,9 @@ const SCENE_TACTICAL := "res://scenes/TacticalView.tscn"
 # Multiplayer pre-match lobby (Agent #1). Reached via go_to(State.LOBBY) from
 # MainMenu's MULTIPLAYER entry. The match itself loads SCENE_TACTICAL.
 const SCENE_LOBBY    := "res://scenes/LobbyScreen.tscn"
+# Single-player multi-commander match setup (campaign / skirmish). Picks map size,
+# seed, and per-side bot counts, then boots straight into SCENE_TACTICAL.
+const SCENE_MATCH_SETUP := "res://scenes/MatchSetup.tscn"
 
 # Fade durations
 const FADE_OUT := 0.12
@@ -52,9 +55,10 @@ func go_to(new_state: GameManager.State) -> void:
 
 func _finish_go_to(new_state: GameManager.State) -> void:
 	match new_state:
-		GameManager.State.MENU:     _load_screen(SCENE_MENU)
-		GameManager.State.TACTICAL: _load_screen(SCENE_TACTICAL)
-		GameManager.State.LOBBY:    _load_screen(SCENE_LOBBY)
+		GameManager.State.MENU:        _load_screen(SCENE_MENU)
+		GameManager.State.TACTICAL:    _load_screen(SCENE_TACTICAL)
+		GameManager.State.LOBBY:       _load_screen(SCENE_LOBBY)
+		GameManager.State.MATCH_SETUP: _load_screen(SCENE_MATCH_SETUP)
 
 
 func _load_screen(path: String) -> void:
