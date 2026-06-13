@@ -79,6 +79,10 @@ func _draw() -> void:
 			var b := _map_to_screen(sectors[j].position)
 			_draw_dashed(a, b, C_LANE, 1.5, 7.0, 5.0)
 
+	# NPC fleet formations — directional arrows along migration edges, drawn over
+	# the static jump lanes but under the sector blips (M5 legibility layer).
+	_draw_migration_formations(sectors)
+
 	# Active jump route — HQ → selected target, in accent green
 	_draw_active_route(sectors)
 
@@ -151,6 +155,10 @@ func _draw() -> void:
 		draw_string(ThemeDB.fallback_font,
 			sp + Vector2(BLIP_R + 4.0, 4.0),
 			s.sector_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+
+	# Commander markers — every human/bot carrier at its current sector, drawn
+	# on top of the hexes so co-located commanders read at a glance (M5).
+	_draw_commanders(sectors)
 
 	# Legend — bottom-left chrome box
 	_draw_legend(total_w, total_h)
@@ -414,6 +422,177 @@ func _draw_active_route(sectors: Array) -> void:
 		var a: Vector2 = _map_to_screen(sectors[path[i]].position)
 		var b: Vector2 = _map_to_screen(sectors[path[i + 1]].position)
 		_draw_dashed(a, b, route_col, 2.2, 8.0, 4.0)
+
+
+# ---------------------------------------------------------------------------
+# Migration formations (M5) — directional task-force arrows
+# ---------------------------------------------------------------------------
+
+# Per-size-class arrow weight: line width + arrowhead size scale with the task
+# force size so a LARGE column reads heavier than a lone SMALL frigate run.
+const _MIG_WIDTH  := {1: 1.6, 2: 2.6, 3: 3.6}
+const _MIG_HEAD   := {1: 5.0, 2: 7.0, 3: 9.0}
+
+# Draw a directional arrow along each active migration edge. Tinted by side
+# (friendly green / enemy red), sized by size_class, with a flowing dash that
+# travels in the migration direction (pulsed) so the player reads WHERE forces
+# are massing and WHICH WAY they flow. Reads at strategic zoom because the
+# arrowheads are anchored at the destination sector hex.
+func _draw_migration_formations(sectors: Array) -> void:
+	var events: Array = WarStateManager.migration_events
+	if events.is_empty():
+		return
+	for e: Dictionary in events:
+		var from_idx: int = int(e["from"])
+		var to_idx: int = int(e["to"])
+		if from_idx < 0 or from_idx >= sectors.size() or to_idx < 0 or to_idx >= sectors.size():
+			continue
+		var size_class: int = int(e.get("size_class", 1))
+		var side: int = int(e.get("side", 0))
+		var base_col: Color = C_FRIENDLY if side == 0 else C_ENEMY
+		var a := _map_to_screen(sectors[from_idx].position)
+		var b := _map_to_screen(sectors[to_idx].position)
+		_draw_formation_arrow(a, b, base_col, size_class)
+
+
+# A single task-force arrow from a → b. The shaft stops short of the destination
+# hex so the arrowhead lands on the hex rim; a short pulsed dash slides along
+# the shaft in the travel direction as a motion tell.
+func _draw_formation_arrow(a: Vector2, b: Vector2, col: Color, size_class: int) -> void:
+	var total := a.distance_to(b)
+	if total < 4.0:
+		return
+	var dir := (b - a) / total
+	var perp := Vector2(-dir.y, dir.x)
+	var width: float = _MIG_WIDTH.get(size_class, 1.6)
+	var head: float = _MIG_HEAD.get(size_class, 5.0)
+	# Stop the shaft a little short of both hex rims.
+	var start := a + dir * (BLIP_R + 2.0)
+	var tip := b - dir * (BLIP_R + 2.0)
+	var shaft_len := start.distance_to(tip)
+	if shaft_len < 2.0:
+		return
+
+	# Faint full shaft so the lane reads even between dash beats.
+	draw_line(start, tip, Color(col.r, col.g, col.b, 0.30), width)
+
+	# Flowing dash — a bright segment sliding from start toward the tip, driven
+	# by _pulse so the arrow visibly "moves" toward the destination.
+	var phase: float = fmod(_pulse / TAU, 1.0)
+	var dash_len: float = minf(shaft_len * 0.35, 22.0)
+	var d0: float = phase * (shaft_len + dash_len) - dash_len
+	var ds: float = clampf(d0, 0.0, shaft_len)
+	var de: float = clampf(d0 + dash_len, 0.0, shaft_len)
+	if de > ds:
+		draw_line(start + dir * ds, start + dir * de,
+			Color(col.r, col.g, col.b, 0.95), width)
+
+	# Solid arrowhead at the destination rim.
+	var back := tip - dir * head
+	var hpts := PackedVector2Array([tip, back + perp * (head * 0.6), back - perp * (head * 0.6)])
+	draw_colored_polygon(hpts, col)
+
+
+# ---------------------------------------------------------------------------
+# Commander markers (M5)
+# ---------------------------------------------------------------------------
+
+# Draw a marker for every commander (human or bot) at its current sector. Markers
+# are side-colored (friendly green / enemy red), carry a human (◇) or bot (□)
+# glyph, and the local human's marker pulses + gets a bright ring. Co-located
+# commanders fan out around the hex so a joint battle reads as a cluster.
+func _draw_commanders(sectors: Array) -> void:
+	var commanders: Array = _read_commanders()
+	if commanders.is_empty():
+		return
+	# Group by sector so co-located commanders fan out instead of stacking.
+	var by_sector: Dictionary = {}
+	for c: Dictionary in commanders:
+		var si: int = int(c.get("sector", -1))
+		if si < 0 or si >= sectors.size():
+			continue
+		if not by_sector.has(si):
+			by_sector[si] = []
+		by_sector[si].append(c)
+
+	for si: int in by_sector:
+		var here: Array = by_sector[si]
+		var center := _map_to_screen(sectors[si].position)
+		var n := here.size()
+		for k in n:
+			var c: Dictionary = here[k]
+			var off := Vector2.ZERO
+			if n > 1:
+				var ang: float = float(k) / float(n) * TAU - PI * 0.5
+				off = Vector2(cos(ang), sin(ang)) * (BLIP_R + 9.0)
+			_draw_commander_marker(center + off, c)
+
+
+func _draw_commander_marker(pos: Vector2, c: Dictionary) -> void:
+	var side: int = int(c.get("side", 0))
+	var is_bot: bool = bool(c.get("is_bot", false))
+	var is_local: bool = bool(c.get("is_local", false))
+	var col: Color = C_FRIENDLY if side == 0 else C_ENEMY
+	var r := 5.0
+
+	# Small backing disc so the glyph reads over a busy hex.
+	draw_circle(pos, r + 1.5, C_BG)
+
+	if is_bot:
+		# Bot — square chassis.
+		var sq := r * 0.8
+		var box := PackedVector2Array([
+			pos + Vector2(-sq, -sq), pos + Vector2(sq, -sq),
+			pos + Vector2(sq, sq), pos + Vector2(-sq, sq), pos + Vector2(-sq, -sq)])
+		draw_polyline(box, col, 1.5)
+	else:
+		# Human — diamond chassis.
+		var dpts := PackedVector2Array([
+			pos + Vector2(0, -r), pos + Vector2(r, 0),
+			pos + Vector2(0, r), pos + Vector2(-r, 0), pos + Vector2(0, -r)])
+		draw_polyline(dpts, col, 1.5)
+
+	# Centre dot — the carrier hull.
+	draw_circle(pos, 1.6, col)
+
+	# Local human — bright pulsing ring so "that's me" reads instantly.
+	if is_local:
+		var pulse: float = 0.55 + abs(sin(_pulse)) * 0.45
+		draw_arc(pos, r + 4.0, 0.0, TAU, 18,
+			Color(C_SELECTED.r, C_SELECTED.g, C_SELECTED.b, pulse), 1.4)
+
+
+# Read the commander roster defensively. When the M0 commander registry is live
+# (GameManager.commanders()), use it; otherwise synthesize a single local human
+# commander from the flat GameManager fields so the map still reads correctly in
+# the single-commander campaign. Each entry: {sector, side, is_bot, is_local}.
+func _read_commanders() -> Array:
+	if GameManager.has_method("commanders"):
+		var raw: Array = GameManager.commanders()
+		var out: Array = []
+		for ps in raw:
+			out.append({
+				"sector": _cmd_field(ps, "current_sector_idx", -1),
+				"side": _cmd_field(ps, "side", 0),
+				"is_bot": _cmd_field(ps, "is_bot", false),
+				"is_local": int(_cmd_field(ps, "peer_id", -1)) == GameManager.local_peer_id,
+			})
+		return out
+	# Fallback — single local human commander mirrored from the flat fields.
+	return [{
+		"sector": GameManager.current_sector_idx,
+		"side": 0,
+		"is_bot": false,
+		"is_local": true,
+	}]
+
+
+# Read a property off a PlayerState-like object, tolerating absent fields (the
+# pre-M0 PlayerState has no side/current_sector_idx/is_bot).
+func _cmd_field(ps: Object, field: String, fallback: Variant) -> Variant:
+	if ps != null and field in ps:
+		return ps.get(field)
+	return fallback
 
 
 # Bottom-left legend chrome box — C_PANEL fill, header-band title, control
