@@ -23,8 +23,13 @@ var display_name: String = ""
 # GameManager fields stay the canonical mirror of THEIR commander (see
 # push_local_to_state / pull_state_to_local). For bots and remote humans this is
 # the only store.
+#
+# A bot commander's carrier+wings are flown in a live battle by the deterministic
+# TacticalBotController (scripts/sim/TacticalBotController.gd) inside the lockstep
+# barrier — every client computes the same commands; abstract off-screen missions
+# resolve via AbstractCombat. Humans leave is_bot false.
 var side: int = 0             # 0 == FRIENDLY side, 1 == ENEMY side (SectorControl semantics)
-var is_bot: bool = false      # bot commander (driven by BotCommander) vs human
+var is_bot: bool = false      # bot commander (driven by BotCommander / TacticalBotController) vs human
 var commander_id: int = 0     # stable id for SimRandom keying; mirrors peer_id (virtual for bots)
 
 # Position + objective on the shared strategic war map. Mirror of the human's

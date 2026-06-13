@@ -10,6 +10,7 @@ const SimRand = preload("res://scripts/net/SimRandom.gd")
 # global_script_class_cache may not be regenerated. See docs/conventions.md.
 const BattleSpecScript = preload("res://scripts/net/BattleSpec.gd")
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
+const TacticalBotControllerScript = preload("res://scripts/sim/TacticalBotController.gd")
 
 # =============================================================================
 #  TacticalView — real-time RTS combat layer
@@ -1609,6 +1610,14 @@ func _sim_step() -> void:
 			unit.splits_until = -1.0
 			unit.speed_mul = 1.0
 			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
+
+	# Bot-commander decision pass (M4 first slice). Runs BEFORE the movement loops
+	# so the orders/launches a bot issues this tick take effect this tick. Commands
+	# are applied DIRECTLY via _apply_command — NOT submit() — because every
+	# lockstep peer runs this identically inside the barrier; broadcasting would
+	# double-apply. Cadence is gated purely on _sim_tick (deterministic).
+	if TacticalBotControllerScript.should_decide(_sim_tick):
+		_run_bot_controllers()
 
 	_perf_begin("ai_friendly")
 	for unit: TUnit in _units.values():
@@ -10657,6 +10666,45 @@ func compute_state_hash() -> int:
 			int(round(u.facing * 1000.0)),
 		])
 	return h
+
+
+# ---------------------------------------------------------------------------
+# Bot-commander controller pass (M4 first slice)
+# ---------------------------------------------------------------------------
+#
+# Drives every bot-owned carrier+wings by emitting the SAME CommandData a human
+# issues, applied DIRECTLY via _apply_command (deterministic — see the pass in
+# _sim_step and the module header in scripts/sim/TacticalBotController.gd).
+
+# Owner peer_ids whose commander is a bot (GameManager.players[owner].is_bot).
+# Derived purely from the synchronized commander registry — identical on every
+# lockstep peer. Empty in current SP (no bots) so the pass is a no-op.
+func _bot_owner_ids() -> Array:
+	var out: Array = []
+	for pid in GameManager.players:
+		var ps = GameManager.players[pid]
+		if ps != null and ps.is_bot:
+			out.append(int(pid))
+	return out
+
+
+# Fog-FREE nearest-enemy lookup for bot vision. Wraps _nearest_in_range, which
+# uses _bucket_nearest(..., fog_visible=false) — sim-canonical, identical on
+# every client (NOT the human's render fog _visible_enemy_ids). target_team is
+# the team the bot wants to find (its enemy side).
+func _bot_nearest_enemy(from: Vector2, target_team: int, max_dist: float) -> TUnit:
+	return _nearest_in_range(from, target_team, max_dist)
+
+
+func _run_bot_controllers() -> void:
+	var owners: Array = _bot_owner_ids()
+	if owners.is_empty():
+		return
+	var seed_val: int = NetManager.match_seed if NetManager != null else 0
+	var cmds: Array = TacticalBotControllerScript.decide(
+		_units, owners, _sim_tick, seed_val, Callable(self, "_bot_nearest_enemy"))
+	for cmd in cmds:
+		_apply_command(cmd)
 
 
 # Executes a command's mutation. MUST be the only place these mutations happen,

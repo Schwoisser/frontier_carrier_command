@@ -38,6 +38,7 @@ func _ready() -> void:
 		load("res://tests/unit/TestMatchSetup.gd").new(),
 		load("res://tests/unit/TestMultiCarrierBattle.gd").new(),
 		load("res://tests/unit/TestStrategicConductor.gd").new(),
+		load("res://tests/unit/TestTacticalBotController.gd").new(),
 	]
 
 	print("\n========== FRONTIER CARRIER COMMAND — TEST RUN ==========")
