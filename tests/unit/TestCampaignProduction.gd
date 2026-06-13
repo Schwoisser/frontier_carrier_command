@@ -20,7 +20,7 @@ func run() -> void:
 	_test_production_debit_preserves_credit()
 	_test_apply_production_debit_invalid_idx()
 	_test_migration_pulls_frigate_to_front()
-	_test_migration_only_frigates()
+	_test_migration_capital_flow_to_contested()
 	_test_migration_ceiling_blocks_overflow()
 	_test_migration_contested_allows_2x_overflow()
 	_test_apply_mission_kills_decrements()
@@ -242,8 +242,11 @@ func _test_migration_pulls_frigate_to_front() -> void:
 	w.free()
 
 
-func _test_migration_only_frigates() -> void:
-	# Donor has destroyers/cruisers but no frigates — nothing should transfer.
+func _test_migration_capital_flow_to_contested() -> void:
+	# Donor has destroyers/cruisers but no frigates. The frigate pass sends nothing
+	# (none available), but the independent CAPITAL flow sends one capital — cheapest
+	# class first (destroyer before cruiser) — to the contested neighbour. See
+	# docs/strategic-layer.md § Migration → "Capital flow … contested neighbour (always)".
 	var w: Node = _new_war()
 	var donor := _new_sector(3, SectorData.SectorControl.FRIENDLY)
 	donor.friendly_fleet = {"frigates": 0, "destroyers": 2, "cruisers": 1, "support_carriers": 0, "carriers": 0}
@@ -253,10 +256,10 @@ func _test_migration_only_frigates() -> void:
 	target.adjacent_indices = [0]
 	w.sectors = [donor, target]
 	w._migrate_to_front()
-	eq("donor destroyers untouched", int(donor.friendly_fleet["destroyers"]), 2)
-	eq("donor cruisers untouched",   int(donor.friendly_fleet["cruisers"]),   1)
-	eq("target nothing migrated",    int(target.friendly_fleet["frigates"]),  0)
-	eq("target destroyers stay 0",   int(target.friendly_fleet["destroyers"]), 0)
+	eq("donor sent 1 destroyer (cheapest capital first)", int(donor.friendly_fleet["destroyers"]), 1)
+	eq("donor cruisers untouched (destroyer sent first)", int(donor.friendly_fleet["cruisers"]),   1)
+	eq("no frigate migrated (none to send)",              int(target.friendly_fleet["frigates"]),  0)
+	eq("target received 1 destroyer",                     int(target.friendly_fleet["destroyers"]), 1)
 	w.free()
 
 

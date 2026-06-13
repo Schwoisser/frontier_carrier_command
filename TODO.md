@@ -2,18 +2,17 @@
 
 Running list of unfinished tasks. Grouped by what's blocking them. The big active
 effort is the **multi-commander campaign** (unify SP/MP: two sides, N commanders
-each, humans + bots fill slots) on branch `feature/multi-commander`. Plan:
+each, humans + bots fill slots), now merged to `main`. Plan:
 `~/.claude/plans/stateless-whistling-clock.md`.
 
 ## Status snapshot (multi-commander campaign)
 
-Done + headlessly tested on `feature/multi-commander`: M0 foundations, M1
+Done + headlessly tested (all on `main`): M0 foundations, M1
 match-setup (N-vs-N + bot fill), M2 multi-carrier tactical battle, M4-prep
 (bot mission AI + abstract combat), M5 (NPC formations + war-map UI), M3
 (strategic round loop + co-location handoff), M6a (SaveManager v11 persists the
 commander registry), M6b (strategic state hash), and the real-time lockstep
-strategic clock. Full test suite green **except** the pre-existing
-`CampaignProduction` failure (see Known issues).
+strategic clock. **Full test suite green (no known failures).**
 
 ---
 
@@ -60,10 +59,13 @@ strategic clock. Full test suite green **except** the pre-existing
 
 ## Known issues / cleanup
 
-- [ ] **Pre-existing test failure:** `TestCampaignProduction._test_migration_only_frigates`
-      (2 asserts) — fails on pristine `main` too, predates this effort. Not a regression.
-- [ ] `WarStateManager.start_campaign` does not reset `war_tick_count` — latent
-      determinism quirk (tests reset it manually). Consider resetting it there.
+- [x] ~~**Pre-existing test failure:** `TestCampaignProduction._test_migration_only_frigates`.~~
+      Resolved: it was a **stale test** asserting pre-capital-flow behavior, not a code
+      bug. Rewritten as `_test_migration_capital_flow_to_contested` to match the
+      documented capital-flow migration (donor sends cheapest capital to a contested
+      neighbour). Suite now fully green.
+- [x] ~~`WarStateManager.start_campaign` does not reset `war_tick_count`.~~ Now resets
+      it to 0 in `start_campaign` (determinism: bot/SimRandom keys fold on the tick).
 - [ ] Remove the F10 `_debug_start_test_battle` hook in `TacticalView` once the
       conductor-driven co-located battle is verified live.
 

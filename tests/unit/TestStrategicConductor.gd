@@ -26,8 +26,7 @@ func run() -> void:
 
 # ── Setup: fresh seeded war state + 1 human, 1 friendly bot, 1 enemy bot ──────
 func _setup(seed_v: int) -> void:
-	WarStateManager.start_campaign(18, seed_v)
-	WarStateManager.war_tick_count = 0   # a fresh campaign starts at tick 0 (start_campaign doesn't reset it)
+	WarStateManager.start_campaign(18, seed_v)   # resets war_tick_count to 0
 	WarStateManager.set_occupied_sectors([])
 	GameManager.players.clear()
 	GameManager.local_peer_id = 0

@@ -109,6 +109,7 @@ func start_campaign(size: int, seed_val: int) -> void:
 	campaign_size = size
 	campaign_seed = seed_val
 	sectors = SectorMapGenerator.generate(size, seed_val)
+	war_tick_count = 0   # a fresh campaign always starts at tick 0 (determinism: bot/SimRandom keys fold on it)
 	supply_credit = 0.0
 	intel_reveal.clear()
 	migration_events.clear()
