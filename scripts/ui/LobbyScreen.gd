@@ -26,6 +26,9 @@ var _name_edit: LineEdit
 var _addr_edit: LineEdit
 var _port_edit: LineEdit
 var _mode_pick: OptionButton
+var _bots_minus_btn: Button
+var _bots_plus_btn: Button
+var _bots_lbl: Label
 var _host_btn: Button
 var _join_btn: Button
 var _leave_btn: Button
@@ -97,6 +100,23 @@ func _build_ui() -> void:
 		_mode_pick.add_item(m)
 	_mode_pick.custom_minimum_size = Vector2(110, 32)
 	conn.add_child(_mode_pick)
+
+	# ── Bot fill stepper (host-only): bots added per team to fill the match ──
+	conn.add_child(_make_label("BOTS / TEAM"))
+	_bots_minus_btn = _make_button("−")
+	_bots_minus_btn.custom_minimum_size = Vector2(36, 32)
+	_bots_minus_btn.pressed.connect(_on_bots_step.bind(-1))
+	conn.add_child(_bots_minus_btn)
+
+	_bots_lbl = _make_label("0")
+	_bots_lbl.custom_minimum_size = Vector2(28, 32)
+	_bots_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	conn.add_child(_bots_lbl)
+
+	_bots_plus_btn = _make_button("+")
+	_bots_plus_btn.custom_minimum_size = Vector2(36, 32)
+	_bots_plus_btn.pressed.connect(_on_bots_step.bind(1))
+	conn.add_child(_bots_plus_btn)
 
 	# ── Action row: HOST / JOIN / LEAVE ──
 	var actions := HBoxContainer.new()
@@ -228,6 +248,15 @@ func _on_start() -> void:
 	NetManager.start_match()
 
 
+func _on_bots_step(delta: int) -> void:
+	# Host-only: adjust the per-team bot fill. NetManager clamps + rebroadcasts.
+	if not NetManager.is_host():
+		return
+	NetManager.set_bots_per_team(NetManager.bots_per_team + delta)
+	SoundManager.ui_click()
+	_refresh()
+
+
 func _on_peer_dropped(peer_id: int) -> void:
 	_status_lbl.text = "PEER %d DROPPED" % peer_id
 	_status_lbl.add_theme_color_override("font_color", C_DANGER)
@@ -256,6 +285,13 @@ func _refresh() -> void:
 	_ready_btn.disabled = not active
 	_start_btn.disabled = not (active and host)
 	_ready_btn.text = "UNREADY" if _local_ready else "READY"
+
+	# Bot-fill stepper is host-only (the host owns the seat array). It stays
+	# adjustable in the lobby (before start) but freezes for non-hosts.
+	var can_set_bots := active and host
+	_bots_minus_btn.disabled = not can_set_bots
+	_bots_plus_btn.disabled = not can_set_bots
+	_bots_lbl.text = str(NetManager.bots_per_team)
 
 	if active:
 		if host:
