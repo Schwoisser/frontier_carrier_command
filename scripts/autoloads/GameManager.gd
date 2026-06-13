@@ -160,6 +160,11 @@ func push_local_to_state(pid: int = local_peer_id) -> void:
 	ps.reserve_wing_indices  = reserve_wing_indices
 	ps.owned_mods            = owned_mods
 	ps.owned_variants        = owned_variants
+	# Strategic-map position + designation (multi-commander — M0). The flat
+	# fields are canonical for the local commander; mirror them into the registry.
+	ps.current_sector_idx       = current_sector_idx
+	ps.designated_target_idx    = designated_target_idx
+	ps.designated_mission_type  = designated_mission_type
 
 
 # Inverse of push_local_to_state — copy the PlayerState scalars/refs back INTO
@@ -181,6 +186,44 @@ func pull_state_to_local(pid: int = local_peer_id) -> void:
 	reserve_wing_indices  = ps.reserve_wing_indices
 	owned_mods            = ps.owned_mods
 	owned_variants        = ps.owned_variants
+	current_sector_idx       = ps.current_sector_idx
+	designated_target_idx    = ps.designated_target_idx
+	designated_mission_type  = ps.designated_mission_type
+
+
+# ---------------------------------------------------------------------------
+# Commander registry queries (multi-commander campaign — M0)
+# ---------------------------------------------------------------------------
+# All registered commanders (humans + bots, both sides). In single-player with
+# no match setup the registry may hold only the implicit local commander (or be
+# empty, in which case callers fall back to the flat fields).
+func commanders() -> Array:
+	return players.values()
+
+
+# Commanders currently occupying a given strategic sector.
+func commanders_in_sector(idx: int) -> Array:
+	var out: Array = []
+	for ps in players.values():
+		if ps.current_sector_idx == idx:
+			out.append(ps)
+	return out
+
+
+func friendly_commanders() -> Array:
+	var out: Array = []
+	for ps in players.values():
+		if ps.side == 0:
+			out.append(ps)
+	return out
+
+
+func enemy_commanders() -> Array:
+	var out: Array = []
+	for ps in players.values():
+		if ps.side == 1:
+			out.append(ps)
+	return out
 
 
 # ---------------------------------------------------------------------------

@@ -683,7 +683,16 @@ var _next_id := 0
 # negative indices starting at -2 so leader/follower grouping (_wing_craft)
 # can find them while _finish's `wing_idx >= 0` filter still excludes them.
 var _enemy_next_wing_idx := -2
+# Carrier identity (multi-commander campaign — M0).
+# `_carrier_id` is the LOCAL human's carrier — the camera / HUD / selection /
+# waypoint anchor for THIS client. It is retained as the single-carrier alias
+# during the M0→M2 migration; every read site today refers to the local carrier,
+# which is correct while only one carrier spawns. `_carrier_by_owner` maps every
+# commander's owner_peer_id → its carrier unit id, so M2's multi-carrier spawn
+# can look up any commander's carrier; in single-player it holds exactly one
+# entry equal to `_carrier_id`. Both are assigned together at spawn (one site).
 var _carrier_id      := -1
+var _carrier_by_owner: Dictionary = {}   # owner_peer_id (int) -> carrier unit id (int)
 var _carrier_prev_hull := 1.0   # previous-frame hull, used to detect new damage
 var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications
 var _primary_id      := -1
@@ -4515,6 +4524,13 @@ func _unload_sector() -> void:
 	for u: TUnit in _units.values():
 		if u.is_wing:
 			_register_wing_craft(u)
+	# Rebuild the owner→carrier map from surviving carriers (multi-commander — M0).
+	# Carriers persist across sector reloads, so in single-player this re-maps the
+	# same local carrier; M2 relies on it staying consistent with N carriers.
+	_carrier_by_owner.clear()
+	for u: TUnit in _units.values():
+		if u.is_carrier and u.hull > 0.0:
+			_carrier_by_owner[u.owner_peer_id] = u.id
 	# Transient visual / projectile lists — a shot must not cross sectors.
 	_projectiles.clear()
 	_proj_next_id = 0    # restart the deterministic projectile-id stream per sector
@@ -4702,6 +4718,42 @@ func _spawn_carrier() -> void:
 	_populate_weapons(u)
 	_units[u.id] = u
 	_carrier_id = u.id
+	_carrier_by_owner[u.owner_peer_id] = u.id
+
+
+# ── Owner-indexed carrier helpers (multi-commander campaign — M0) ────────────
+# These resolve any commander's carrier by owner, the local human's carrier, and
+# per-team / living-carrier sets. In single-player they collapse to the one
+# carrier (`_carrier_id`). M2's multi-carrier spawn populates `_carrier_by_owner`
+# with one entry per commander and migrates the per-carrier-logic read sites onto
+# `_living_carriers()`; local-anchor sites stay on `_local_carrier()`.
+func _carrier_of(owner_peer_id: int) -> TUnit:
+	var cid: int = int(_carrier_by_owner.get(owner_peer_id, -1))
+	return _units.get(cid) as TUnit
+
+
+func _local_carrier() -> TUnit:
+	return _carrier_of(GameManager.local_peer_id)
+
+
+func _is_local_owned(unit: TUnit) -> bool:
+	return unit != null and unit.owner_peer_id == GameManager.local_peer_id
+
+
+func _carriers_on_team(team: int) -> Array:
+	var out: Array = []
+	for u: TUnit in _units.values():
+		if u.is_carrier and u.team == team and u.hull > 0.0:
+			out.append(u)
+	return out
+
+
+func _living_carriers() -> Array:
+	var out: Array = []
+	for u: TUnit in _units.values():
+		if u.is_carrier and u.hull > 0.0:
+			out.append(u)
+	return out
 
 
 func _spawn_wings() -> void:

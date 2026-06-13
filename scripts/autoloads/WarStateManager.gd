@@ -132,6 +132,16 @@ func hq_index() -> int:
 	return 0
 
 
+# Index of the enemy-origin sector (single source of truth for the enemy anchor;
+# mirror of hq_index). Used to place enemy-side commanders at campaign start.
+# Falls back to the last sector if none is flagged is_enemy_origin.
+func enemy_origin_index() -> int:
+	for i in sectors.size():
+		if sectors[i].is_enemy_origin:
+			return i
+	return maxi(0, sectors.size() - 1)
+
+
 # The sector the carrier occupies is exempt from global production and flip
 # evaluation during a war tick — the ground the player is fighting on stays
 # stable underfoot. Mission-casualty hooks (apply_mission_kills / losses) still

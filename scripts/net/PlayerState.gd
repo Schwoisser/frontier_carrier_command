@@ -17,6 +17,27 @@ var peer_id: int = 0          # owning network peer (0 == local/single-player)
 var team: int = 0             # team slot (0..3); teammates share team in co-op
 var display_name: String = ""
 
+# ── Commander fields (multi-commander campaign — M0) ────────────────────────
+# Every commander, human or bot, on either side, is a PlayerState. These fields
+# turn the per-peer container into a strategic-map agent. The local human's flat
+# GameManager fields stay the canonical mirror of THEIR commander (see
+# push_local_to_state / pull_state_to_local). For bots and remote humans this is
+# the only store.
+var side: int = 0             # 0 == FRIENDLY side, 1 == ENEMY side (SectorControl semantics)
+var is_bot: bool = false      # bot commander (driven by BotCommander) vs human
+var commander_id: int = 0     # stable id for SimRandom keying; mirrors peer_id (virtual for bots)
+
+# Position + objective on the shared strategic war map. Mirror of the human's
+# flat GameManager scalars, now per-commander.
+var current_sector_idx: int = -1
+var designated_target_idx: int = -1
+var designated_mission_type: int = 0
+
+# Bot strategic-AI working state (route plan, current leg, cooldowns). Written
+# ONLY from the deterministic decision pass so it stays lockstep-safe. Runtime
+# only — regenerated on load, never persisted.
+var ai_scratch: Dictionary = {}
+
 # Carrier — scalars
 var carrier_class: int = 0    # 0 Escort / 1 Fleet / 2 Super
 var carrier_hull_pct: float = 1.0
@@ -58,3 +79,7 @@ func reset_defaults() -> void:
 	jump_channel_remaining = -1.0
 	jump_cooldown = 0.0
 	jump_dest = Vector2.ZERO
+	current_sector_idx = -1
+	designated_target_idx = -1
+	designated_mission_type = 0
+	ai_scratch = {}
