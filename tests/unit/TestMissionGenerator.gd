@@ -12,10 +12,23 @@ func run() -> void:
 	_test_border_only_strike()
 	_test_border_only_sweep()
 	_test_border_only_recon()
+	_test_enemy_side_strike()
+	_test_anchor_for_side()
 
 
 func _make_gen() -> Node:
 	return load("res://scripts/autoloads/MissionGenerator.gd").new()
+
+
+# A FRIENDLY-side context anchored at HQ (the human path's perspective). The
+# builders take (sectors, origin_idx, ctx); pre-refactor tests passed only the
+# first two, so wrap them with this.
+func _friendly_ctx(gen: Node, sectors: Array):
+	return gen.make_context(SectorData.SectorControl.FRIENDLY, sectors)
+
+
+func _enemy_ctx(gen: Node, sectors: Array):
+	return gen.make_context(SectorData.SectorControl.ENEMY, sectors)
 
 
 func _make_sector(control: int, is_hq: bool = false,
@@ -90,7 +103,7 @@ func _test_border_only_strike() -> void:
 	e_deep.adjacent_indices   = [1]
 	var sectors: Array = [f, e_border, e_deep]
 
-	var m: MissionData = gen._try_strike(sectors, -1)
+	var m: MissionData = gen._try_strike(sectors, -1, _friendly_ctx(gen, sectors))
 	ok("strike targets border sector (idx 1), not deep (idx 2)",
 		m != null and m.target_sector_idx == 1)
 	gen.free()
@@ -107,7 +120,7 @@ func _test_border_only_sweep() -> void:
 	e_deep.adjacent_indices   = [1]
 	var sectors: Array = [f, e_border, e_deep]
 
-	var m: MissionData = gen._try_sweep(sectors, -1)
+	var m: MissionData = gen._try_sweep(sectors, -1, _friendly_ctx(gen, sectors))
 	ok("sweep targets border sector (idx 1), not deep (idx 2)",
 		m != null and m.target_sector_idx == 1)
 	gen.free()
@@ -124,7 +137,55 @@ func _test_border_only_recon() -> void:
 	e_deep.adjacent_indices   = [1]
 	var sectors: Array = [f, e_border, e_deep]
 
-	var m: MissionData = gen._try_recon(sectors, -1)
+	var m: MissionData = gen._try_recon(sectors, -1, _friendly_ctx(gen, sectors))
 	ok("recon targets border sector (idx 1), not deep (idx 2)",
 		m != null and m.target_sector_idx == 1)
+	gen.free()
+
+
+# ── M4 side-parameterization ─────────────────────────────────────────────────
+# Mirror of _test_border_only_strike from the ENEMY side: the enemy commander
+# should target a FRIENDLY border sector holding a cruiser, picking the border
+# (1 hop from enemy space) over the deeper friendly sector. Proves own/foe
+# swap is symmetric — the same builder fires for either side.
+func _test_enemy_side_strike() -> void:
+	var gen: Node = _make_gen()
+	# E(0) — F_border(1, has cruiser) — F_deep(2, has cruiser)
+	# From the ENEMY perspective: own = ENEMY, foe = FRIENDLY. The friendly
+	# fleet is the "enemy" the bot strikes, so put cruisers in friendly_fleet.
+	var e := SectorData.new()
+	e.control = SectorData.SectorControl.ENEMY
+	e.strategic_value = 2
+	var f_border := SectorData.new()
+	f_border.control = SectorData.SectorControl.FRIENDLY
+	f_border.strategic_value = 2
+	f_border.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 1, "support_carriers": 0, "carriers": 0}
+	var f_deep := SectorData.new()
+	f_deep.control = SectorData.SectorControl.FRIENDLY
+	f_deep.strategic_value = 2
+	f_deep.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 2, "support_carriers": 0, "carriers": 0}
+	e.adjacent_indices        = [1]
+	f_border.adjacent_indices = [0, 2]
+	f_deep.adjacent_indices   = [1]
+	for s in [e, f_border, f_deep]:
+		s.recompute_strength()
+	var sectors: Array = [e, f_border, f_deep]
+
+	var m: MissionData = gen._try_strike(sectors, -1, _enemy_ctx(gen, sectors))
+	ok("enemy-side strike targets friendly border (idx 1), not deep (idx 2)",
+		m != null and m.target_sector_idx == 1)
+	gen.free()
+
+
+func _test_anchor_for_side() -> void:
+	var gen: Node = _make_gen()
+	var hq := _make_sector(SectorData.SectorControl.FRIENDLY, true)
+	var mid := _make_sector(SectorData.SectorControl.CONTESTED)
+	var origin := _make_sector(SectorData.SectorControl.ENEMY)
+	origin.is_enemy_origin = true
+	var sectors: Array = [hq, mid, origin]
+	eq("anchor friendly = HQ idx 0",
+		gen._anchor_for_side(sectors, SectorData.SectorControl.FRIENDLY), 0)
+	eq("anchor enemy = enemy-origin idx 2",
+		gen._anchor_for_side(sectors, SectorData.SectorControl.ENEMY), 2)
 	gen.free()
