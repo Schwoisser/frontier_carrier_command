@@ -71,9 +71,11 @@ func decide(ps, gen = null, war_tick: int = -1, match_seed: int = -1) -> void:
 	var seed_v := match_seed if match_seed >= 0 else _match_seed()
 	var tick := war_tick if war_tick >= 0 else int(WarStateManager.war_tick_count)
 
-	var side: int = int(_psget(ps, "side", SectorData.SectorControl.FRIENDLY))
+	# ps.side is the team-aligned side (0 friendly / 1 enemy); convert to the
+	# SectorControl perspective the generator expects (ENEMY == 2, not 1).
+	var side: int = int(_psget(ps, "side", 0))
 	var sectors: Array = WarStateManager.sectors
-	var ctx = generator.make_context(side, sectors)
+	var ctx = generator.context_for_side01(side, sectors)
 
 	var candidates: Array = generator.generate_mission_set_for(ctx, _CANDIDATE_COUNT)
 	if candidates.is_empty():

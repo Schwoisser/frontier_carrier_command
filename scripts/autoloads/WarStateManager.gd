@@ -21,6 +21,15 @@ var campaign_size: int = 30      # number of sectors
 # evaluation while the player is fighting in it. -1 = unset (no exemption).
 var current_sector_idx: int = -1
 
+# Every sector occupied by a commander (human OR bot, either side) this round.
+# Multi-commander generalization of the single current_sector_idx exemption: a
+# sector with an active commander is "live" — its fate is decided by that
+# commander's mission/abstract resolution, not the global pressure pass, so it is
+# skipped by _produce_fleets / _resolve_pressure. Rebuilt each strategic round by
+# StrategicConductor from GameManager.commanders(). Runtime-only; not persisted
+# (rebuilt on load from commander positions). Keyed sector_idx -> true.
+var occupied_sectors: Dictionary = {}
+
 # In-flight jump record — stamped by TacticalView._begin_jump just before the
 # sector load so the destination can place the carrier at the reciprocal jump
 # point (the one pointing back at pending_jump_from). Runtime-only; not saved.
@@ -104,6 +113,7 @@ func start_campaign(size: int, seed_val: int) -> void:
 	intel_reveal.clear()
 	migration_events.clear()
 	_migration_flow.clear()
+	occupied_sectors.clear()
 	_recompute_supply_tier()
 	print("[WarState] Campaign started — %d sectors, seed %d, supply tier %d"
 		  % [sectors.size(), seed_val, supply_tier])
@@ -185,7 +195,17 @@ func enemy_origin_index() -> int:
 # stable underfoot. Mission-casualty hooks (apply_mission_kills / losses) still
 # call _evaluate_flip on it directly, so it can still flip mid-fight from combat.
 func _is_exempt(idx: int) -> bool:
-	return idx == current_sector_idx
+	return idx == current_sector_idx or occupied_sectors.has(idx)
+
+
+# Declare the full set of commander-occupied sectors for this war tick (multi-
+# commander exemption). Called by StrategicConductor at the top of a strategic
+# round from GameManager.commanders(). Pass an Array of sector indices.
+func set_occupied_sectors(idxs: Array) -> void:
+	occupied_sectors.clear()
+	for i in idxs:
+		if int(i) >= 0:
+			occupied_sectors[int(i)] = true
 
 
 # Apply mission kill totals to the sector's enemy_fleet, floored at zero.
@@ -195,32 +215,41 @@ func _is_exempt(idx: int) -> bool:
 # used by flip-suppressed missions (DEFEND/RELIEVE/BATTLE/STRIKE/CARRIER_STRIKE)
 # so the actively-fought sector can't flip mid-fight; the caller runs one
 # _evaluate_flip at mission resolution / abandon instead.
-func apply_mission_kills(sector_idx: int, killed: Dictionary, eval_flip: bool = true) -> void:
+# Side-aware kill primitive (multi-commander — M3). `side` is team-aligned
+# (0 == FRIENDLY fleet, 1 == ENEMY fleet — the PlayerState.side convention), so
+# either side's losses route through one funnel. The legacy apply_mission_kills
+# (enemy losses) and apply_friendly_losses (friendly losses) are thin wrappers,
+# preserving every existing call site. Abstract bot resolution and co-located
+# BattleResult both feed this so abstract and tactical outcomes are uniform.
+func apply_kills(sector_idx: int, side: int, killed: Dictionary, eval_flip: bool = true) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size():
 		return
 	var s: SectorData = sectors[sector_idx]
+	var fleet: Dictionary = s.enemy_fleet if side == 1 else s.friendly_fleet
 	for k: String in killed:
-		var have: int = int(s.enemy_fleet.get(k, 0))
+		var have: int = int(fleet.get(k, 0))
 		var lost: int = int(killed[k])
-		s.enemy_fleet[k] = maxi(0, have - lost)
+		fleet[k] = maxi(0, have - lost)
 	s.recompute_strength()
 	if eval_flip:
 		_evaluate_flip(sector_idx)
+
+
+# Apply mission kill totals to the sector's enemy_fleet (== apply_kills side 1).
+# Streamed during play via TacticalView._flush_pending_kills (and at the jump
+# boundary via GameManager.tick_war_for_jump).
+# eval_flip=false records casualties to the roster but defers the flip eval —
+# used by flip-suppressed missions (DEFEND/RELIEVE/BATTLE/STRIKE/CARRIER_STRIKE)
+# so the actively-fought sector can't flip mid-fight; the caller runs one
+# _evaluate_flip at mission resolution / abandon instead.
+func apply_mission_kills(sector_idx: int, killed: Dictionary, eval_flip: bool = true) -> void:
+	apply_kills(sector_idx, 1, killed, eval_flip)
 
 
 # Apply friendly NPC capital losses (from BATTLE missions) to the sector's
-# friendly_fleet. Mirror of apply_mission_kills (incl. the eval_flip defer).
+# friendly_fleet (== apply_kills side 0). Mirror of apply_mission_kills.
 func apply_friendly_losses(sector_idx: int, killed: Dictionary, eval_flip: bool = true) -> void:
-	if sector_idx < 0 or sector_idx >= sectors.size():
-		return
-	var s: SectorData = sectors[sector_idx]
-	for k: String in killed:
-		var have: int = int(s.friendly_fleet.get(k, 0))
-		var lost: int = int(killed[k])
-		s.friendly_fleet[k] = maxi(0, have - lost)
-	s.recompute_strength()
-	if eval_flip:
-		_evaluate_flip(sector_idx)
+	apply_kills(sector_idx, 0, killed, eval_flip)
 
 
 # Run a flip evaluation on a sector on demand — used by flip-suppressed missions

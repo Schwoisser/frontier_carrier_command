@@ -432,9 +432,16 @@ func tick_war_for_jump(target_idx: int, from_sector_idx: int = -1,
 		WarStateManager.apply_mission_kills(from_sector_idx, enemy_killed)
 	if from_sector_idx >= 0 and not friendly_killed.is_empty():
 		WarStateManager.apply_friendly_losses(from_sector_idx, friendly_killed)
-	WarStateManager.advance_war(1, "jump")
+	# The jump is the strategic-round metronome (multi-commander — M3): bot
+	# commanders take one action each and the war advances one tick. With no bots
+	# registered this collapses to the legacy single advance_war(1, "jump") +
+	# occupied_sectors == {current_sector_idx}, so single-player is unchanged.
+	StrategicConductor.advance_strategic_round(1, "jump")
 	current_sector_idx = target_idx
 	WarStateManager.set_current_sector(target_idx)
+	# Mirror the new position into the local commander's PlayerState.
+	if players.has(local_peer_id):
+		player(local_peer_id).current_sector_idx = target_idx
 	SaveManager.save_game()
 
 
@@ -446,6 +453,64 @@ func apply_mission_outcome(final_hull: float, debrief: Dictionary) -> void:
 	carrier_hull_pct = final_hull
 	debrief_data = debrief
 	SaveManager.save_game()
+
+
+# Consume a co-located battle's result (multi-commander — M3). Mirror of the
+# abstract-resolution writeback in StrategicConductor: the same WarStateManager
+# kill/flip hooks, so a sector resolved by a watched tactical battle and one
+# resolved off-screen edit the war state identically. Then persists each
+# commander's carrier hull / wings / resources / score into its PlayerState.
+# Called by TacticalView._end_battle (D's contract, guarded by has_method).
+func apply_battle_result(result) -> void:
+	if result == null:
+		return
+	var sidx: int = int(result.sector_idx)
+	var enemy_killed: Dictionary = result.enemy_killed_by_class
+	var friendly_killed: Dictionary = result.friendly_killed_by_class
+	if not enemy_killed.is_empty():
+		WarStateManager.apply_kills(sidx, 1, enemy_killed, false)   # ENEMY fleet
+	if not friendly_killed.is_empty():
+		WarStateManager.apply_kills(sidx, 0, friendly_killed, false)  # FRIENDLY fleet
+	WarStateManager.evaluate_flip_now(sidx)
+
+	for co in result.commanders:
+		var ps: PlayerState = player(int(co.owner_id))
+		ps.carrier_hull_pct = float(co.carrier_hull_pct)
+		ps.score += int(co.score_delta)
+		if int(co.objective_outcome_tier) >= 2:
+			ps.missions_succeeded += 1
+		var r = co.resources
+		if r is Dictionary and not r.is_empty():
+			ps.fuel      = float(r.get("fuel", ps.fuel))
+			ps.rockets   = float(r.get("rockets", ps.rockets))
+			ps.torpedoes = float(r.get("torpedoes", ps.torpedoes))
+			ps.munitions = float(r.get("munitions", ps.munitions))
+		_apply_wing_survivors(ps, co.wings_surviving)
+
+	# Mirror the local commander's persisted state back into the flat fields the
+	# HUD / overlays read.
+	if players.has(local_peer_id):
+		pull_state_to_local(local_peer_id)
+	SaveManager.save_game()
+
+
+# Write per-wing survivors (craft count + hull) from a BattleResult onto a
+# commander's roster. `survivors` is an Array of {wing_idx, craft_alive, hull}
+# where wing_idx is the roster-local index (the tactical layer strips its
+# per-commander base before reporting). Lenient: skips entries out of range.
+func _apply_wing_survivors(ps: PlayerState, survivors) -> void:
+	if not (survivors is Array):
+		return
+	for entry in survivors:
+		if not (entry is Dictionary):
+			continue
+		var widx: int = int(entry.get("wing_idx", -1))
+		if widx < 0 or widx >= ps.wings.size():
+			continue
+		var w = ps.wings[widx]
+		if w == null:
+			continue
+		w.craft_count = maxi(0, int(entry.get("craft_alive", w.craft_count)))
 
 
 # ---------------------------------------------------------------------------

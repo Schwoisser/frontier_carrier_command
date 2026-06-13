@@ -4266,6 +4266,12 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 # ---------------------------------------------------------------------------
 
 func _spawn_all() -> void:
+	# Co-located shared battle (multi-commander — M3.7): if the current sector
+	# holds another commander alongside the local human, the StrategicConductor
+	# hands back a BattleSpec and the multi-carrier path runs. In single-commander
+	# play (and any sector with no co-located commander) it returns null and this
+	# is a no-op, so the legacy single-carrier spawn below is unchanged.
+	_maybe_begin_co_located_battle()
 	# Persistent entities — minted once on first boot; guarded against re-mint so
 	# a sector reload keeps the same carrier + wings. _spawn_carriers dispatches to
 	# the multi-carrier path when a BattleSpec is active (begin_battle), else the
@@ -8209,6 +8215,23 @@ func begin_battle(spec) -> void:
 	_local_spectating = false
 	if spec != null and int(spec.sector_idx) >= 0:
 		_current_sector_idx = int(spec.sector_idx)
+
+
+# Ask the StrategicConductor whether the current sector is a co-located battle
+# (≥2 commanders here, ≥1 human). If so, begin it; otherwise leave _battle_roster
+# untouched (single-carrier path). Guarded so it's inert until match-setup places
+# multiple commanders and the strategic round converges them — single-commander
+# campaigns never trip it. The conductor autoload may be absent in headless unit
+# scenes, hence the has_method guard.
+func _maybe_begin_co_located_battle() -> void:
+	if _battle_roster != null:
+		return   # an explicit begin_battle (or test hook) already set the roster
+	if StrategicConductor == null or not StrategicConductor.has_method("build_battle_spec"):
+		return
+	var idx: int = int(GameManager.current_sector_idx)
+	var spec = StrategicConductor.build_battle_spec(idx)
+	if spec != null:
+		begin_battle(spec)
 
 
 # ── TEST HOOK (M2) — local 2v2 smoke test ────────────────────────────────────

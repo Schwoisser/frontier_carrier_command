@@ -64,6 +64,25 @@ func make_context(side: int, sectors: Array, origin_idx: int = -1) -> MissionCon
 	return MissionContext.new(side, anchor)
 
 
+# Build a context from a commander's team-aligned side (PlayerState.side:
+# 0 == FRIENDLY, 1 == ENEMY — the convention M0/M1 use, distinct from the
+# SectorControl enum where ENEMY == 2). This is the bridge the strategic AI
+# (BotCommander / StrategicConductor) uses so an enemy commander (side 1) maps to
+# the ENEMY control value rather than being misread as CONTESTED (== 1).
+func context_for_side01(side01: int, sectors: Array, origin_idx: int = -1) -> MissionContext:
+	var control: int = (SectorData.SectorControl.ENEMY if side01 == 1
+		else SectorData.SectorControl.FRIENDLY)
+	return make_context(control, sectors, origin_idx)
+
+
+# Map a team-aligned side (0 friendly / 1 enemy) to its SectorControl value.
+# Tolerant of being handed a SectorControl already (FRIENDLY/ENEMY pass through).
+static func control_for_side01(side01: int) -> int:
+	if side01 == 1 or side01 == SectorData.SectorControl.ENEMY:
+		return SectorData.SectorControl.ENEMY
+	return SectorData.SectorControl.FRIENDLY
+
+
 # The control value that is "ours" / "theirs" for a context. CONTESTED is the
 # shared middle ground and is never returned by either.
 func own_control(ctx: MissionContext) -> int:

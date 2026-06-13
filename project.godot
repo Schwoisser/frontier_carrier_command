@@ -30,6 +30,7 @@ SaveManager="*res://scripts/autoloads/SaveManager.gd"
 SoundManager="*res://scripts/autoloads/SoundManager.gd"
 NetManager="*res://scripts/net/NetManager.gd"
 LockstepEngine="*res://scripts/net/LockstepEngine.gd"
+StrategicConductor="*res://scripts/autoloads/StrategicConductor.gd"
 
 [debug]
 
