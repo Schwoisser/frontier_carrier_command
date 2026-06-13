@@ -37,17 +37,32 @@ strategic clock. **Full test suite green (no known failures).**
 
 ## Not yet built
 
-- [ ] **Tactical bot controller (M4 cont.).** A co-located bot ally/enemy flying its
-      carrier + wings via `CommandData` in a *live* battle. Only the *off-screen*
-      abstract resolver (`AbstractCombat`) exists; in-battle bots have no AI.
-- [ ] **Carrier in-system jump.** `TacticalView._begin_insys_jump` is a stub
-      (~line 10131). Replaces time-acceleration for MP: 10 s channel + fleet teleport.
+- [x] ~~**Tactical bot controller (M4 cont.) — FIRST SLICE.**~~ Built:
+      `scripts/sim/TacticalBotController.gd` (deterministic, pure) flies bot-owned
+      carriers via `CommandData` applied through `_apply_command` in `_sim_step`
+      (SET_ORDER ATTACK / LAUNCH_WING reserves / coarse carrier waypoint to enemy
+      centroid). Still TODO (M4 full): the `_move_wing` owner-dispatch refactor,
+      sophisticated target selection, evasion. Needs **live** co-located-battle
+      verification. (Test: TestTacticalBotController 15/15.)
+- [x] ~~**Carrier in-system jump.**~~ Built: `_begin_insys_jump` + `_tick_insys_jumps`
+      + `_fire_insys_jump`. ~10s sim-tick channel → per-carrier fleet teleport →
+      cooldown, via `CommandData.CARRIER_JUMP` (human [J]+click, bot `_apply_command`).
+      Folds into `compute_state_hash`. Follow-ups: time-acceleration NOT yet ripped
+      out (separate plan item — both coexist); multi-carrier **human** jump targeting
+      uses `_carrier_id` (local carrier) — fine for SP, needs live multi-carrier check.
+      (Test: TestCarrierJump 35/35.)
 - [ ] **AbstractCombat balance parity.** Tune so off-screen outcomes ≈ tactical
       outcomes for the same matchup, or the campaign tilts by whether a human was
       present. `scripts/net/AbstractCombat.gd` tuning constants are first-pass guesses.
-- [ ] **Enemy-side mission reward hooks.** Enemy bots run the kill/flip path only;
-      `apply_resupply_credit` / `apply_friendly_reinforcement` / `apply_intel_reveal`
-      are friendly-semantic. Mirror them if enemy bots should get those effects.
+- [x] ~~**Enemy-side mission reward hooks (write surface).**~~ Built:
+      `WarStateManager.apply_reinforcement(idx, side, by_class)` side-aware primitive
+      + `apply_enemy_reinforcement` wrapper (apply_friendly_reinforcement now a side-0
+      wrapper). No enemy mirror for `apply_resupply_credit` / `apply_intel_reveal`
+      (player-facing supply tier + fog reveal — no enemy consumer). **Consumer wiring
+      still pending:** the abstract bot path (`_resolve_bot_abstract`) reinforces for
+      *neither* side today, so there's no friendly call site to mirror yet — wire
+      `apply_enemy_reinforcement` in when enemy bots get tactical mission-reward
+      resolution. (Test: TestWarStateManager 51/51.)
 
 ## Open design question
 
