@@ -10,6 +10,7 @@ func run() -> void:
 	_test_ser_des_wing()
 	_test_ser_des_sector()
 	_test_pilot_null_roundtrip()
+	_test_ser_des_player()
 
 
 func _make_sm() -> Node:
@@ -48,6 +49,48 @@ func _test_pilot_null_roundtrip() -> void:
 	ok("null pilot serialises to empty dict", d.is_empty())
 	var p: PilotData = sm._des_pilot({})
 	ok("empty dict deserialises to null pilot", p == null)
+	sm.free()
+
+
+# v11 — a bot commander's PlayerState round-trips (identity + position + roster).
+func _test_ser_des_player() -> void:
+	var sm: Node = _make_sm()
+	var ps := PlayerState.new()
+	ps.peer_id = 1000002
+	ps.team = 1
+	ps.side = 1
+	ps.is_bot = true
+	ps.commander_id = 1000002
+	ps.display_name = "BOT BRAVO"
+	ps.carrier_class = 2
+	ps.carrier_hull_pct = 0.6
+	ps.score = 340
+	ps.current_sector_idx = 7
+	ps.designated_target_idx = 3
+	ps.designated_mission_type = 5
+	ps.ai_scratch = {"route": [3, 2]}   # must NOT persist
+	var w := WingData.new()
+	w.wing_type = WingData.WingType.CRUISER
+	w.bay_index = 0
+	w.craft_count = 1
+	w.max_craft = 1
+	ps.wings = [w]
+
+	var d: Dictionary = sm._ser_player(ps)
+	var ps2: PlayerState = sm._des_player(d)
+
+	eq("peer_id roundtrip", ps2.peer_id, 1000002)
+	eq("side roundtrip", ps2.side, 1)
+	ok("is_bot roundtrip", ps2.is_bot)
+	eq("commander_id roundtrip", ps2.commander_id, 1000002)
+	eq("carrier_class roundtrip", ps2.carrier_class, 2)
+	approx("carrier_hull roundtrip", ps2.carrier_hull_pct, 0.6)
+	eq("current_sector roundtrip", ps2.current_sector_idx, 7)
+	eq("designated_target roundtrip", ps2.designated_target_idx, 3)
+	eq("score roundtrip", ps2.score, 340)
+	eq("wing count roundtrip", ps2.wings.size(), 1)
+	eq("wing type roundtrip", ps2.wings[0].wing_type, WingData.WingType.CRUISER)
+	ok("ai_scratch is NOT persisted (regenerated empty)", ps2.ai_scratch.is_empty())
 	sm.free()
 
 

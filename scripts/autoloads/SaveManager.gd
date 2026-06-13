@@ -32,7 +32,7 @@ const SAVE_PATH    := "user://save.json"
 # if both empty), plus WarStateManager.periodic_tick_elapsed (→ 0.0). All missing
 # in v1–v9 fall back to these defaults; current/target indices are clamped
 # against the loaded sector count.
-const SAVE_VERSION := 10
+const SAVE_VERSION := 11
 
 
 func has_save() -> bool:
@@ -50,6 +50,11 @@ func delete_save() -> void:
 # ---------------------------------------------------------------------------
 
 func save_game() -> void:
+	# Sync the local human's flat fields into its PlayerState so the persisted
+	# commander registry agrees with the flat "game" block (multi-commander — v11).
+	if GameManager.players.has(GameManager.local_peer_id):
+		GameManager.push_local_to_state(GameManager.local_peer_id)
+
 	var wings_data: Array = []
 	for w in GameManager.wings:
 		wings_data.append(_ser_wing(w))
@@ -57,6 +62,12 @@ func save_game() -> void:
 	var sectors_data: Array = []
 	for s in WarStateManager.sectors:
 		sectors_data.append(_ser_sector(s))
+
+	# v11 — commander registry (humans + bots, both sides). Empty in a legacy
+	# single-player campaign started via new_campaign (no match setup).
+	var commanders_data: Array = []
+	for pid in GameManager.players:
+		commanders_data.append(_ser_player(GameManager.players[pid]))
 
 	var data := {
 		"version": SAVE_VERSION,
@@ -90,6 +101,9 @@ func save_game() -> void:
 			"periodic_tick_elapsed": WarStateManager.periodic_tick_elapsed,
 			"sectors":        sectors_data,
 		},
+		# v11 — multi-commander campaign registry.
+		"commanders":   commanders_data,
+		"local_peer_id": GameManager.local_peer_id,
 	}
 
 	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
@@ -128,7 +142,7 @@ func load_game() -> bool:
 	var data: Dictionary = parsed
 	var ver: int = int(data.get("version", 0))
 	if ver != SAVE_VERSION and ver != 1 and ver != 2 and ver != 3 and ver != 4 \
-			and ver != 5 and ver != 6 and ver != 8 and ver != 9:
+			and ver != 5 and ver != 6 and ver != 8 and ver != 9 and ver != 10:
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
 			ver, SAVE_VERSION])
 		return false
@@ -195,6 +209,24 @@ func load_game() -> bool:
 	GameManager.reserve_wing_indices  = _valid_wing_indices(GameManager.reserve_wing_indices)
 	if GameManager.deployed_wing_indices.is_empty() and GameManager.reserve_wing_indices.is_empty():
 		GameManager.set_default_loadout()
+
+	# ── Commander registry (v11) ─────────────────────────────────────────────
+	# Rebuild GameManager.players from the persisted commanders. Pre-v11 saves
+	# have no "commanders" key → the registry stays empty (legacy single-player
+	# operates off the flat fields, exactly as before). ai_scratch (bot routes)
+	# is NOT persisted — bots re-plan on the next round. occupied_sectors is
+	# runtime-only and rebuilt by the conductor each round.
+	GameManager.players.clear()
+	GameManager.local_peer_id = int(data.get("local_peer_id", 0))
+	for cd in data.get("commanders", []):
+		var ps := _des_player(cd)
+		# Clamp the commander's position against the loaded sector count.
+		if ps.current_sector_idx < 0 or ps.current_sector_idx >= n:
+			ps.current_sector_idx = (WarStateManager.hq_index() if ps.side == 0
+				else WarStateManager.enemy_origin_index())
+		if ps.designated_target_idx >= n:
+			ps.designated_target_idx = -1
+		GameManager.players[ps.peer_id] = ps
 
 	print("[Save] Loaded — tick %d  score %d  %d sectors  %d wings" % [
 		WarStateManager.war_tick_count,
@@ -290,6 +322,39 @@ func _ser_wing(w: WingData) -> Dictionary:
 	}
 
 
+# Serialize a commander's PlayerState (v11). ai_scratch is intentionally omitted
+# (bot routes regenerate on load); side/is_bot/commander_id are identity set at
+# seat assignment. Wings reuse the shared _ser_wing path.
+func _ser_player(ps: PlayerState) -> Dictionary:
+	var wings_data: Array = []
+	for w in ps.wings:
+		wings_data.append(_ser_wing(w))
+	return {
+		"peer_id":                 ps.peer_id,
+		"team":                    ps.team,
+		"side":                    ps.side,
+		"is_bot":                  ps.is_bot,
+		"commander_id":            ps.commander_id,
+		"display_name":            ps.display_name,
+		"carrier_class":           ps.carrier_class,
+		"carrier_hull_pct":        ps.carrier_hull_pct,
+		"missions_succeeded":      ps.missions_succeeded,
+		"fuel":                    ps.fuel,
+		"rockets":                 ps.rockets,
+		"torpedoes":               ps.torpedoes,
+		"munitions":               ps.munitions,
+		"score":                   ps.score,
+		"current_sector_idx":      ps.current_sector_idx,
+		"designated_target_idx":   ps.designated_target_idx,
+		"designated_mission_type": ps.designated_mission_type,
+		"owned_mods":              ps.owned_mods.duplicate(),
+		"owned_variants":          _ser_owned_variants(ps.owned_variants),
+		"deployed_wing_indices":   Array(ps.deployed_wing_indices),
+		"reserve_wing_indices":    Array(ps.reserve_wing_indices),
+		"wings":                   wings_data,
+	}
+
+
 func _ser_sector(s: SectorData) -> Dictionary:
 	# enemy_strength / friendly_strength are derived from the fleet dicts and
 	# recomputed on load; not persisted (v2 schema).
@@ -354,6 +419,38 @@ func _des_wing(d: Dictionary) -> WingData:
 	if w.pilot != null and w.is_capital():
 		w.pilot.is_captain = true
 	return w
+
+
+# Deserialize a commander's PlayerState (v11). ai_scratch defaults empty (bots
+# re-plan next round). Wings reuse _des_wing.
+func _des_player(d: Dictionary) -> PlayerState:
+	var ps := PlayerState.new()
+	ps.peer_id                 = int(d.get("peer_id", 0))
+	ps.team                    = int(d.get("team", 0))
+	ps.side                    = int(d.get("side", 0))
+	ps.is_bot                  = bool(d.get("is_bot", false))
+	ps.commander_id            = int(d.get("commander_id", ps.peer_id))
+	ps.display_name            = String(d.get("display_name", ""))
+	ps.carrier_class           = int(d.get("carrier_class", 0))
+	ps.carrier_hull_pct        = float(d.get("carrier_hull_pct", 1.0))
+	ps.missions_succeeded      = int(d.get("missions_succeeded", 0))
+	ps.fuel                    = float(d.get("fuel", 1.0))
+	ps.rockets                 = float(d.get("rockets", 1.0))
+	ps.torpedoes               = float(d.get("torpedoes", 1.0))
+	ps.munitions               = float(d.get("munitions", 1.0))
+	ps.score                   = int(d.get("score", 0))
+	ps.current_sector_idx      = int(d.get("current_sector_idx", -1))
+	ps.designated_target_idx   = int(d.get("designated_target_idx", -1))
+	ps.designated_mission_type = int(d.get("designated_mission_type", 0))
+	ps.owned_mods              = (d.get("owned_mods", []) as Array).duplicate()
+	ps.owned_variants          = _des_owned_variants(d.get("owned_variants", {}))
+	ps.deployed_wing_indices   = _des_int_array(d.get("deployed_wing_indices", []))
+	ps.reserve_wing_indices    = _des_int_array(d.get("reserve_wing_indices", []))
+	ps.ai_scratch              = {}
+	ps.wings = []
+	for wd in d.get("wings", []):
+		ps.wings.append(_des_wing(wd))
+	return ps
 
 
 func _des_sector(d: Dictionary) -> SectorData:
