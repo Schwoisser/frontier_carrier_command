@@ -163,6 +163,12 @@ func _draw() -> void:
 	# ── SECTOR INTEL ─────────────────────────────────────────────────────
 	y = _draw_sector_intel(y, font)
 
+	# FLEET MOVEMENTS (M5 — largest current NPC task forces)
+	y = _draw_fleet_movements(y, font)
+
+	# COMMANDERS (M5 — per-commander side / sector / mission)
+	y = _draw_commanders_panel(y, font)
+
 	# ── SAVE & QUIT TO MENU button (above the DESIGNATE/CLOSE strip) ─────
 	# Persists the campaign and exits to MainMenu. Warn-tinted so it reads as
 	# a session exit, not an in-overlay dismiss like CLOSE.
@@ -336,6 +342,141 @@ const FLEET_CLASSES := [
 	["support_carriers", "S"],
 	["carriers",         "K"],
 ]
+
+
+# ── FLEET MOVEMENTS panel (M5) ──────────────────────────────────────────────
+# Lists the largest current NPC task forces (this tick's migration formations,
+# largest first). Each row reads "FROM → TO" with a side-tinted SMALL/MEDIUM/
+# LARGE pill so the player sees where the war is massing without parsing fleet
+# counts. Renders nothing (zero-height) when no migration is in flight.
+const MOVE_ROWS_MAX := 3
+
+func _draw_fleet_movements(y: float, font: Font) -> float:
+	var forms: Array = WarStateManager.top_migration_formations(MOVE_ROWS_MAX)
+	if forms.is_empty():
+		return y
+	var px := PANEL_X - 4
+	var pw := PANEL_W + 4
+	var row_h := 16.0
+	var panel_h := 24.0 + float(forms.size()) * row_h + 6.0
+
+	UIChrome.draw_panel_chrome(self, px, y, pw, panel_h)
+	UIChrome.draw_kv_band(self, px, y, pw, "FLEET MOVEMENTS", C_ACCENT)
+
+	var ry := y + 30.0
+	for f: Dictionary in forms:
+		var from_name := _sector_name(int(f["from"]))
+		var to_name := _sector_name(int(f["to"]))
+		var side: int = int(f.get("side", 0))
+		var sc: int = int(f.get("size_class", 1))
+		var label: String = str(f.get("size_label", "SMALL"))
+		var side_col: Color = C_ACCENT if side == 0 else C_DANGER
+		# Route text — "FROM → TO", side-tinted, truncated to leave room for the pill.
+		var route := "%s → %s" % [from_name, to_name]
+		draw_string(font, Vector2(px + 12, ry), route,
+			HORIZONTAL_ALIGNMENT_LEFT, pw - 96, 9, side_col)
+		# Size pill, right-anchored.
+		_draw_pill(font, px + pw - 12.0, ry - 4.0, label, _move_size_col(sc, side_col))
+		ry += row_h
+	return y + panel_h + 6.0
+
+
+# Size-class pill colour: dim the side colour for SMALL, full for LARGE so the
+# pill brightness itself reads as task-force weight.
+func _move_size_col(size_class: int, side_col: Color) -> Color:
+	match size_class:
+		3: return side_col
+		2: return Color(side_col.r, side_col.g, side_col.b, 0.82)
+	return Color(side_col.r, side_col.g, side_col.b, 0.55)
+
+
+# ── COMMANDERS panel (M5) ───────────────────────────────────────────────────
+# One row per commander (human/bot, both sides): side tag, sector, and the
+# commander's designated mission. Sectors holding ≥2 commanders earn a JOINT
+# BATTLE badge. Reads the M0 commander registry when present; otherwise falls
+# back to the single local human commander.
+func _draw_commanders_panel(y: float, font: Font) -> float:
+	var commanders: Array = _read_commanders()
+	if commanders.is_empty():
+		return y
+	var px := PANEL_X - 4
+	var pw := PANEL_W + 4
+	var row_h := 16.0
+	# Count commanders per sector for the JOINT BATTLE badge.
+	var per_sector: Dictionary = {}
+	for c: Dictionary in commanders:
+		var si: int = int(c.get("sector", -1))
+		per_sector[si] = int(per_sector.get(si, 0)) + 1
+
+	var panel_h := 24.0 + float(commanders.size()) * row_h + 6.0
+	UIChrome.draw_panel_chrome(self, px, y, pw, panel_h)
+	UIChrome.draw_kv_band(self, px, y, pw, "COMMANDERS", C_ACCENT)
+
+	var ry := y + 30.0
+	for c: Dictionary in commanders:
+		var side: int = int(c.get("side", 0))
+		var is_bot: bool = bool(c.get("is_bot", false))
+		var is_local: bool = bool(c.get("is_local", false))
+		var si: int = int(c.get("sector", -1))
+		var side_col: Color = C_ACCENT if side == 0 else C_DANGER
+		# Glyph + name — ◇ human / □ bot, "(YOU)" suffix on the local human.
+		var glyph := "[BOT]" if is_bot else "[HUM]"
+		var nm: String = str(c.get("name", ""))
+		if nm.is_empty():
+			nm = "BOT" if is_bot else "CMDR"
+		var who := "%s %s" % [glyph, nm]
+		if is_local:
+			who += " (YOU)"
+		var name_col: Color = C_PRIMARY if is_local else side_col
+		draw_string(font, Vector2(px + 12, ry), who,
+			HORIZONTAL_ALIGNMENT_LEFT, pw - 140, 9, name_col)
+		# Sector + JOINT BATTLE badge (right side).
+		var sec_name := _sector_name(si)
+		if int(per_sector.get(si, 0)) >= 2:
+			var pill_left := _draw_pill(font, px + pw - 12.0, ry - 4.0, "JOINT BATTLE", C_WARN)
+			var sz := font.get_string_size(sec_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+			draw_string(font, Vector2(pill_left - 6.0 - sz.x, ry), sec_name,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		else:
+			var sz := font.get_string_size(sec_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+			draw_string(font, Vector2(px + pw - 12.0 - sz.x, ry), sec_name,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+		ry += row_h
+	return y + panel_h + 6.0
+
+
+# Defensive commander reader — mirrors WarMapDisplay._read_commanders. Uses the
+# M0 registry (GameManager.commanders()) when available, else synthesizes the
+# single local human commander from the flat fields. Each entry:
+# {sector, side, is_bot, is_local, name, designation}.
+func _read_commanders() -> Array:
+	if GameManager.has_method("commanders"):
+		var raw: Array = GameManager.commanders()
+		var out: Array = []
+		for ps in raw:
+			out.append({
+				"sector": _cmd_field(ps, "current_sector_idx", -1),
+				"side": _cmd_field(ps, "side", 0),
+				"is_bot": _cmd_field(ps, "is_bot", false),
+				"is_local": int(_cmd_field(ps, "peer_id", -1)) == GameManager.local_peer_id,
+				"name": str(_cmd_field(ps, "display_name", "")),
+				"designation": int(_cmd_field(ps, "designated_mission_type", 0)),
+			})
+		return out
+	return [{
+		"sector": GameManager.current_sector_idx,
+		"side": 0,
+		"is_bot": false,
+		"is_local": true,
+		"name": "CMDR",
+		"designation": GameManager.designated_mission_type,
+	}]
+
+
+func _cmd_field(ps: Object, field: String, fallback: Variant) -> Variant:
+	if ps != null and field in ps:
+		return ps.get(field)
+	return fallback
 
 
 func _draw_sector_intel(y: float, font: Font) -> float:

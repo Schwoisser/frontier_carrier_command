@@ -46,6 +46,39 @@ const SUPPLY_CREDIT_DECAY := 1.0
 # apply_intel_reveal(); decremented at the end of each war tick. Persisted.
 var intel_reveal: Dictionary = {}
 
+# ── Migration formations (M5 — legibility layer over _migrate_to_front) ──────
+# Pure bookkeeping over the transfers _migrate_to_front already performs — does
+# NOT change migration logic, only observes it. Two structures:
+#
+#   migration_events — the CURRENT tick's per-edge formations. Cleared at the
+#     top of every tick, repopulated as transfers happen. Each entry is a dict
+#     {from, to, side, frigates, capitals, size_class}. side: 0 friendly /
+#     1 enemy (matches the team convention used elsewhere). size_class:
+#       1 SMALL  — a single frigate this tick, no sustained flow
+#       2 MEDIUM — a frigate + a capital this tick, OR sustained light flow
+#       3 LARGE  — sustained / heavy flow along the edge (see _migration_flow)
+#
+#   _migration_flow — a decaying per-edge volume accumulator (keyed by
+#     Vector2i(from, to)) that lets a single edge read as a LARGE task force
+#     once it has carried sustained traffic over several ticks, rather than
+#     flickering small/medium frame to frame. Runtime-only, not saved.
+#
+# Both are RUNTIME-ONLY — never persisted (SaveManager does not touch them) and
+# deterministic by construction (a pure function of the migration that already
+# happens). migration_events is read by WarMapDisplay / StrategicOverlay.
+var migration_events: Array = []
+var _migration_flow: Dictionary = {}    # Vector2i(from,to) -> {vol: float, side: int}
+
+# Per-edge accumulated volume above this reads as a LARGE (sustained) formation.
+const MIGRATION_LARGE_VOL := 4.0
+# Each transferred frigate adds this to the edge's flow accumulator; a capital
+# adds 2× (a destroyer/cruiser moving reads as a heavier column).
+const MIGRATION_FRIGATE_VOL := 1.0
+const MIGRATION_CAPITAL_VOL := 2.0
+# Per-tick decay applied to every edge's flow accumulator before the migration
+# pass, so an edge that stops carrying traffic fades back to nothing.
+const MIGRATION_FLOW_DECAY := 1.0
+
 # Thresholds for sector control flip
 const FLIP_RATIO := 1.8          # attacker needs this multiple of strength to flip
 
@@ -69,6 +102,8 @@ func start_campaign(size: int, seed_val: int) -> void:
 	sectors = SectorMapGenerator.generate(size, seed_val)
 	supply_credit = 0.0
 	intel_reveal.clear()
+	migration_events.clear()
+	_migration_flow.clear()
 	_recompute_supply_tier()
 	print("[WarState] Campaign started — %d sectors, seed %d, supply tier %d"
 		  % [sectors.size(), seed_val, supply_tier])
@@ -77,6 +112,9 @@ func start_campaign(size: int, seed_val: int) -> void:
 func tick(times: int = 1) -> void:
 	for _t in times:
 		war_tick_count += 1
+		# Reset the per-tick formation log before production/migration so it only
+		# ever reflects this tick's transfers (M5 legibility layer).
+		migration_events.clear()
 		_produce_fleets()
 		_migrate_to_front()
 		_resolve_pressure()
@@ -392,6 +430,9 @@ func _migrate_to_front() -> void:
 	# friendly border. Capital priority: contested target (always) >
 	# same-side neighbour under heavy push (relief). Carriers and support
 	# carriers stay anchored at production sectors.
+	# Decay every edge's flow accumulator once before this tick's transfers, so
+	# edges that stopped carrying traffic fade back toward SMALL/none.
+	_decay_migration_flow()
 	for i in sectors.size():
 		var donor: SectorData = sectors[i]
 		var friendly_side: bool
@@ -403,11 +444,15 @@ func _migrate_to_front() -> void:
 			_:
 				continue  # contested sectors don't donate
 		var target_idx: int = _pick_frigate_target(donor, friendly_side)
+		var sent_frigate := false
 		if target_idx >= 0:
-			_transfer_frigate(donor, sectors[target_idx], friendly_side)
+			sent_frigate = _transfer_frigate(donor, sectors[target_idx], friendly_side)
+			if sent_frigate:
+				_record_migration(i, target_idx, friendly_side, MIGRATION_FRIGATE_VOL)
 		var capital_idx: int = _pick_capital_target(donor, friendly_side)
 		if capital_idx >= 0:
-			_transfer_capital(donor, sectors[capital_idx], friendly_side)
+			if _transfer_capital(donor, sectors[capital_idx], friendly_side):
+				_record_migration(i, capital_idx, friendly_side, MIGRATION_CAPITAL_VOL)
 
 
 # Pick the highest-priority frigate-flow target adjacent to donor.
@@ -483,22 +528,23 @@ func _is_under_heavy_push(t: SectorData, friendly_side: bool) -> bool:
 	return theirs >= ours * CAPITAL_RELIEF_RATIO and theirs > 0.0
 
 
-func _transfer_frigate(donor: SectorData, target: SectorData, friendly_side: bool) -> void:
+func _transfer_frigate(donor: SectorData, target: SectorData, friendly_side: bool) -> bool:
 	var donor_fleet: Dictionary = donor.friendly_fleet if friendly_side else donor.enemy_fleet
 	var target_fleet: Dictionary = target.friendly_fleet if friendly_side else target.enemy_fleet
 	if int(donor_fleet.get("frigates", 0)) <= 0:
-		return
+		return false
 	if int(target_fleet.get("frigates", 0)) >= _migration_ceiling(target, "frigates"):
-		return
+		return false
 	donor_fleet["frigates"] = int(donor_fleet["frigates"]) - 1
 	target_fleet["frigates"] = int(target_fleet.get("frigates", 0)) + 1
 	donor.recompute_strength()
 	target.recompute_strength()
+	return true
 
 
 # Transfer one capital from donor to target — cheapest available class first
 # (destroyer before cruiser). Carriers and support carriers never migrate.
-func _transfer_capital(donor: SectorData, target: SectorData, friendly_side: bool) -> void:
+func _transfer_capital(donor: SectorData, target: SectorData, friendly_side: bool) -> bool:
 	var donor_fleet: Dictionary = donor.friendly_fleet if friendly_side else donor.enemy_fleet
 	var target_fleet: Dictionary = target.friendly_fleet if friendly_side else target.enemy_fleet
 	for k: String in CAPITAL_MIGRATION_ORDER:
@@ -510,7 +556,8 @@ func _transfer_capital(donor: SectorData, target: SectorData, friendly_side: boo
 		target_fleet[k] = int(target_fleet.get(k, 0)) + 1
 		donor.recompute_strength()
 		target.recompute_strength()
-		return
+		return true
+	return false
 
 
 # Per-target migration ceiling for a ship class. Friendly/enemy sectors cap at
@@ -522,6 +569,104 @@ func _migration_ceiling(target: SectorData, class_key: String) -> int:
 	if target.control == SectorData.SectorControl.CONTESTED:
 		return cap * MIGRATION_OVERFLOW_FACTOR
 	return cap
+
+
+# ---------------------------------------------------------------------------
+# Migration formations (M5) — pure bookkeeping over the transfers above
+# ---------------------------------------------------------------------------
+
+# Decay every edge's flow accumulator by MIGRATION_FLOW_DECAY (clamped to >= 0),
+# dropping edges that have faded to nothing so the dictionary doesn't grow
+# unbounded over a long campaign.
+func _decay_migration_flow() -> void:
+	if _migration_flow.is_empty():
+		return
+	var to_erase: Array = []
+	for k: Vector2i in _migration_flow:
+		var rec: Dictionary = _migration_flow[k]
+		var v: float = float(rec.get("vol", 0.0)) - MIGRATION_FLOW_DECAY
+		if v <= 0.0:
+			to_erase.append(k)
+		else:
+			rec["vol"] = v
+	for k: Vector2i in to_erase:
+		_migration_flow.erase(k)
+
+
+# Record one transfer along edge (from → to) for this tick. `vol` is the per-unit
+# flow weight (frigate vs capital). Updates both the decaying flow accumulator
+# (for sustained-flow LARGE detection) and the current-tick migration_events
+# log (aggregated per edge so a frigate + capital on the same edge read as one
+# formation, not two arrows).
+func _record_migration(from_idx: int, to_idx: int, friendly_side: bool, vol: float) -> void:
+	var side: int = 0 if friendly_side else 1
+	var key := Vector2i(from_idx, to_idx)
+
+	# Accumulate the decaying per-edge flow volume.
+	var flow: Dictionary = _migration_flow.get(key, {"vol": 0.0, "side": side})
+	flow["vol"] = float(flow.get("vol", 0.0)) + vol
+	flow["side"] = side
+	_migration_flow[key] = flow
+
+	# Find or create this tick's aggregated event for the edge.
+	var ev: Dictionary = {}
+	for e: Dictionary in migration_events:
+		if int(e["from"]) == from_idx and int(e["to"]) == to_idx:
+			ev = e
+			break
+	if ev.is_empty():
+		ev = {"from": from_idx, "to": to_idx, "side": side,
+			  "frigates": 0, "capitals": 0, "size_class": 1}
+		migration_events.append(ev)
+
+	# A capital weight (>= MIGRATION_CAPITAL_VOL) counts as a capital, else frigate.
+	if vol >= MIGRATION_CAPITAL_VOL:
+		ev["capitals"] = int(ev.get("capitals", 0)) + 1
+	else:
+		ev["frigates"] = int(ev.get("frigates", 0)) + 1
+	ev["size_class"] = _migration_size_class(ev, float(flow["vol"]))
+
+
+# Derive a 1–3 size class for an edge formation. SMALL = a lone frigate;
+# MEDIUM = a frigate + a capital this tick (a mixed column); LARGE = the edge
+# has carried sustained traffic (accumulated flow >= MIGRATION_LARGE_VOL).
+func _migration_size_class(ev: Dictionary, accumulated_vol: float) -> int:
+	if accumulated_vol >= MIGRATION_LARGE_VOL:
+		return 3
+	var caps: int = int(ev.get("capitals", 0))
+	var frigs: int = int(ev.get("frigates", 0))
+	if caps > 0 and frigs > 0:
+		return 2
+	if caps > 0:
+		return 2
+	return 1
+
+
+# Public read surface for the UI: the current tick's formations sorted largest
+# first (size_class desc, then accumulated flow desc), capped at `limit`. Returns
+# copies so callers can't mutate the live log. Each entry carries the edge
+# endpoints, side, unit counts, size_class, and a SMALL/MEDIUM/LARGE label.
+func top_migration_formations(limit: int = 6) -> Array:
+	var out: Array = migration_events.duplicate(true)
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a["size_class"]) != int(b["size_class"]):
+			return int(a["size_class"]) > int(b["size_class"])
+		var fa: float = float(_migration_flow.get(Vector2i(int(a["from"]), int(a["to"])), {}).get("vol", 0.0))
+		var fb: float = float(_migration_flow.get(Vector2i(int(b["from"]), int(b["to"])), {}).get("vol", 0.0))
+		return fa > fb)
+	if out.size() > limit:
+		out = out.slice(0, limit)
+	for e: Dictionary in out:
+		e["size_label"] = migration_size_label(int(e["size_class"]))
+	return out
+
+
+# SMALL / MEDIUM / LARGE label for a 1–3 size_class. Shared by the UI panels.
+func migration_size_label(size_class: int) -> String:
+	match size_class:
+		3: return "LARGE"
+		2: return "MEDIUM"
+	return "SMALL"
 
 
 # ---------------------------------------------------------------------------
