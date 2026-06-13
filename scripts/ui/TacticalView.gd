@@ -648,6 +648,17 @@ class TUnit:
 	# REPAIRING posture: self-repair deferred until first contact.
 	var strike_repair_armed:  bool  = false
 
+	# Carrier In-System Jump (MP, replaces time-acceleration) — per-carrier SIM
+	# state, counted in sim ticks (deterministic, folded into compute_state_hash).
+	# insys_jump_ticks_left counts DOWN from INSYS_JUMP_CHANNEL_TICKS while
+	# channeling; -1 == not channeling. insys_jump_dest is the teleport target.
+	# insys_jump_cd_ticks counts the post-jump cooldown down to 0 (ability
+	# unavailable while > 0). The channel is UNINTERRUPTIBLE — only the carrier's
+	# death (hull <= 0) cancels it. See _tick_insys_jumps.
+	var insys_jump_ticks_left: int     = -1
+	var insys_jump_dest:       Vector2 = Vector2.ZERO
+	var insys_jump_cd_ticks:   int     = 0
+
 	# Frigate Point-Defense Surge — capital ability. Spent via KEY_G; sets
 	# surge_until = _mission_time + CAP_SURGE_DURATION. While active every
 	# hardpoint cooldown is multiplied by CAP_SURGE_CD_MUL (faster RPM) and
@@ -859,6 +870,19 @@ const CARRIER_JUMP_DURATION  := 50.0
 # Jump-out countdown freezes while the carrier took damage within this many
 # seconds (sustained fire holds the window open — see _tick_carrier_strike_jump_out).
 const CARRIER_JUMP_FIRE_GRACE := 1.5
+
+# Carrier In-System Jump (MP ability, replaces time-acceleration). The player's
+# carrier (and its owned fleet) redeploys across the tactical map after a fixed
+# windup, counted in SIM TICKS (deterministic, folded into compute_state_hash —
+# NOT wall-clock). 10 s channel + 60 s cooldown at SIM_DT (1/30 s) → 300 / 1800
+# ticks. The channel is UNINTERRUPTIBLE: taking fire does not pause or cancel it;
+# only the carrier's death (hull <= 0) aborts the jump. Visible cyan windup ring
+# around the channeling carrier (drawn for every carrier, friend or foe, so the
+# only counter is to kill it before the timer ends).
+const INSYS_JUMP_CHANNEL_SECONDS := 10.0
+const INSYS_JUMP_COOLDOWN_SECONDS := 60.0
+const INSYS_JUMP_CHANNEL_TICKS := int(INSYS_JUMP_CHANNEL_SECONDS / SIM_DT)   # 300
+const INSYS_JUMP_COOLDOWN_TICKS := int(INSYS_JUMP_COOLDOWN_SECONDS / SIM_DT) # 1800
 
 # CARRIER_STRIKE reinforcement-wave schedule — SECONDS AFTER FIRST CONTACT
 # (Mechanism A), not seconds after sector-load: on the 8x map the approach
@@ -1314,6 +1338,12 @@ var _rosette_wing_id := -1
 var _rosette_hover   := -1             # slice index, or -1 for none
 var _rosette_cursor  := Vector2.ZERO   # last cursor position (screen)
 
+# Carrier In-System Jump targeting — local/per-client UI ARMING state ONLY (NOT
+# sim state). Pressing [J] arms targeting; the next left-click on empty space
+# submits a CARRIER_JUMP command (which IS sim state) and disarms. Esc / a second
+# [J] cancels. Never networked, never in the state hash.
+var _jump_arm        := false
+
 # Fog of war (SIM source of truth) — TEAM-1 ids detected by TEAM-0. This is the
 # canonical, deterministic, team-0-vs-team-1 vision the SIM reads: team-0 wing
 # target acquisition, broadside threat, NPC-capital picks. It is identical on
@@ -1645,6 +1675,12 @@ func _sim_step() -> void:
 	_perf_begin("projectiles")
 	_advance_projectiles(delta)
 	_perf_end("projectiles")
+
+	# Carrier in-system jump — channel + cooldown countdown, counted in sim ticks
+	# (deterministic). Fires the per-carrier fleet teleport when a channel ends.
+	# Placed after movement/weapons so the jump resolves on the same tick state
+	# the hash will fold.
+	_tick_insys_jumps()
 
 	# Streaming war feedback (Part 4): periodically settle capital deaths into the
 	# current sector so it thins / flips mid-fight. Runs only while unpaused (we
@@ -2107,6 +2143,35 @@ func _draw_world() -> void:
 			# Inner ring at half radius — steady but slightly dimmer.
 			draw_arc(sp_c, r_outer * 0.55, 0.0, TAU, 36,
 				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.35), 1.0)
+
+	# Carrier In-System Jump — cyan windup ring around every channeling carrier
+	# (friend or foe). Visible to enemies by design: the only counter is to kill
+	# the carrier before the timer ends. The ring CONTRACTS as the channel
+	# completes (full at start, collapses to the hull at fire) and a dashed line
+	# + marker telegraph the destination. Reuses C_INTEL (the scan/info cyan).
+	for cj: TUnit in _units.values():
+		if not cj.is_carrier or cj.insys_jump_ticks_left < 0 or cj.hull <= 0.0:
+			continue
+		var jfrac: float = clampf(
+			float(cj.insys_jump_ticks_left) / float(INSYS_JUMP_CHANNEL_TICKS), 0.0, 1.0)
+		var jsp: Vector2 = w2s(cj.position)
+		# Ring shrinks 200 px → 60 px world-space as the channel empties; alpha
+		# pulses for a "charging" feel.
+		var jr: float = (60.0 + 140.0 * jfrac) * cam_zoom
+		var jpulse: float = 0.55 + absf(sin(_pulse * 1.8)) * 0.35
+		draw_arc(jsp, jr, 0.0, TAU, 48,
+			Color(C_INTEL.r, C_INTEL.g, C_INTEL.b, jpulse), 1.8)
+		# Sweep arc — a filling clock hand reading "how charged" (1-jfrac of TAU).
+		draw_arc(jsp, jr * 0.62, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - jfrac), 40,
+			Color(C_INTEL.r, C_INTEL.g, C_INTEL.b, 0.7), 2.2)
+		# Destination tell — route line + ring marker at the jump target (mirrors
+		# the waypoint route style: thin line + concentric ring).
+		var jdest: Vector2 = w2s(cj.insys_jump_dest)
+		if _on_screen(jdest, 60.0):
+			draw_line(jsp, jdest, Color(C_INTEL.r, C_INTEL.g, C_INTEL.b, 0.35), 1.2)
+			draw_arc(jdest, 14.0, 0.0, TAU, 24,
+				Color(C_INTEL.r, C_INTEL.g, C_INTEL.b, 0.6), 1.4)
+			draw_arc(jdest, 5.0, 0.0, TAU, 12, C_INTEL, 1.6)
 
 	# Scan zone(s)
 	if not _scan_nodes.is_empty():
@@ -3436,7 +3501,9 @@ func _input(event: InputEvent) -> void:
 					# once StrategicConductor (M3) drives begin_battle for real.
 					_debug_start_test_battle()
 				KEY_ESCAPE:
-					if _rosette_open:
+					if _jump_arm:
+						_jump_arm = false
+					elif _rosette_open:
 						_rosette_open    = false
 						_rosette_wing_id = -1
 						_rosette_hover   = -1
@@ -3474,12 +3541,43 @@ func _input(event: InputEvent) -> void:
 					elif _carrier_id in _units:
 						submit_command(CommandDataScript.clear_waypoints(_carrier_id))
 					queue_redraw()
+				# Carrier In-System Jump — [J] arms destination targeting; the next
+				# left-click on empty space submits a CARRIER_JUMP command. Only the
+				# local carrier can be armed; gated on it being live + ready (off
+				# cooldown, not already channeling). A second [J] cancels.
+				KEY_J:
+					_toggle_jump_arm()
 
 
 func _hotkey_order(order: int) -> void:
 	if _selected_id in _units and _units[_selected_id].is_wing:
 		submit_command(CommandDataScript.set_order(_selected_id, order))
 		queue_redraw()
+
+
+# [J] arm/disarm the carrier in-system jump destination picker. Local UI only —
+# the actual jump is a CARRIER_JUMP command submitted on the next empty-space
+# click (see _on_left_click). Gated on the local carrier being live and ready.
+func _toggle_jump_arm() -> void:
+	if _jump_arm:
+		_jump_arm = false
+		queue_redraw()
+		return
+	if not (_carrier_id in _units):
+		return
+	var c: TUnit = _units[_carrier_id]
+	if c.hull <= 0.0:
+		return
+	if c.insys_jump_ticks_left >= 0:
+		_notif("JUMP DRIVE ALREADY CHARGING", 2.0)
+		return
+	if c.insys_jump_cd_ticks > 0:
+		_notif("JUMP DRIVE ON COOLDOWN — %d s" %
+			int(ceil(float(c.insys_jump_cd_ticks) * SIM_DT)), 2.0)
+		return
+	_jump_arm = true
+	_notif("JUMP — CLICK DESTINATION", 2.5)
+	queue_redraw()
 
 
 # Resolve the currently selected wing to its leader if appropriate. Returns
@@ -4239,6 +4337,16 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 
 	var world_pos := s2w(screen_pos)
 
+	# Carrier in-system jump destination pick — [J] armed this; the click commits
+	# the destination as a CARRIER_JUMP command (sim state) on the LOCAL carrier,
+	# then disarms. Takes priority over selection/waypoint handling below.
+	if _jump_arm:
+		_jump_arm = false
+		if _carrier_id in _units:
+			submit_command(CommandDataScript.carrier_jump(_carrier_id, world_pos))
+		queue_redraw()
+		return
+
 	# Click on enemy → set as strike target for selected wing
 	var clicked_enemy := _unit_at(world_pos, 1)
 	if clicked_enemy != null and _selected_id in _units:
@@ -4618,6 +4726,7 @@ func _unload_sector() -> void:
 	_explosions.clear()
 	_jump_flashes.clear()
 	_jump_fx.clear()          # hyperspace bursts — must not linger into the next sector
+	_jump_arm = false         # in-system jump targeting is local UI — drop it on sector change
 	_pings.clear()
 	# War-tick feedback chips are mission-only; don't leak onto the next sector's HUD.
 	_wartick_chips.clear()
@@ -4745,6 +4854,11 @@ func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
 	carrier.facing = facing
 	carrier.velocity = Vector2.ZERO
 	carrier.waypoints.clear()
+	# In-system jump is intra-sector — clear any in-flight channel/cooldown so a
+	# travel jump-out mid-charge doesn't carry the timer into the new sector.
+	carrier.insys_jump_ticks_left = -1
+	carrier.insys_jump_dest = Vector2.ZERO
+	carrier.insys_jump_cd_ticks = 0
 	# Re-form airborne wings around the carrier; clear engagement state.
 	var slot := 0
 	for u: TUnit in _units.values():
@@ -10664,6 +10778,12 @@ func compute_state_hash() -> int:
 			int(round(u.position.y)),
 			int(round(u.hull * 1000.0)),
 			int(round(u.facing * 1000.0)),
+			# Carrier in-system jump channel + cooldown — sim state, not UI.
+			# Already-integer tick counts (default -1 / 0 for non-carriers), so
+			# they fold in without quantization. Two clients that disagree on a
+			# carrier's channel progress trip the desync check here.
+			u.insys_jump_ticks_left,
+			u.insys_jump_cd_ticks,
 		])
 	return h
 
@@ -10761,9 +10881,93 @@ func _apply_command(cmd) -> void:
 	queue_redraw()
 
 
-# Phase-0 stub — real implementation lands with the in-system jump ability.
-func _begin_insys_jump(_unit, _dest: Vector2) -> void:
-	pass  # TODO(mp Agent #6): 10s uninterruptible channel + fleet teleport
+# Carrier In-System Jump — begin the windup. Routed from _apply_command on a
+# CARRIER_JUMP command (human input → submit_command, or a bot → _apply_command
+# directly), so this runs identically on every lockstep client. The channel is
+# counted DOWN in sim ticks by _tick_insys_jumps and fires the teleport when it
+# hits 0. Per-carrier: `unit` is the issuing player's carrier (resolved by the
+# command's unit_id / ownership gate), NOT the single _carrier_id — N carriers
+# can each be channeling their own jump.
+#
+# Guards (all deterministic, no per-client UI state): the unit must be a live
+# carrier, must not already be channeling, and must be off cooldown. A rejected
+# call is a silent no-op so every client reaches the same state.
+func _begin_insys_jump(unit, dest: Vector2) -> void:
+	if unit == null or not unit.is_carrier or unit.hull <= 0.0:
+		return
+	if unit.insys_jump_ticks_left >= 0:
+		return  # already channeling — ignore re-issue (no recharge, no retarget)
+	if unit.insys_jump_cd_ticks > 0:
+		return  # ability on cooldown
+	# Clamp the destination into the playfield so a stray click can't fling the
+	# fleet off-map (deterministic clamp — same on every client).
+	unit.insys_jump_dest = Vector2(
+		clampf(dest.x, 0.0, WORLD_W),
+		clampf(dest.y, 0.0, WORLD_H))
+	unit.insys_jump_ticks_left = INSYS_JUMP_CHANNEL_TICKS
+	# Tell only matters for the local human's carrier (chip is per-client UI, not
+	# sim state) — but the windup RING is drawn for every channeling carrier.
+	if unit.id == _carrier_id:
+		_notif("JUMP DRIVE CHARGING — %.0f s" % INSYS_JUMP_CHANNEL_SECONDS, 2.5)
+	queue_redraw()
+
+
+# Per-tick channel + cooldown countdown for every carrier's in-system jump. Runs
+# from _sim_step (deterministic, fixed SIM_DT) — NOT _process, so the counts are
+# identical on all lockstep clients and survive being folded into the state hash.
+# Walks carriers by owner (not _carrier_id) so N players each tick their own jump.
+func _tick_insys_jumps() -> void:
+	for u: TUnit in _units.values():
+		if not u.is_carrier:
+			continue
+		# Cooldown bleeds down independently of channel state.
+		if u.insys_jump_cd_ticks > 0:
+			u.insys_jump_cd_ticks -= 1
+		if u.insys_jump_ticks_left < 0:
+			continue
+		# UNINTERRUPTIBLE channel — only the carrier's death cancels it. (Taking
+		# fire / issuing a move does NOT pause or abort; locked design decision.)
+		if u.hull <= 0.0:
+			u.insys_jump_ticks_left = -1
+			continue
+		u.insys_jump_ticks_left -= 1
+		if u.insys_jump_ticks_left <= 0:
+			_fire_insys_jump(u)
+
+
+# Channel complete — teleport the carrier AND every unit it owns (wings/escorts)
+# to the destination, preserving each unit's offset relative to the carrier so
+# the formation lands intact. Reuses spawn_jump_fx for the departure/arrival
+# bursts (FX is a TTL transient; it survives pause and renders in _draw_world).
+func _fire_insys_jump(carrier: TUnit) -> void:
+	var origin: Vector2 = carrier.position
+	var dest: Vector2 = carrier.insys_jump_dest
+	var shift: Vector2 = dest - origin
+	# Teleport the carrier's whole owned fleet by the same delta — relative
+	# formation offsets are preserved. Matched by owner_peer_id so a 4-player
+	# match only moves the issuing commander's units, not everyone's.
+	var owner: int = carrier.owner_peer_id
+	for u: TUnit in _units.values():
+		if u.hull <= 0.0:
+			continue
+		if u.id == carrier.id or (u.owner_peer_id == owner and (u.is_wing or u.is_carrier)):
+			u.position += shift
+			# Drop momentum so a redeployed unit doesn't coast off in its
+			# pre-jump heading (mirrors _launch_wing zeroing velocity).
+			u.velocity = Vector2.ZERO
+	# Clear channel, start cooldown.
+	carrier.insys_jump_ticks_left = -1
+	carrier.insys_jump_dest = Vector2.ZERO
+	carrier.insys_jump_cd_ticks = INSYS_JUMP_COOLDOWN_TICKS
+	# FX tell — departure burst at the origin, arrival burst at the destination.
+	spawn_jump_fx(origin, "departure")
+	spawn_jump_fx(dest, "arrival")
+	if carrier.id == _carrier_id:
+		_notif("CARRIER JUMP COMPLETE", 2.0)
+		# Re-centre the local view on the redeployed carrier so the player isn't
+		# left staring at empty origin space (camera is per-client, not sim).
+		cam_pos = carrier.position
+	queue_redraw()
 
 
 # ---------------------------------------------------------------------------
