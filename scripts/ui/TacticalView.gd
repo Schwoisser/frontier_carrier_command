@@ -5,6 +5,11 @@ const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const Weapons = preload("res://scripts/data/Weapons.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
+# Multi-commander battle contract (M2). Preloaded (not referenced by bare global
+# name) so a cold headless boot resolves them deterministically — the editor's
+# global_script_class_cache may not be regenerated. See docs/conventions.md.
+const BattleSpecScript = preload("res://scripts/net/BattleSpec.gd")
+const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
 
 # =============================================================================
 #  TacticalView — real-time RTS combat layer
@@ -45,6 +50,13 @@ const C_BG       := Color(0.03, 0.05, 0.08)
 const C_GRID     := Color(0.07, 0.11, 0.09, 0.30)
 const C_FRIENDLY := Color(0.20, 0.90, 0.45)
 const C_ENEMY    := Color(0.90, 0.22, 0.22)
+# Allied-commander palette (multi-commander campaign — M2). The LOCAL human's own
+# units render C_FRIENDLY; same-team commanders OWNED by other peers render C_ALLY
+# (a cooler teal-blue) so the player reads "my fleet" vs "my ally's fleet" vs
+# C_ENEMY at a glance. In single-player there are no other same-team commanders,
+# so C_ALLY never appears and the SP read is unchanged. Distinct hue, not a tint
+# of C_FRIENDLY, so it survives at zoom 0.045.
+const C_ALLY     := Color(0.25, 0.62, 0.95)
 const C_TEXT     := Color(0.65, 0.88, 0.75)
 const C_DIM      := Color(0.32, 0.50, 0.40)
 const C_ACCENT   := Color(0.22, 0.92, 0.48)
@@ -355,6 +367,12 @@ class TUnit:
 	var unit_type: String = "" # "carrier","cruiser","destroyer","frigate" or wing key
 	var is_wing: bool = false
 	var is_carrier: bool = false
+	# Carrier class (0 Escort / 1 Fleet / 2 Super) baked at spawn from the owning
+	# commander's CommanderSpec. Read by _draw_unit for the carrier silhouette +
+	# label instead of GameManager.carrier_class — with N carriers the global flat
+	# field is only the LOCAL human's class, so every other carrier would otherwise
+	# render with the wrong silhouette. Defaults to 0 for non-carriers (unused).
+	var carrier_class: int = 0
 	var is_primary_target: bool = false
 
 	var position: Vector2 = Vector2.ZERO
@@ -693,6 +711,23 @@ var _enemy_next_wing_idx := -2
 # entry equal to `_carrier_id`. Both are assigned together at spawn (one site).
 var _carrier_id      := -1
 var _carrier_by_owner: Dictionary = {}   # owner_peer_id (int) -> carrier unit id (int)
+
+# ── Multi-carrier battle (multi-commander campaign — M2) ─────────────────────
+# When the strategic conductor hands a BattleSpec to begin_battle(), it is stored
+# here and consumed by _spawn_carriers / _spawn_wings_for to mint one carrier per
+# commander (instead of the single GameManager-backed local carrier). Null in the
+# legacy single-commander path (_spawn_carrier / _spawn_wings) — SP and the M0
+# single-carrier flow keep working unchanged. Runtime-only; not persisted.
+var _battle_roster = null   # BattleSpec — untyped for cold-boot class-cache safety
+# True while a multi-carrier battle (team-elimination terminator) is running. The
+# mission-objective path (_check_mission's 10-type ladder) is gated OFF while this
+# is set; _check_battle_outcome runs instead. False in the single-carrier flow.
+var _battle_active := false
+# Local-human spectate flag (M2). Set true when the LOCAL human's carrier dies in
+# a battle — a VIEW-STATE flag ONLY. The sim keeps running (other commanders fight
+# on) so the lockstep barrier is never left early; the local client just loses its
+# command anchor and watches. Mission-only; not persisted.
+var _local_spectating := false
 var _carrier_prev_hull := 1.0   # previous-frame hull, used to detect new damage
 var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications
 var _primary_id      := -1
@@ -1278,12 +1313,23 @@ var _rosette_wing_id := -1
 var _rosette_hover   := -1             # slice index, or -1 for none
 var _rosette_cursor  := Vector2.ZERO   # last cursor position (screen)
 
-# Fog of war — enemy IDs currently detected by a friendly unit
+# Fog of war (SIM source of truth) — TEAM-1 ids detected by TEAM-0. This is the
+# canonical, deterministic, team-0-vs-team-1 vision the SIM reads: team-0 wing
+# target acquisition, broadside threat, NPC-capital picks. It is identical on
+# every lockstep client and MUST NOT be replaced by a per-client render view.
 var _visible_enemy_ids: Dictionary = {}
-# Symmetric fog: friendly IDs currently detected by an enemy unit. Built in the
-# same pass as _visible_enemy_ids — see _update_visibility. Cloaked friendlies
-# (Stealth Fighter) are excluded mirroring the enemy-cloak gate.
+# Symmetric SIM fog — TEAM-0 ids detected by TEAM-1. Built in the same pass as
+# _visible_enemy_ids (see _update_visibility); read by team-1 AI via
+# _visibility_for_team. Cloaked friendlies (Stealth Fighter) are excluded
+# mirroring the enemy-cloak gate. Also a SIM read — deterministic, team-canonical.
 var _visible_friendly_ids: Dictionary = {}
+# RENDER fog (per-client view-state, M2) — ids of units on the side OPPOSITE the
+# LOCAL client's team that the local team currently detects. This is what the
+# DRAW / minimap / inspect-hit-test layer shows; it is derived from the canonical
+# sim sets each frame and is NEVER fed back into the sim (would desync lockstep —
+# different clients have different local teams). In SP the local team is 0, so
+# this equals _visible_enemy_ids exactly and the render is byte-identical.
+var _render_visible_ids: Dictionary = {}
 
 # Enemy-AI tuning dictionary, frozen at mission start from the war state's
 # supply_tier. Single read site for tier-varying knobs so a future balance
@@ -1859,6 +1905,15 @@ func _update_visibility() -> void:
 				if enemy.position.distance_squared_to(pp) <= ping_r2:
 					_visible_enemy_ids[enemy.id] = true
 
+	# RENDER fog (M2) — the per-client view of the opposing side. Derived from the
+	# canonical sim sets, never fed back into them. In SP / local-team-0 this is
+	# exactly _visible_enemy_ids (the team-1 units team-0 sees). When the local
+	# client commands team 1, it is _visible_friendly_ids (the team-0 units team-1
+	# sees) — i.e. "the units I, the local player, can detect on the other side".
+	# Co-op (multiple same-team commanders) is already shared: the canonical sets
+	# union every same-team observer, so an ally's sensor reveal shows on my map.
+	_render_visible_ids = _visible_friendly_ids if _local_team() == 1 else _visible_enemy_ids
+
 	# Update last-known positions for all currently visible enemies
 	for id: int in _visible_enemy_ids:
 		var u: TUnit = _units.get(id) as TUnit
@@ -2254,7 +2309,7 @@ func _draw_world() -> void:
 		for unit: TUnit in _units.values():
 			if unit.hull <= 0.0 or unit.docked:
 				continue
-			if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
+			if _render_hidden(unit):
 				continue
 			# Trails are nose-anchored short tails — a 40 px screen-margin cull
 			# covers the longest plausible trail span at any zoom we draw at.
@@ -2312,7 +2367,7 @@ func _draw_world() -> void:
 	for unit: TUnit in _units.values():
 		if unit.docked:
 			continue
-		if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
+		if _render_hidden(unit):
 			continue
 		_draw_unit(unit)
 	_perf_end("draw_units")
@@ -3364,6 +3419,13 @@ func _input(event: InputEvent) -> void:
 				KEY_F3:
 					_perf_hud_visible = not _perf_hud_visible
 					queue_redraw()
+				KEY_F10:
+					# TEST HOOK (M2): synthesize a 2v2 multi-carrier battle from the
+					# current GameManager state and (re)spawn it in place. Lets a dev
+					# smoke-test multi-carrier spawn / team-colour / side-elimination
+					# without the (not-yet-built) strategic co-location caller. Remove
+					# once StrategicConductor (M3) drives begin_battle for real.
+					_debug_start_test_battle()
 				KEY_ESCAPE:
 					if _rosette_open:
 						_rosette_open    = false
@@ -4205,8 +4267,10 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 
 func _spawn_all() -> void:
 	# Persistent entities — minted once on first boot; guarded against re-mint so
-	# a sector reload keeps the same carrier + wings (see _spawn_carrier/_wings).
-	_spawn_carrier()
+	# a sector reload keeps the same carrier + wings. _spawn_carriers dispatches to
+	# the multi-carrier path when a BattleSpec is active (begin_battle), else the
+	# single local carrier (_spawn_carrier). _spawn_wings mirrors that dispatch.
+	_spawn_carriers()
 	_spawn_wings()
 	# Transient battlefield — rebuilt on every sector load.
 	_spawn_sector_contents()
@@ -4692,33 +4756,100 @@ func _spawn_carrier() -> void:
 	# re-mint. Position / facing are reset by _reset_carrier_for_arrival instead.
 	if _carrier_id in _units and _units[_carrier_id].hull > 0.0:
 		return
+	var u := _make_carrier_unit(GameManager.local_peer_id, 0,
+		GameManager.carrier_class, GameManager.carrier_hull_pct,
+		Vector2(1415.0, WORLD_H * 0.5), 0.0)
+	_units[u.id] = u
+	_carrier_id = u.id
+	_carrier_by_owner[u.owner_peer_id] = u.id
+
+
+# Build a carrier TUnit for the given commander. Shared by the single-carrier
+# (_spawn_carrier) and multi-carrier (_spawn_carriers) paths so the stat baking
+# (class-driven attack/defense, weapons, PD charge) lives in one place. Stores
+# carrier_class on the TUnit so _draw_unit renders each carrier's own silhouette.
+func _make_carrier_unit(owner_peer: int, team: int, carrier_class: int,
+		hull_pct: float, pos: Vector2, facing: float) -> TUnit:
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
-	u.team = 0
-	u.owner_peer_id = GameManager.local_peer_id   # player carrier — controlling peer (0 in SP)
+	u.team = team
+	u.owner_peer_id = owner_peer   # controlling peer (0 == local human in SP)
 	u.unit_type = "carrier"
 	u.is_carrier = true
-	u.position = Vector2(1415.0, WORLD_H * 0.5)
-	u.facing = 0.0
-	u.hull = GameManager.carrier_hull_pct
+	u.carrier_class = carrier_class
+	u.position = pos
+	# Enemy-side carriers face back toward the friendly arrival (PI), friendly-side
+	# face into the map (0) — mirrors _new_enemy / _spawn_carrier facing.
+	u.facing = facing
+	u.hull = clampf(hull_pct, 0.01, 1.0)
 	u.speed = 28.0
 	u.accel = 18.0
 	u.turn_rate = 0.32
-	# Pull attack/defense from the active carrier class — defense is the evasion
-	# stat, smaller carriers are tougher to hit than supercarriers.
-	var c_stats: Dictionary = GameManager.CARRIER_STATS[GameManager.carrier_class]
+	# Pull attack/defense from the carrier class — defense is the evasion stat,
+	# smaller carriers are tougher to hit than supercarriers.
+	var cc: int = clampi(carrier_class, 0, GameManager.CARRIER_STATS.size() - 1)
+	var c_stats: Dictionary = GameManager.CARRIER_STATS[cc]
 	u.attack_power = float(c_stats.get("attack", 0.45))
 	u.defense = float(c_stats.get("defense", 0.10))
 	u.attack_range = 160.0
 	u.detect_range = 200.0
 	u.initial_hull = u.hull
-	# One PD-curtain charge per mission. Reset implicitly — fresh TUnit per
-	# spawn means no save/load coupling needed.
+	# One PD-curtain charge per mission. Reset implicitly — fresh TUnit per spawn.
 	u.pd_bubble_charges = 1
 	_populate_weapons(u)
-	_units[u.id] = u
-	_carrier_id = u.id
-	_carrier_by_owner[u.owner_peer_id] = u.id
+	return u
+
+
+# Multi-carrier spawn (M2). Mints one carrier per CommanderSpec in the active
+# BattleSpec, team-assigned and owner-tagged, positioned by side. Friendly-side
+# (team 0) carriers stack near the friendly arrival corridor; enemy-side (team 1)
+# carriers stack on the right-anchor geometry the enemy fleet uses. Sets
+# `_carrier_id` to the local human's carrier so every local-anchor read site
+# (camera / HUD / waypoint / selection / jump UI) still resolves to "my carrier".
+# Falls through to the single-carrier path when no battle roster is present.
+func _spawn_carriers() -> void:
+	if _battle_roster == null:
+		_spawn_carrier()
+		return
+	# Persistent: if carriers already exist (sector reload mid-battle), keep them.
+	if not _living_carriers().is_empty():
+		return
+	var commanders: Array = _battle_roster.commanders
+	# Per-side lane index so same-side carriers stack on distinct lane offsets
+	# instead of overlapping. Friendly side lays out from the left arrival
+	# corridor; enemy side from the right-anchor geometry (_spawn_enemy_fleet uses
+	# WORLD_W - 1700 as its column anchor — carriers sit a bit deeper).
+	var friendly_lane := 0
+	var enemy_lane := 0
+	var local_set := false
+	for spec in commanders:
+		var team: int = int(spec.team)
+		var pos: Vector2
+		var facing: float
+		if team == 0:
+			var fy: float = WORLD_H * 0.5 + (float(friendly_lane) - 0.5) * 900.0
+			pos = Vector2(1415.0, fy)
+			facing = 0.0
+			friendly_lane += 1
+		else:
+			var ey: float = WORLD_H * 0.5 + (float(enemy_lane) - 0.5) * 900.0
+			pos = Vector2(WORLD_W - 1700.0, ey)
+			facing = PI
+			enemy_lane += 1
+		var u := _make_carrier_unit(int(spec.owner_id), team,
+			int(spec.carrier_class), float(spec.carrier_hull_pct), pos, facing)
+		_units[u.id] = u
+		_carrier_by_owner[u.owner_peer_id] = u.id
+		# The local human's carrier is the camera / HUD / selection anchor.
+		if bool(spec.is_local_human) and not local_set:
+			_carrier_id = u.id
+			local_set = true
+	# Defensive: if the roster carried no local human (pure-spectator / bot-only
+	# preview), anchor on the first friendly carrier so HUD reads don't break.
+	if not local_set:
+		var fcs := _carriers_on_team(0)
+		if not fcs.is_empty():
+			_carrier_id = (fcs[0] as TUnit).id
 
 
 # ── Owner-indexed carrier helpers (multi-commander campaign — M0) ────────────
@@ -4756,6 +4887,51 @@ func _living_carriers() -> Array:
 	return out
 
 
+# ── Team helpers (multi-commander campaign — M2) ─────────────────────────────
+# Exactly two teams: 0 friendly side, 1 enemy side. These name the intent at
+# capital-AI / targeting call sites that previously hard-coded the 0/1 literal —
+# "the team this unit shoots at" and "this unit's own team". With two teams the
+# mapping is the 0↔1 flip; if the model ever widens these become the single
+# adjustment point. In SP/1v1 they return exactly the old literals, so behaviour
+# is unchanged.
+func _enemy_team_of(unit: TUnit) -> int:
+	return 1 - unit.team
+
+
+func _friendly_team_of(unit: TUnit) -> int:
+	return unit.team
+
+
+# The LOCAL client's own team (the side it commands / spectates). Drives the
+# per-client render fog and the C_FRIENDLY/C_ALLY/C_ENEMY palette read. Resolved
+# from the local human's carrier; falls back to 0 (the SP friendly side) when no
+# local carrier exists yet — so SP and the single-carrier flow always see team 0
+# as "ours", unchanged. This is a RENDER / view-state read, never a sim input.
+func _local_team() -> int:
+	var lc := _local_carrier()
+	return lc.team if lc != null else 0
+
+
+# RENDER-layer fog gate (M2): should the local client DRAW this unit? Local-team
+# units (ours + allies) always show; opposing-side units only when the local team
+# detects them (_render_visible_ids). Pure view-state — never gate sim logic on
+# this. In SP this is `unit.team == 0 or _visible_enemy_ids.has(id)`, identical to
+# the previous inline `unit.team == 1 and not _visible_enemy_ids.has(id)` test.
+func _render_hidden(unit: TUnit) -> bool:
+	return unit.team != _local_team() and not _render_visible_ids.has(unit.id)
+
+
+# Per-commander wing_idx namespace stride (M2). _wing_index is keyed
+# Vector2i(team, wing_idx), so two same-team commanders both numbering their
+# wings 0,1,2 would COLLIDE (a real co-op correctness bug, invisible in SP/1v1).
+# Each commander gets a base of owner_index * WING_IDX_STRIDE; a roster index of
+# r maps to base + r. Strides are large (1000) and roster sizes small (≤ a dozen
+# bays), so namespaces never overlap. The wing_idx stays >= 0 (player wings live
+# in the non-negative namespace; enemy carrier-launched wings use negatives), so
+# _finish's `wing_idx >= 0` filter and the leader/follower grouping are intact.
+const WING_IDX_STRIDE := 1000
+
+
 func _spawn_wings() -> void:
 	# Persistent: if player wings already exist (sector reload), keep them — they
 	# carry hull / ordnance / dock state across the jump. _reset_carrier_for_arrival
@@ -4763,6 +4939,14 @@ func _spawn_wings() -> void:
 	for existing: TUnit in _units.values():
 		if existing.team == 0 and existing.is_wing:
 			return
+	# Multi-carrier battle: spawn each commander's roster from its CommanderSpec.
+	if _battle_roster != null:
+		for owner_index in _battle_roster.commanders.size():
+			_spawn_wings_for(_battle_roster.commanders[owner_index], owner_index)
+		return
+	# Single-commander path — the local human's roster from the flat GameManager
+	# fields. owner_index 0 reserves the [0, WING_IDX_STRIDE) namespace; SP wing
+	# indices stay equal to their roster index (base 0), so behaviour is unchanged.
 	var carrier: TUnit = _units[_carrier_id]
 	# Reset per-mission WingData flags. Iron Gut (rank-5 pilot perk) is one
 	# use per mission — not persisted, cleared on every mission spawn.
@@ -4775,6 +4959,40 @@ func _spawn_wings() -> void:
 		for i in GameManager.wings.size():
 			if (GameManager.wings[i] as WingData).is_operational():
 				deploy.append(i)
+	_lay_wings(GameManager.wings, deploy, reserve, carrier,
+		GameManager.local_peer_id, 0)
+
+
+# Spawn one commander's wing roster (M2 multi-carrier). Reads the roster + loadout
+# from the CommanderSpec, anchors craft on that commander's carrier, owner-tags
+# every craft, and namespaces wing_idx by owner_index so same-team commanders
+# don't collide in _wing_index. The local-human commander still keys to the flat
+# GameManager fields upstream; here everything comes from the spec so bots/remote
+# humans spawn identically on every client.
+func _spawn_wings_for(spec, owner_index: int) -> void:
+	var carrier := _carrier_of(int(spec.owner_id))
+	if carrier == null:
+		return
+	var wings: Array = spec.wings
+	for wd_reset: WingData in wings:
+		wd_reset.mission_iron_gut_used = false
+	var deploy: Array = spec.deployed_wing_indices.duplicate()
+	var reserve: Array = spec.reserve_wing_indices.duplicate()
+	if deploy.is_empty() and reserve.is_empty():
+		for i in wings.size():
+			if (wings[i] as WingData).is_operational():
+				deploy.append(i)
+	_lay_wings(wings, deploy, reserve, carrier, int(spec.owner_id), owner_index)
+
+
+# Shared wing-laying primitive for the single- and multi-carrier spawn paths.
+# `wings` is the roster, `deploy`/`reserve` are roster-index loadout arrays,
+# `carrier` is the anchor, `owner_peer` tags command authority, and `owner_index`
+# selects the per-commander wing_idx namespace (base = owner_index * STRIDE).
+func _lay_wings(wings: Array, deploy: Array, reserve: Array, carrier: TUnit,
+		owner_peer: int, owner_index: int) -> void:
+	var team: int = carrier.team
+	var base: int = owner_index * WING_IDX_STRIDE
 	var all_indices: Array = []
 	for i: int in deploy:  all_indices.append([i, false])
 	for i: int in reserve: all_indices.append([i, true])
@@ -4782,11 +5000,16 @@ func _spawn_wings() -> void:
 	for entry in all_indices:
 		var i: int      = entry[0]
 		var start_docked: bool = entry[1]
-		var wdata: WingData = GameManager.wings[i]
+		if i < 0 or i >= wings.size():
+			continue
+		var wdata: WingData = wings[i]
 		if not wdata.is_operational():
 			continue
 		var type_key: String = WingData.WingType.keys()[wdata.wing_type]
 		var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
+		# Namespaced wing_idx — base + roster index keeps same-team commanders
+		# from sharing a Vector2i(team, wing_idx) key in _wing_index.
+		var widx: int = base + i
 
 		# Mint one TUnit per surviving craft on the wing roster (small-craft
 		# wings fly as flights of N; capitals are single hulls). Per-craft
@@ -4796,8 +5019,8 @@ func _spawn_wings() -> void:
 		# and pilot perks — perks are wing-level so every craft inherits.
 		var craft_n: int = maxi(1, wdata.craft_count)
 		for ci in craft_n:
-			var u := _spawn_player_craft(wdata, i, type_key, stats, ci, slot,
-				all_indices.size(), carrier, start_docked)
+			var u := _spawn_player_craft(wdata, widx, type_key, stats, ci, slot,
+				all_indices.size(), carrier, start_docked, owner_peer, team)
 			_units[u.id] = u
 			_register_wing_craft(u)
 		slot += 1
@@ -4805,11 +5028,13 @@ func _spawn_wings() -> void:
 
 func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 		stats: Array, craft_idx: int, slot: int, total_slots: int,
-		carrier: TUnit, start_docked: bool) -> TUnit:
+		carrier: TUnit, start_docked: bool,
+		owner_peer: int = -1, team: int = 0) -> TUnit:
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
-	u.team = 0
-	u.owner_peer_id = GameManager.local_peer_id   # player wing craft — controlling peer (0 in SP)
+	u.team = team
+	# owner_peer < 0 is the single-carrier-path default → local human (0 in SP).
+	u.owner_peer_id = owner_peer if owner_peer >= 0 else GameManager.local_peer_id
 	u.unit_type = type_key
 	u.is_wing = true
 	u.wing_idx = wing_idx
@@ -5412,9 +5637,9 @@ func _nearest_in_range(from: Vector2, team: int, max_dist: float) -> TUnit:
 			else _nearest_enemy_to_pos(from, max_dist)
 
 
-# Friendly NPC capitals (BATTLE) — target team 1.
+# Friendly NPC capitals (BATTLE) — target the opposing side.
 func _move_npc_capital(unit: TUnit, delta: float) -> void:
-	_capital_ai_step(unit, delta, 1)
+	_capital_ai_step(unit, delta, _enemy_team_of(unit))
 
 
 # True when the weapon's arc_center is within ~3° of port (-π/2) or starboard
@@ -5804,7 +6029,7 @@ func _move_enemy(unit: TUnit, delta: float) -> void:
 		_steer_toward(unit, unit.strike_jump_out, delta)
 		return
 
-	_capital_ai_step(unit, delta, 0)
+	_capital_ai_step(unit, delta, _enemy_team_of(unit))
 
 
 # Despawn an enemy transport that reached its jump-out point. Counts as an
@@ -7144,6 +7369,27 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 						and child.hull > 0.0:
 					child.hull = 0.0
 					_spawn_explosion(child)
+		# Commander carrier down (M2 multi-carrier battle): the commander is
+		# eliminated and its airborne wings are orphaned → FERAL. Set owner_peer_id
+		# = 0 (no command authority — they're driven by the enemy/feral AI, same as
+		# enemy carrier-launched wings whose parent died) and parent_id = -1 so the
+		# existing feral path in _move_enemy_wing takes over. Their team is
+		# unchanged — feral allies keep fighting their original enemy side. Gated to
+		# the multi-carrier battle so the SP single-carrier flow (whose only carrier
+		# death ends the mission via _check_mission) is untouched.
+		if _battle_active and defender.is_carrier:
+			_carrier_by_owner.erase(defender.owner_peer_id)
+			for orphan: TUnit in _units.values():
+				if orphan.is_wing and orphan.hull > 0.0 \
+						and orphan.owner_peer_id == defender.owner_peer_id:
+					orphan.owner_peer_id = 0
+					orphan.parent_id = -1
+			# If the LOCAL human just lost their carrier, drop to spectate. This is
+			# a VIEW-STATE flag only — the sim keeps running so the lockstep barrier
+			# is never left early (the battle ends on side-elimination, not here).
+			if defender.id == _carrier_id:
+				_local_spectating = true
+				_notif("YOUR CARRIER DESTROYED — SPECTATING", 4.0)
 		print("[Tactical] %s destroyed (team %d, primary=%s)" % [
 			defender.unit_type, defender.team,
 			str(defender.is_primary_target)
@@ -7949,6 +8195,241 @@ func _end_mission(label: String, success: bool) -> void:
 		SoundManager.failure()
 
 
+# ── Multi-carrier battle entry / exit / win-lose (multi-commander campaign — M2) ─
+
+# Strategic → Tactical entry point (frozen contract). The StrategicConductor hands
+# a BattleSpec when ≥2 commanders are co-located (with ≥1 human). Stores the roster
+# so _spawn_carriers / _spawn_wings_for consume it, then arms the team-elimination
+# terminator (_check_battle_outcome). The caller is expected to load the sector
+# (or have it loaded) so _spawn_all paints the carriers. Idempotent-safe: a second
+# begin_battle just re-points the roster.
+func begin_battle(spec) -> void:
+	_battle_roster = spec
+	_battle_active = true
+	_local_spectating = false
+	if spec != null and int(spec.sector_idx) >= 0:
+		_current_sector_idx = int(spec.sector_idx)
+
+
+# ── TEST HOOK (M2) — local 2v2 smoke test ────────────────────────────────────
+# Synthesize a 2-friendly-vs-2-enemy BattleSpec from the current GameManager
+# state and (re)spawn it in place. NOT a production path — the StrategicConductor
+# (M3) builds the real spec from co-located commanders. Bound to F10 so a dev can
+# eyeball multi-carrier spawn, team colours, per-team fog, and side-elimination.
+func _debug_start_test_battle() -> void:
+	var spec = _debug_make_2v2_spec()
+	# Wipe the current live battlefield so the multi-carrier roster spawns clean
+	# (clears the single local carrier + wings too — the battle re-mints them).
+	_units.clear()
+	_wing_index.clear()
+	_carrier_by_owner.clear()
+	_carrier_id = -1
+	_next_id = 0
+	begin_battle(spec)
+	_spawn_carriers()
+	_spawn_wings()
+	if _carrier_id in _units:
+		cam_pos = _units[_carrier_id].position
+	_mission = null
+	_mission_state = "active"
+	_mission_time = 0.0
+	_notif("TEST BATTLE — 2v2 MULTI-CARRIER", 3.0)
+	queue_redraw()
+
+
+# Build a deterministic-shaped 2v2 BattleSpec for the test hook. The local human
+# (peer GameManager.local_peer_id) flies their real GameManager roster on team 0;
+# one synthetic ally bot joins team 0; two synthetic enemy bots hold team 1.
+func _debug_make_2v2_spec():
+	var spec = BattleSpecScript.new()
+	spec.sector_idx = _current_sector_idx
+	spec.match_seed = 1
+	# Local human — real roster, team 0.
+	var human = BattleSpecScript.CommanderSpec.new()
+	human.owner_id = GameManager.local_peer_id
+	human.team = 0
+	human.is_local_human = true
+	human.display_name = "YOU"
+	human.carrier_class = GameManager.carrier_class
+	human.carrier_hull_pct = GameManager.carrier_hull_pct
+	human.wings = GameManager.wings
+	human.deployed_wing_indices = GameManager.deployed_wing_indices.duplicate()
+	human.reserve_wing_indices = GameManager.reserve_wing_indices.duplicate()
+	human.owned_mods = GameManager.owned_mods
+	human.owned_variants = GameManager.owned_variants
+	spec.commanders.append(human)
+	# Friendly ally bot + two enemy bots — fresh light rosters.
+	spec.commanders.append(_debug_make_bot_spec(900001, 0, "ALLY-1"))
+	spec.commanders.append(_debug_make_bot_spec(900002, 1, "RAIDER-1"))
+	spec.commanders.append(_debug_make_bot_spec(900003, 1, "RAIDER-2"))
+	return spec
+
+
+# A synthetic bot CommanderSpec with a small fresh roster (2 Fighters), for the
+# test hook only. Pilots are left null (no perks baked) — these are throwaway.
+func _debug_make_bot_spec(owner_id: int, team: int, name: String):
+	var cs = BattleSpecScript.CommanderSpec.new()
+	cs.owner_id = owner_id
+	cs.team = team
+	cs.is_bot = true
+	cs.display_name = name
+	cs.carrier_class = 0
+	cs.carrier_hull_pct = 1.0
+	var wings: Array = []
+	for n in 2:
+		var w := WingData.new()
+		w.wing_type = WingData.WingType.FIGHTER
+		w.bay_index = n
+		var fixed: int = WingData.FIXED_CRAFT[WingData.WingType.FIGHTER]
+		w.craft_count = fixed
+		w.max_craft = fixed
+		wings.append(w)
+	cs.wings = wings
+	cs.deployed_wing_indices = [0, 1]
+	cs.reserve_wing_indices = []
+	return cs
+
+
+# True when a side has been eliminated: NO commander-owned carrier survives on it.
+# NPC garrison units (owner_peer_id == 0, feral) do NOT count — only commander
+# carriers decide the battle. Returns -1 while both sides still have a carrier.
+func _battle_winning_team() -> int:
+	var team0_alive := false
+	var team1_alive := false
+	for u: TUnit in _units.values():
+		if not u.is_carrier or u.hull <= 0.0:
+			continue
+		# A commander carrier has a non-zero owner_peer_id; feral / NPC carriers
+		# (owner 0) are not commanders and don't keep a side alive.
+		if u.owner_peer_id == 0:
+			continue
+		if u.team == 0:
+			team0_alive = true
+		elif u.team == 1:
+			team1_alive = true
+	if team0_alive and not team1_alive:
+		return 0
+	if team1_alive and not team0_alive:
+		return 1
+	if not team0_alive and not team1_alive:
+		return -1   # mutual elimination → draw (handled as a draw in _end_battle)
+	return -1
+
+
+# Battle terminator (M2) — runs in place of the single-carrier mission ladder
+# while _battle_active. A side loses when no commander-owned carrier survives on
+# it. The LOCAL human dying only drops to spectate (handled in _apply_damage); the
+# sim keeps running until a SIDE is eliminated, so lockstep peers all resolve on
+# the same tick.
+func _check_battle_outcome() -> void:
+	# Both sides still have a commander carrier → battle continues.
+	var any0 := false
+	var any1 := false
+	for u: TUnit in _units.values():
+		if u.is_carrier and u.hull > 0.0 and u.owner_peer_id != 0:
+			if u.team == 0:
+				any0 = true
+			elif u.team == 1:
+				any1 = true
+	if any0 and any1:
+		return
+	# One (or neither) side has a surviving commander carrier — resolve.
+	var winner := _battle_winning_team()
+	if winner == _local_team():
+		_end_battle_with_banner("BATTLE WON — ENEMY FLEET ELIMINATED", true, winner)
+	elif winner == -1:
+		_end_battle_with_banner("BATTLE DRAWN — MUTUAL ELIMINATION", false, -1)
+	else:
+		_end_battle_with_banner("BATTLE LOST — OUR FLEET ELIMINATED", false, winner)
+
+
+# Shared end-of-battle path: reuse the mission banner timer for the on-screen
+# outcome, settle the occupied-sector flip, then build + hand off the BattleResult.
+func _end_battle_with_banner(label: String, success: bool, winning_team: int) -> void:
+	_mission_state = "success" if success else "failure"
+	_end_label = label
+	_end_timer = 2.8
+	_battle_active = false
+	# A battle is a contested-sector engagement — settle its flip from the final
+	# rosters exactly like a flip-suppressed mission.
+	_settle_occupied_flip()
+	print("[Tactical] %s" % label)
+	if success:
+		SoundManager.success()
+	else:
+		SoundManager.failure()
+	_end_battle(winning_team)
+
+
+# Tactical → Strategic exit (frozen contract). Generalizes the single-carrier
+# _enemy_killed_by_class / _friendly_killed_by_class / outcome_tier tallies to a
+# per-commander BattleResult and hands it to GameManager.apply_battle_result (owned
+# by the strategic agent). Guarded with has_method so M2 stands alone until that
+# function lands; do NOT define it here.
+func _end_battle(winning_team: int) -> void:
+	var result = BattleResultScript.new()
+	result.sector_idx = _current_sector_idx
+	result.winning_team = winning_team
+	# Kill ledgers stream during the fight (Part 4); the cumulative tallies are
+	# the same shape WarStateManager's kill hooks consume. Duplicate so a later
+	# _reset_kill_ledgers doesn't mutate the handed-off result.
+	result.enemy_killed_by_class = _enemy_killed_by_class.duplicate()
+	result.friendly_killed_by_class = _friendly_killed_by_class.duplicate()
+	# Per-commander outcomes — survival + final carrier hull + surviving wings +
+	# resources. Built from the battle roster (the authoritative commander list);
+	# carrier survival is read off the live _units via _carrier_of.
+	if _battle_roster != null:
+		for spec in _battle_roster.commanders:
+			result.commanders.append(_build_commander_outcome(spec, winning_team))
+	if GameManager.has_method("apply_battle_result"):
+		GameManager.apply_battle_result(result)
+	return
+
+
+# Build one CommanderOutcome from a CommanderSpec + the live battle state.
+func _build_commander_outcome(spec, winning_team: int):
+	var co = BattleResultScript.CommanderOutcome.new()
+	co.owner_id = int(spec.owner_id)
+	var carrier := _carrier_of(int(spec.owner_id))
+	co.survived = carrier != null and carrier.hull > 0.0
+	co.carrier_hull_pct = carrier.hull if co.survived else 0.0
+	# Surviving wings of this commander — grouped by their (namespaced) wing_idx,
+	# reporting live craft count + mean hull for the roster writeback.
+	var by_wing: Dictionary = {}   # wing_idx -> [craft_alive, hull_sum]
+	for u: TUnit in _units.values():
+		if not u.is_wing or u.hull <= 0.0:
+			continue
+		if u.owner_peer_id != int(spec.owner_id):
+			continue
+		var rec: Array = by_wing.get(u.wing_idx, [0, 0.0])
+		rec[0] = int(rec[0]) + 1
+		rec[1] = float(rec[1]) + u.hull
+		by_wing[u.wing_idx] = rec
+	for widx: int in by_wing:
+		var rec: Array = by_wing[widx]
+		var alive: int = int(rec[0])
+		var mean_hull: float = float(rec[1]) / float(maxi(alive, 1))
+		# Strip the per-commander namespace base so the writeback indexes the
+		# commander's own roster (0-based), not the battle-global wing_idx.
+		var roster_idx: int = widx % WING_IDX_STRIDE
+		co.wings_surviving.append({
+			"wing_idx": roster_idx, "craft_alive": alive, "hull": mean_hull,
+		})
+	# Resources mirror the spec's at-entry pools — M2 doesn't deplete per-commander
+	# carrier stores yet (the local human's flat GameManager pools are the only
+	# live resource counters), so report them back unchanged for the writeback.
+	co.resources = {
+		"fuel": float(spec.fuel), "rockets": float(spec.rockets),
+		"torpedoes": float(spec.torpedoes), "munitions": float(spec.munitions),
+	}
+	# Objective tier — v1 layers per-commander objectives as scoring only; the
+	# winning side's commanders bank tier 2, losers tier 0. The MissionData
+	# outcome_tier ladder is unchanged for the SP single-carrier path.
+	co.objective_outcome_tier = 2 if (co.survived and spec.team == winning_team) else 0
+	co.score_delta = 0
+	return co
+
+
 # CARRIER_STRIKE — primary-carrier jump-out timer. Called every frame from
 # _check_mission while the primary enemy carrier is alive. Arms the timer
 # the first time the carrier's hull crosses CARRIER_JUMP_THRESHOLD; on
@@ -8119,6 +8600,15 @@ func _mission_contact(radius: float) -> bool:
 
 
 func _check_mission() -> void:
+	# Multi-carrier battle (M2): the terminator is side-ELIMINATION, not the
+	# single-carrier mission-objective ladder below. Per-commander objectives are
+	# scored at resolution, but they don't END the battle. Routes here so the
+	# 10-mission-type branch logic (which assumes one local carrier) never runs
+	# during a shared battle.
+	if _battle_active:
+		_check_battle_outcome()
+		return
+
 	# Universal failure: carrier destroyed
 	if _carrier_id in _units and _units[_carrier_id].hull <= 0.0:
 		_end_mission("CARRIER DESTROYED", false)
@@ -8871,7 +9361,16 @@ func _draw_unit(unit: TUnit) -> void:
 	var sp  := w2s(unit.position)
 	if not _on_screen(sp, 30.0):
 		return
-	var col := C_FRIENDLY if unit.team == 0 else C_ENEMY
+	# Palette by relationship to the LOCAL client (M2). The local human's own
+	# units render C_FRIENDLY; same-team units owned by another commander render
+	# C_ALLY; everything on the opposing side renders C_ENEMY. _local_team() is 0
+	# in SP and there are no other same-team owners, so this collapses to the old
+	# C_FRIENDLY/C_ENEMY split with zero behavioural change.
+	var col: Color
+	if unit.team == _local_team():
+		col = C_FRIENDLY if _is_local_owned(unit) else C_ALLY
+	else:
+		col = C_ENEMY
 	if unit.is_primary_target:
 		col = C_PRIMARY
 
@@ -8890,9 +9389,10 @@ func _draw_unit(unit: TUnit) -> void:
 		var ring_a: float = 0.35 + 0.20 * abs(sin(_pulse * 2.4))
 		draw_arc(sp, 14.0, 0.0, TAU, 32, Color(col.r, col.g, col.b, ring_a), 0.8)
 
-	# Hull bar above unit
+	# Hull bar above unit — green→amber→red gradient for the local team's units
+	# (ours + allies), darkened relationship colour for the opposing side.
 	_draw_hull_bar(sp.x - 14, sp.y - 20, 28, 4, unit.hull,
-		_pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
+		_pct_col(unit.hull) if unit.team == _local_team() else col.darkened(0.2))
 
 	# Selection ring
 	if unit.id == _selected_id:
@@ -8927,13 +9427,19 @@ func _draw_unit(unit: TUnit) -> void:
 		_blip_transport(sp)   # same visual, friendly colour already correct
 		return
 	if unit.is_carrier:
-		_blip_player_carrier(sp, col, unit.hull, GameManager.carrier_class, unit.facing)
-		# §11 floating callsign + hull readout above the carrier blip
-		var cls_lbl: String = ["ESCORT", "FLEET", "SUPER"][int(GameManager.carrier_class)]
+		# Read carrier_class off the TUnit (M2) — GameManager.carrier_class is only
+		# the LOCAL human's class, so every other commander's carrier would render
+		# with the wrong silhouette otherwise.
+		var cc: int = clampi(unit.carrier_class, 0, 2)
+		_blip_player_carrier(sp, col, unit.hull, cc, unit.facing)
+		# §11 floating callsign + hull readout above the carrier blip — tinted by
+		# the relationship colour so an ally / enemy commander carrier reads at a
+		# glance, not always C_FRIENDLY.
+		var cls_lbl: String = ["ESCORT", "FLEET", "SUPER"][cc]
 		var lbl := "CV · %s · HULL %d%%" % [cls_lbl, int(round(unit.hull * 100.0))]
 		draw_string(ThemeDB.fallback_font, sp + Vector2(-44, -30),
 			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.85))
+			Color(col.r, col.g, col.b, 0.85))
 	elif unit.team == 1 or unit.is_npc_capital:
 		if unit.is_wing:
 			# Enemy small craft fly the same airframes as player wings — render
@@ -9941,11 +10447,16 @@ func _draw_minimap(font: Font) -> void:
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
 			continue
-		if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
+		if _render_hidden(unit):
 			continue
 		var mx := MM_X + (unit.position.x / WORLD_W) * MM_W
 		var my := MM_Y + (unit.position.y / WORLD_H) * MM_H
-		var col := C_FRIENDLY if unit.team == 0 else C_ENEMY
+		# Relationship palette (M2): ours C_FRIENDLY, ally C_ALLY, opposing C_ENEMY.
+		var col: Color
+		if unit.team == _local_team():
+			col = C_FRIENDLY if _is_local_owned(unit) else C_ALLY
+		else:
+			col = C_ENEMY
 		if unit.is_primary_target:
 			col = C_PRIMARY
 		var r := 3.0 if unit.is_carrier else (2.5 if not unit.is_wing else 1.8)
@@ -10433,7 +10944,7 @@ func _unit_at_any_team(world_pos: Vector2) -> TUnit:
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
 			continue
-		if unit.team == 1 and not _visible_enemy_ids.has(unit.id):
+		if _render_hidden(unit):
 			continue
 		var d: float = world_pos.distance_to(unit.position)
 		if d < best_d:
