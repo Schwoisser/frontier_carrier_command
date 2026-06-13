@@ -4,6 +4,8 @@ Real-time strategy, top-down 2D. Abstract radar/blip aesthetic — fully procedu
 
 > **Unfinished work lives in [TODO.md](TODO.md)** — the running list of pending tasks (the multi-commander campaign effort, live-verification items, open design questions). Check it before starting new work and add to it as tasks surface.
 
+> **Solo project — commit straight to `main`. Do NOT create feature branches** (or worktree branches) unless explicitly asked. There's no review/PR flow right now, so branching just adds merge overhead and stray refs. Work on `main` directly.
+
 ## Visual Style
 
 All rendering via Godot `draw_*` API (no sprites, no textures). Monochrome radar aesthetic: dark background, geometric blips, dashed route lines. Do not add image assets or scene-based nodes for visuals.
