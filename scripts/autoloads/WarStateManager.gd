@@ -279,28 +279,58 @@ func apply_production_debit(sector_idx: int, ticks: int) -> void:
 	sectors[sector_idx].production_debit += ticks
 
 
-# Apply friendly NPC reinforcement to a sector — used by missions that bring
-# allied capitals onto the war state (e.g. RELIEVE survivor return). Mirrors
-# apply_mission_kills / apply_friendly_losses so all war-state edits flow
-# through the same flip-eval funnel.
-func apply_friendly_reinforcement(sector_idx: int, by_class: Dictionary) -> void:
+# Side-aware reinforcement primitive (multi-commander — M3 mirror of apply_kills).
+# Adds capitals to the correct side's fleet, recomputes strength, evaluates flip.
+# `side` is team-aligned (0 == FRIENDLY fleet, 1 == ENEMY fleet — the
+# PlayerState.side convention), so a friendly RELIEVE survivor return and an
+# enemy bot's mission success both route through one funnel. The legacy
+# apply_friendly_reinforcement (side 0) is a thin wrapper, preserving every
+# existing call site, exactly as apply_mission_kills / apply_friendly_losses wrap
+# apply_kills.
+func apply_reinforcement(sector_idx: int, side: int, by_class: Dictionary) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size():
 		return
 	var s: SectorData = sectors[sector_idx]
+	var fleet: Dictionary = s.enemy_fleet if side == 1 else s.friendly_fleet
 	for k: String in by_class:
-		var have: int = int(s.friendly_fleet.get(k, 0))
+		var have: int = int(fleet.get(k, 0))
 		var add: int = int(by_class[k])
 		if add <= 0:
 			continue
-		s.friendly_fleet[k] = have + add
+		fleet[k] = have + add
 	s.recompute_strength()
 	_evaluate_flip(sector_idx)
+
+
+# Apply friendly NPC reinforcement to a sector (== apply_reinforcement side 0) —
+# used by missions that bring allied capitals onto the war state (e.g. RELIEVE
+# survivor return, INTERCEPT tier-3 scramble bonus). Mirror of apply_mission_kills.
+func apply_friendly_reinforcement(sector_idx: int, by_class: Dictionary) -> void:
+	apply_reinforcement(sector_idx, 0, by_class)
+
+
+# Apply enemy reinforcement to a sector (== apply_reinforcement side 1) — the
+# symmetric hook an enemy bot's mission success calls where a friendly bot would
+# call apply_friendly_reinforcement (e.g. an enemy RELIEVE-equivalent survivor
+# return entrenching its own sector). Reuses the same flip-eval funnel so an
+# abstract enemy outcome lands identically to a tactical one.
+func apply_enemy_reinforcement(sector_idx: int, by_class: Dictionary) -> void:
+	apply_reinforcement(sector_idx, 1, by_class)
 
 
 # Boost the supply nudge after a successful ESCORT_RESUPPLY. Each delivered
 # transport adds SUPPLY_CREDIT_PER_DELIVERY to supply_credit; the credit decays
 # by SUPPLY_CREDIT_DECAY per war tick. While > 0, _recompute_supply_tier lifts
 # the tier by one bracket.
+#
+# No enemy mirror. supply_credit feeds the PLAYER's supply_tier — the single
+# global scalar that gates the player's replacement-model quality and inverts
+# the enemy-wing perk scaling. The enemy fleet has no analogous logistics tier
+# (production is per-sector strategic_value, with no supply layer), so there is
+# no state for an "enemy resupply credit" to write to. An enemy bot's convoy
+# success would instead be modelled as production_debit avoided / kills denied,
+# which already route through the existing per-sector hooks — adding a side param
+# here would create a write surface with no consumer.
 func apply_resupply_credit(delivered_count: int) -> void:
 	if delivered_count <= 0:
 		return
@@ -310,6 +340,13 @@ func apply_resupply_credit(delivered_count: int) -> void:
 # Mark a sector as intel-revealed for the next `ticks` war ticks. Set by
 # SWEEP full-clear (and any future intel-reward mission). Stacks additively
 # when called repeatedly on the same sector. Decremented once per war tick.
+#
+# No enemy mirror. intel_reveal substitutes a sector's live enemy_fleet for its
+# captured snapshot on the PLAYER's strategic overlay — it is a fog-of-war reveal
+# of the enemy roster to the human, a pure presentation concept with no sim
+# effect. The enemy bot reads sector fleets directly (no fog), so an "enemy intel
+# reveal" would have nothing to gate. Mechanically it is friendly-UX only; a side
+# param would be dead.
 func apply_intel_reveal(sector_idx: int, ticks: int = 2) -> void:
 	if sector_idx < 0 or sector_idx >= sectors.size() or ticks <= 0:
 		return

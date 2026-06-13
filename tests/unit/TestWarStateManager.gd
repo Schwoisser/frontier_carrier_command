@@ -17,6 +17,7 @@ func run() -> void:
 	_test_hq_index()
 	_test_occupied_sector_exempt()
 	_test_eval_flip_defer()
+	_test_reinforcement_side_routing()
 
 
 func _make_sectors(controls: Array) -> Array:
@@ -275,4 +276,47 @@ func _test_occupied_sector_exempt() -> void:
 	wsm._evaluate_flip(0)
 	ok("direct _evaluate_flip still flips occupied sector",
 		occupied.control != SectorData.SectorControl.ENEMY)
+	wsm.free()
+
+
+func _test_reinforcement_side_routing() -> void:
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	wsm.sectors = _make_sectors([SectorData.SectorControl.CONTESTED])
+	var s: SectorData = wsm.sectors[0]
+	# Start both fleets empty so we can read each side's delta cleanly.
+	s.enemy_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0,
+		"support_carriers": 0, "carriers": 0}
+	s.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0,
+		"support_carriers": 0, "carriers": 0}
+	s.recompute_strength()
+
+	# Enemy reinforcement bumps enemy_fleet and leaves friendly_fleet untouched.
+	wsm.apply_enemy_reinforcement(0, {"cruisers": 2, "destroyers": 1})
+	eq("enemy reinforcement adds enemy cruisers", int(s.enemy_fleet["cruisers"]), 2)
+	eq("enemy reinforcement adds enemy destroyers", int(s.enemy_fleet["destroyers"]), 1)
+	eq("enemy reinforcement leaves friendly cruisers", int(s.friendly_fleet["cruisers"]), 0)
+	eq("enemy reinforcement leaves friendly destroyers", int(s.friendly_fleet["destroyers"]), 0)
+	ok("enemy reinforcement lifts enemy strength", s.enemy_strength > 0.0)
+
+	# Friendly reinforcement bumps friendly_fleet and leaves enemy_fleet untouched.
+	wsm.apply_friendly_reinforcement(0, {"cruisers": 3})
+	eq("friendly reinforcement adds friendly cruisers", int(s.friendly_fleet["cruisers"]), 3)
+	eq("friendly reinforcement leaves enemy cruisers", int(s.enemy_fleet["cruisers"]), 2)
+
+	# The legacy friendly name and the side-1 primitive route to the same fleets.
+	wsm.apply_reinforcement(0, 1, {"frigates": 4})
+	eq("side-1 primitive adds enemy frigates", int(s.enemy_fleet["frigates"]), 4)
+	eq("side-1 primitive leaves friendly frigates", int(s.friendly_fleet["frigates"]), 0)
+	wsm.apply_reinforcement(0, 0, {"frigates": 5})
+	eq("side-0 primitive adds friendly frigates", int(s.friendly_fleet["frigates"]), 5)
+	eq("side-0 primitive leaves enemy frigates", int(s.enemy_fleet["frigates"]), 4)
+
+	# Non-positive counts are ignored (mirror of apply_kills floor behaviour).
+	wsm.apply_enemy_reinforcement(0, {"cruisers": 0, "destroyers": -2})
+	eq("zero count is a no-op", int(s.enemy_fleet["cruisers"]), 2)
+	eq("negative count is a no-op", int(s.enemy_fleet["destroyers"]), 1)
+
+	# Out-of-range sector is a safe no-op.
+	wsm.apply_enemy_reinforcement(99, {"frigates": 1})
+	ok("out-of-range reinforcement is a no-op", true)
 	wsm.free()
