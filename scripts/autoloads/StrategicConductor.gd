@@ -175,6 +175,43 @@ func build_battle_spec(idx: int):
 	return spec
 
 
+# ── Strategic state hash (MP desync detection — M6) ──────────────────────────
+# A deterministic fold over the canonical strategic state — sector control +
+# fleet dicts, then every commander's side/position/designation in commander_id
+# order. Exchanged at round boundaries alongside the tactical compute_state_hash
+# so strategic desync (which the tactical unit hash never sees) is caught early.
+# Pure function of synchronized state — identical on all lockstep clients.
+func compute_strategic_hash() -> int:
+	var h: int = 1469598103934665603   # FNV-ish seed; mixing is order-sensitive
+	for i in WarStateManager.sectors.size():
+		var s: SectorData = WarStateManager.sectors[i]
+		h = _mix_int(h, i)
+		h = _mix_int(h, int(s.control))
+		for cls in ["frigates", "destroyers", "cruisers", "support_carriers", "carriers"]:
+			h = _mix_int(h, int(s.enemy_fleet.get(cls, 0)))
+			h = _mix_int(h, int(s.friendly_fleet.get(cls, 0)))
+	# Commanders in stable id order so the fold is client-independent.
+	var ids: Array = []
+	for ps in GameManager.commanders():
+		ids.append(int(ps.commander_id))
+	ids.sort()
+	for cid in ids:
+		for ps in GameManager.commanders():
+			if int(ps.commander_id) != cid:
+				continue
+			h = _mix_int(h, cid)
+			h = _mix_int(h, int(ps.side))
+			h = _mix_int(h, int(ps.current_sector_idx))
+			h = _mix_int(h, int(ps.designated_target_idx))
+			break
+	return h
+
+
+func _mix_int(h: int, v: int) -> int:
+	# 64-bit FNV-1a style step; GDScript ints are 64-bit and wrap deterministically.
+	return (h ^ v) * 1099511628211
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 func _sorted_bots() -> Array:
 	var bots: Array = []

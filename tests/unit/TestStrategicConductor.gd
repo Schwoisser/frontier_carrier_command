@@ -19,6 +19,7 @@ func run() -> void:
 	_test_exemption_covers_commanders()
 	_test_build_battle_spec_colocation()
 	_test_apply_kills_side_aware()
+	_test_strategic_hash()
 	# Leave the registry clean for any later suite.
 	GameManager.players.clear()
 
@@ -138,3 +139,17 @@ func _test_apply_kills_side_aware() -> void:
 	WarStateManager.apply_kills(0, 0, {"destroyers": 1}, false)
 	eq("friendly destroyers after side-0 kill", int(s.friendly_fleet["destroyers"]), 0)
 	eq("enemy destroyers untouched by side-0 kill", int(s.enemy_fleet["destroyers"]), 2)
+
+
+# The strategic hash is a pure function of state: identical setups → identical
+# hash; a single fleet/position change → a different hash.
+func _test_strategic_hash() -> void:
+	var a := _run_rounds(8642, 5)
+	var h1: int = StrategicConductor.compute_strategic_hash()
+	var b := _run_rounds(8642, 5)
+	var h2: int = StrategicConductor.compute_strategic_hash()
+	eq("identical runs → identical strategic hash", h1, h2)
+	# Mutate one sector and confirm the hash moves.
+	WarStateManager.sectors[0].enemy_fleet["frigates"] = int(WarStateManager.sectors[0].enemy_fleet.get("frigates", 0)) + 1
+	var h3: int = StrategicConductor.compute_strategic_hash()
+	ok("a fleet change moves the strategic hash", h3 != h2)
