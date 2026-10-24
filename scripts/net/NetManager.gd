@@ -55,6 +55,10 @@ const MATCH_MAP_SIZE := 18
 var local_peer_id: int = 0      # multiplayer.get_unique_id() once connected; 0 single-player
 var match_seed: int = 0
 var match_mode: String = ""     # "1v1" | "2v2" | "4v4" | "coop"
+# Co-op AI difficulty, 0 = Recruit / 1 = Veteran / 2 = Elite. Chosen by the host
+# in the lobby and carried in the start handshake so every client scales the AI
+# team identically (Agent #7). Meaningless outside match_mode == "coop".
+var coop_difficulty: int = 1
 var players: Array = []         # authoritative on host: {peer_id, team, name} dicts
 
 var _active: bool = false
@@ -99,6 +103,16 @@ func team_of(peer_id: int) -> int:
 
 func player_count() -> int:
 	return players.size()
+
+
+# True when the match pits the human roster against an AI-commanded team.
+func is_coop() -> bool:
+	return _active and match_mode == "coop"
+
+
+# The side the AI commands in co-op. Humans share team 0; the AI holds TEAM_AI.
+func ai_team() -> int:
+	return TEAM_AI
 
 
 func all_ready() -> bool:
@@ -291,15 +305,16 @@ func start_match() -> void:
 	match_seed = _generate_seed()
 	_finalize_teams()
 	# Broadcast begin to clients, then begin locally.
-	_begin_match.rpc(match_seed, players)
+	_begin_match.rpc(match_seed, players, coop_difficulty)
 	_begin_local(match_seed, players)
 
 
 # Host → clients: the finalized seed + roster; begin the match.
 @rpc("authority", "call_remote", "reliable")
-func _begin_match(seed: int, roster: Array) -> void:
+func _begin_match(seed: int, roster: Array, difficulty: int) -> void:
 	match_seed = seed
 	players = roster
+	coop_difficulty = difficulty
 	_begin_local(seed, roster)
 
 
@@ -319,16 +334,12 @@ func _begin_local(seed: int, roster: Array) -> void:
 	# local_peer_id and the players registry untouched.
 	GameManager.new_campaign(MATCH_MAP_SIZE, seed)
 
-	# Bridge into GameManager's per-peer registry (Agent #4). Single-player call
-	# sites read the flat GameManager fields; networked code resolves per-peer via
-	# GameManager.player(pid).
+	# Bridge into GameManager's per-peer registry (Agent #4) and mint one
+	# deterministic skirmish fleet per player (Agent #5). Every client builds
+	# ALL players' rosters from the shared seed, so TacticalView can spawn N
+	# carriers identically without any roster sync on the wire.
 	GameManager.local_peer_id = local_peer_id
-	for p in roster:
-		var pid := int(p["peer_id"])
-		var ps := GameManager.player(pid)
-		ps.peer_id = pid
-		ps.team = int(p["team"])
-		ps.display_name = String(p["name"])
+	GameManager.init_skirmish_players(seed, roster)
 
 	match_started.emit(seed, roster)
 

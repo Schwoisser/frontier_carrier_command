@@ -460,6 +460,80 @@ func _generate_starting_wings(seed_val: int) -> void:
 		wings.append(w)
 
 
+# ---------------------------------------------------------------------------
+# Skirmish roster (multiplayer Phase 1 — Agent #5)
+# ---------------------------------------------------------------------------
+# A networked match needs ONE roster per participating player, and every client
+# must build all of them identically (lockstep). This is the deterministic
+# generator: composition is the fixed starting loadout (so PvP is symmetric),
+# names / callsigns vary by `slot` so two players' rosters read apart, and every
+# pilot's skill is pinned to SKIRMISH_PILOT_SKILL.
+#
+# Why pin the skill: _skill_mult maps pilot skill 1–5 onto a 0.33×–1.67× damage
+# multiplier. Letting it roll would decide PvP matches on a seed draw before the
+# first shot. Campaign play keeps the roll (_generate_starting_wings is
+# untouched) — only skirmish normalises.
+const SKIRMISH_PILOT_SKILL: int = 3
+
+func generate_skirmish_roster(seed_val: int, slot: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	# Distinct per slot so names differ; derived from the shared match seed so
+	# every client generates the identical roster for every slot.
+	rng.seed = seed_val ^ 0xDEADBEEF ^ (slot * 0x9E3779B9)
+	var used_callsigns: Dictionary = {}
+	var used_names: Dictionary = {}
+	var loadout := [
+		WingData.WingType.FIGHTER,
+		WingData.WingType.FIGHTER,
+		WingData.WingType.HEAVY_FIGHTER,
+		WingData.WingType.BOMBER,
+	]
+	var out: Array = []
+	var bay_cursor := 0
+	for wtype in loadout:
+		var w := WingData.new()
+		w.wing_type = wtype
+		w.bay_index = bay_cursor
+		bay_cursor += WingData.BAY_SLOTS[wtype]
+		var fixed: int = WingData.FIXED_CRAFT[wtype]
+		w.craft_count = fixed
+		w.max_craft   = fixed
+		w.pilot = _new_pilot(rng, used_names, used_callsigns)
+		w.pilot.skill_level = SKIRMISH_PILOT_SKILL
+		out.append(w)
+	return out
+
+
+# Populate every peer's PlayerState with a deterministic skirmish roster +
+# default loadout. Called once by NetManager at match start, on every client, so
+# all of them hold the identical fleets for all players. Slot order is the
+# roster's join order (already identical across clients — the host broadcasts it).
+func init_skirmish_players(seed_val: int, roster: Array) -> void:
+	for slot in roster.size():
+		var entry: Dictionary = roster[slot]
+		var pid := int(entry["peer_id"])
+		var ps: PlayerState = player(pid)
+		ps.peer_id       = pid
+		ps.team          = int(entry["team"])
+		ps.display_name  = String(entry["name"])
+		ps.reset_defaults()
+		ps.wings         = generate_skirmish_roster(seed_val, slot)
+		ps.owned_mods    = []
+		ps.owned_variants = {}
+		# Everything the player owns deploys — a skirmish has no pre-match
+		# reserve/standby step (loadout is resolved in the lobby, spec §8).
+		var deploy: Array = []
+		for i in ps.wings.size():
+			deploy.append(i)
+		ps.deployed_wing_indices = deploy
+		ps.reserve_wing_indices  = []
+	# Mirror the LOCAL player's PlayerState into the flat fields so every
+	# existing single-player call site (HUD, shop, replenish, debrief) keeps
+	# reading the right carrier without a per-site rewrite.
+	if players.has(local_peer_id):
+		pull_state_to_local(local_peer_id)
+
+
 func _new_pilot(rng: RandomNumberGenerator, used_names: Dictionary,
 		used_callsigns: Dictionary, is_captain: bool = false) -> PilotData:
 	var p := PilotData.new()
