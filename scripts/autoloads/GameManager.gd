@@ -367,6 +367,24 @@ func consume_resources(fuel_used: float, rockets_used: float,
 	munitions = maxf(0.0, munitions - munitions_used)
 
 
+# Per-peer variant of consume_resources (multiplayer — Agent #8). In a networked
+# match every player burns their OWN stores on RTB docking; the flat fields only
+# mirror the local player, so a remote peer's wing docking must debit its
+# PlayerState instead. Routes back to the flat path for the local peer so
+# single-player behaviour and the HUD read are unchanged.
+func consume_resources_for(pid: int, fuel_used: float, rockets_used: float,
+		torpedoes_used: float, munitions_used: float) -> void:
+	if pid == local_peer_id or not players.has(pid):
+		consume_resources(fuel_used, rockets_used, torpedoes_used, munitions_used)
+		push_local_to_state(local_peer_id)
+		return
+	var ps: PlayerState = player(pid)
+	ps.fuel      = maxf(0.0, ps.fuel      - fuel_used)
+	ps.rockets   = maxf(0.0, ps.rockets   - rockets_used)
+	ps.torpedoes = maxf(0.0, ps.torpedoes - torpedoes_used)
+	ps.munitions = maxf(0.0, ps.munitions - munitions_used)
+
+
 func resupply(fuel_amt: float, rockets_amt: float,
 		torpedoes_amt: float, munitions_amt: float) -> void:
 	fuel      = minf(1.0, fuel      + fuel_amt)

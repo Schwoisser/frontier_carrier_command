@@ -21,11 +21,16 @@ const C_ACCENT := Color(0.22, 0.92, 0.48)
 const C_DANGER := Color(0.92, 0.22, 0.22)
 
 const MODES := ["1v1", "2v2", "4v4", "coop"]
+# Co-op AI difficulty, host-only. Index matches NetManager.coop_difficulty and
+# TacticalView.COOP_DIFFICULTY_TIER / _SIZE (Agent #7/#8).
+const DIFFICULTIES := ["RECRUIT", "VETERAN", "ELITE"]
 
 var _name_edit: LineEdit
 var _addr_edit: LineEdit
 var _port_edit: LineEdit
 var _mode_pick: OptionButton
+var _diff_pick: OptionButton
+var _diff_label: Label
 var _host_btn: Button
 var _join_btn: Button
 var _leave_btn: Button
@@ -96,7 +101,20 @@ func _build_ui() -> void:
 	for m in MODES:
 		_mode_pick.add_item(m)
 	_mode_pick.custom_minimum_size = Vector2(110, 32)
+	_mode_pick.item_selected.connect(func(_i: int) -> void: _refresh())
 	conn.add_child(_mode_pick)
+
+	# AI difficulty — only meaningful in co-op, so the control greys out (rather
+	# than disappearing) in the PvP modes to keep the row from reflowing.
+	_diff_label = _make_label("AI")
+	conn.add_child(_diff_label)
+	_diff_pick = OptionButton.new()
+	for d in DIFFICULTIES:
+		_diff_pick.add_item(d)
+	_diff_pick.selected = 1   # VETERAN
+	_diff_pick.custom_minimum_size = Vector2(120, 32)
+	_diff_pick.item_selected.connect(_on_difficulty_changed)
+	conn.add_child(_diff_pick)
 
 	# ── Action row: HOST / JOIN / LEAVE ──
 	var actions := HBoxContainer.new()
@@ -184,6 +202,7 @@ func _wire_net() -> void:
 
 func _on_host() -> void:
 	var port := _read_port()
+	NetManager.coop_difficulty = _diff_pick.selected
 	NetManager.host_game(port, MODES[_mode_pick.selected], _name_edit.text)
 	SoundManager.ui_click()
 	_refresh()
@@ -208,6 +227,14 @@ func _on_back() -> void:
 		NetManager.leave()
 	SoundManager.ui_click()
 	get_node("/root/Main").go_to(GameManager.State.MENU)
+
+
+# Host-only. The chosen difficulty is carried to every client in the start
+# handshake (NetManager._begin_match), so all peers scale the AI identically.
+func _on_difficulty_changed(idx: int) -> void:
+	if NetManager.is_host() or not NetManager.is_active():
+		NetManager.coop_difficulty = idx
+	_refresh()
 
 
 func _on_ready() -> void:
@@ -249,6 +276,13 @@ func _refresh() -> void:
 	_host_btn.disabled = active
 	_join_btn.disabled = active
 	_mode_pick.disabled = active or not host
+	# Difficulty is a host-side, co-op-only dial; it stays settable until the
+	# match starts so the host can retune after players join.
+	var is_coop_mode: bool = (NetManager.match_mode if active \
+		else MODES[_mode_pick.selected]) == "coop"
+	_diff_pick.disabled = not is_coop_mode or (active and not host)
+	_diff_label.add_theme_color_override("font_color",
+		C_TEXT if is_coop_mode else C_DIM)
 	_addr_edit.editable = not active
 	_port_edit.editable = not active
 	_name_edit.editable = not active
@@ -259,8 +293,11 @@ func _refresh() -> void:
 
 	if active:
 		if host:
+			var mode_tag: String = NetManager.match_mode
+			if NetManager.is_coop():
+				mode_tag += " / " + DIFFICULTIES[clampi(NetManager.coop_difficulty, 0, 2)]
 			_status_lbl.text = "HOSTING  ·  %s  ·  %d/%d PLAYERS  ·  %s" % [
-				NetManager.match_mode, NetManager.player_count(),
+				mode_tag, NetManager.player_count(),
 				NetManager.MAX_CLIENTS,
 				("ALL READY" if NetManager.all_ready() else "WAITING FOR READY")]
 		elif NetManager.local_peer_id != 0:
@@ -293,7 +330,17 @@ func _rebuild_roster() -> void:
 		var is_self := pid == NetManager.local_peer_id
 		var ready_tag := "[READY]" if NetManager.is_peer_ready(pid) else "[    ]"
 		var self_tag := "  ◂ YOU" if is_self else ""
-		var row := _make_label("  %s  TEAM %d  %s  %s%s" % [
-			ready_tag, team, nm, ("(HOST)" if pid == 1 else "PEER %d" % pid), self_tag])
+		var team_tag: String = "TEAM %d" % team
+		if NetManager.is_coop():
+			team_tag = "ALLIED"
+		var row := _make_label("  %s  %s  %s  %s%s" % [
+			ready_tag, team_tag, nm,
+			("(HOST)" if pid == 1 else "PEER %d" % pid), self_tag])
 		row.add_theme_color_override("font_color", C_ACCENT if is_self else C_TEXT)
 		_roster_box.add_child(row)
+
+	if NetManager.is_coop():
+		var ai_row := _make_label("  [ AI ]   HOSTILE  %s FLEET" % DIFFICULTIES[
+			clampi(NetManager.coop_difficulty, 0, 2)])
+		ai_row.add_theme_color_override("font_color", C_DANGER)
+		_roster_box.add_child(ai_row)

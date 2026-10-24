@@ -733,6 +733,16 @@ var _match_winner_team: int = -1
 # Latched once the co-op AI fleet has actually been placed, so the "all AI
 # capitals dead" defeat test can't fire on the frame before the spawn (Agent #7).
 var _coop_ai_deployed: bool = false
+
+# ── Multiplayer HUD state (Agent #8) ──────────────────────────────────────
+# Consecutive frames the lockstep barrier advanced ZERO ticks. The barrier
+# stalling for a frame or two is normal jitter; a sustained stall means a peer's
+# input hasn't arrived and the player deserves to know why the world froze.
+var _lockstep_stall_frames: int = 0
+const LOCKSTEP_STALL_FRAMES_WARN: int = 12   # ~0.2 s at 60 fps
+# Set when a peer drops or the host vanishes. Sticky — the match cannot recover
+# (v1 has no reconnect, spec §8), so the banner stays up until the player leaves.
+var _net_lost_msg: String = ""
 var _carrier_prev_hull := 1.0   # previous-frame hull, used to detect new damage
 var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications
 var _primary_id      := -1
@@ -1537,6 +1547,14 @@ func _ready() -> void:
 		WarStateManager.sector_control_changed.connect(_on_sector_control_changed)
 	if not WarStateManager.war_advanced.is_connected(_on_war_advanced):
 		WarStateManager.war_advanced.connect(_on_war_advanced)
+	# Net lifecycle (Agent #8) — surface a dropped peer / lost host as a banner
+	# instead of letting the match silently freeze at the barrier.
+	var nm := get_node_or_null("/root/NetManager")
+	if nm != null:
+		if not nm.peer_dropped.is_connected(_on_net_peer_dropped):
+			nm.peer_dropped.connect(_on_net_peer_dropped)
+		if not nm.match_ended.is_connected(_on_net_match_ended):
+			nm.match_ended.connect(_on_net_match_ended)
 	_spawn_all()
 	# Center camera on carrier
 	if _carrier_id in _units:
@@ -1584,7 +1602,13 @@ func _process(delta: float) -> void:
 		# sim for every fully-confirmed tick (capped per call), and exchanges the
 		# periodic state hash. drive() first reports the local peer ready for the
 		# next tick so the barrier completes when no local command was issued.
-		_lockstep.drive(self)
+		# Track barrier stalls so the HUD can say WHY the world is frozen
+		# (Agent #8) — a stalled lockstep looks exactly like a hung game
+		# otherwise. One or two stalled frames is ordinary jitter.
+		if _lockstep.drive(self) > 0:
+			_lockstep_stall_frames = 0
+		else:
+			_lockstep_stall_frames += 1
 	else:
 		# Single-player: fixed-timestep accumulator (multiplayer Phase 0 seam). The
 		# sim advances only in whole SIM_DT steps; render happens every frame. Cap at
@@ -2949,6 +2973,11 @@ func _draw_hud() -> void:
 	if _inspect_id in _units:
 		_draw_inspect_tooltip(_units[_inspect_id] as TUnit, font)
 
+	# ── Multiplayer roster / net status (Agent #8) ────────────────────────
+	# Drawn before the minimap so the panel's lower edge can run right up to it.
+	if _mp_active():
+		_draw_mp_panel(font)
+
 	# ── Minimap ───────────────────────────────────────────────────────────
 	_perf_begin("draw_minimap")
 	_draw_minimap(font)
@@ -2960,6 +2989,144 @@ func _draw_hud() -> void:
 	if _overlay_active():
 		draw_rect(Rect2(0, 0, 1280, 720),
 			Color(C_BG.r, C_BG.g, C_BG.b, 0.82))
+
+
+# ---------------------------------------------------------------------------
+# Multiplayer HUD (Agent #8)
+# ---------------------------------------------------------------------------
+# One right-edge panel carrying everything a networked match adds: who is in it,
+# which side they're on, how their carrier is doing, and whether the simulation
+# is actually running. It sits in the empty column above the minimap so nothing
+# existing gets de-prioritised. Hidden entirely in single-player.
+const MP_PANEL_X: float = 1016.0
+const MP_PANEL_Y: float =   52.0
+const MP_PANEL_W: float =  256.0
+const MP_ROW_H:   float =   30.0
+
+func _draw_mp_panel(font: Font) -> void:
+	var nm := get_node_or_null("/root/NetManager")
+	if nm == null:
+		return
+	var roster: Array = nm.players
+	# Header + one row per player + a team divider per side.
+	var h: float = 22.0 + float(roster.size()) * MP_ROW_H + 14.0
+	draw_rect(Rect2(MP_PANEL_X, MP_PANEL_Y, MP_PANEL_W, h), C_HUD_BG)
+	draw_rect(Rect2(MP_PANEL_X, MP_PANEL_Y, MP_PANEL_W, h), C_HUD_BDR, false, 1.0)
+
+	var mode_label: String = String(nm.match_mode).to_upper()
+	if nm.is_coop():
+		mode_label += " · " + ["RECRUIT", "VETERAN", "ELITE"][_coop_difficulty()]
+	draw_string(font, Vector2(MP_PANEL_X + 8, MP_PANEL_Y + 15), mode_label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
+	var tick_label := "T %d" % (_lockstep.confirmed_tick if _lockstep != null else _sim_tick)
+	var tw := font.get_string_size(tick_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - tw, MP_PANEL_Y + 15),
+		tick_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+
+	# Players, grouped by side with the local player's side first so your own
+	# team reads top-down without hunting for it.
+	var y: float = MP_PANEL_Y + 26.0
+	for side in [_local_team, 1 - _local_team]:
+		for entry in roster:
+			if int(entry["team"]) != side:
+				continue
+			_draw_mp_player_row(font, entry, y)
+			y += MP_ROW_H
+
+	_draw_net_status(font, MP_PANEL_Y + h + 6.0)
+
+
+func _draw_mp_player_row(font: Font, entry: Dictionary, y: float) -> void:
+	var pid := int(entry["peer_id"])
+	var side := int(entry["team"])
+	var is_me: bool = pid == GameManager.local_peer_id
+	var carrier: TUnit = _units.get(_carrier_ids.get(pid, -1)) as TUnit
+	var dead: bool = carrier == null or carrier.hull <= 0.0
+
+	# Side stripe — the same three-way read the blips use, so the panel and the
+	# map agree at a glance.
+	var stripe: Color = C_ENEMY
+	if side == _local_team:
+		stripe = C_FRIENDLY if is_me else C_ALLY
+	draw_rect(Rect2(MP_PANEL_X + 4, y, 3, MP_ROW_H - 6), stripe)
+
+	var name_col: Color = C_DIM if dead else C_TEXT
+	var pname: String = String(entry["name"])
+	if is_me:
+		pname += "  (YOU)"
+	draw_string(font, Vector2(MP_PANEL_X + 13, y + 10), pname,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, name_col)
+
+	if dead:
+		draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 52, y + 10),
+			"DESTROYED", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DANGER)
+		return
+
+	# Live craft count — the other half of "how is this player doing".
+	var live := 0
+	for u: TUnit in _units.values():
+		if u.is_wing and u.owner_peer_id == pid and not u.ai_controlled and u.hull > 0.0:
+			live += 1
+	var cnt := "%d CRAFT" % live
+	var cw := font.get_string_size(cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
+	draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - cw, y + 10),
+		cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+
+	# Micro resource strip: hull (from the live TUnit — the authoritative sim
+	# value) plus that player's own fuel / ammo stores.
+	var ps: PlayerState = GameManager.player(pid)
+	var fuel: float = GameManager.fuel if is_me else ps.fuel
+	var ammo: float = GameManager.munitions if is_me else ps.munitions
+	_draw_mp_microbar(MP_PANEL_X + 13,  y + 15, 110.0, carrier.hull, _pct_col(carrier.hull))
+	_draw_mp_microbar(MP_PANEL_X + 129, y + 15,  52.0, fuel, C_DIM)
+	_draw_mp_microbar(MP_PANEL_X + 187, y + 15,  52.0, ammo, C_DIM)
+
+
+func _draw_mp_microbar(x: float, y: float, w: float, pct: float, col: Color) -> void:
+	draw_rect(Rect2(x, y, w, 4), Color(C_HUD_BDR.r, C_HUD_BDR.g, C_HUD_BDR.b, 0.8))
+	draw_rect(Rect2(x, y, w * clampf(pct, 0.0, 1.0), 4), col)
+
+
+# Why is the world frozen? A lockstep stall and a dropped peer both look like a
+# hang; this is the line that distinguishes them. Connection loss is sticky —
+# v1 has no reconnect (spec §8) — so it outranks the transient stall warning.
+func _draw_net_status(font: Font, y: float) -> void:
+	var msg := ""
+	var col := C_WARN
+	if not _net_lost_msg.is_empty():
+		msg = _net_lost_msg
+		col = C_DANGER
+	elif _lockstep != null and _lockstep.active \
+			and _lockstep_stall_frames >= LOCKSTEP_STALL_FRAMES_WARN:
+		msg = "WAITING FOR PLAYERS…"
+	if msg.is_empty():
+		return
+	var w := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 16.0
+	draw_rect(Rect2(MP_PANEL_X, y, w, 20), C_HUD_BG)
+	draw_rect(Rect2(MP_PANEL_X, y, 2, 20), col)
+	draw_string(font, Vector2(MP_PANEL_X + 8, y + 14), msg,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
+
+
+func _on_net_peer_dropped(peer_id: int) -> void:
+	var nm := get_node_or_null("/root/NetManager")
+	var pname := "PLAYER %d" % peer_id
+	if nm != null:
+		for entry in nm.players:
+			if int(entry["peer_id"]) == peer_id:
+				pname = String(entry["name"])
+				break
+	_net_lost_msg = "%s DISCONNECTED" % pname
+	_notif("%s DISCONNECTED" % pname, 5.0)
+	queue_redraw()
+
+
+func _on_net_match_ended() -> void:
+	# Fires on a clean leave as well as a lost host; only the latter leaves the
+	# player sitting in a live tactical view, which is the case worth flagging.
+	if _net_lost_msg.is_empty():
+		_net_lost_msg = "CONNECTION LOST"
+	queue_redraw()
 
 
 func _draw_wing_panel(su: TUnit, font: Font) -> void:
@@ -10820,9 +10987,11 @@ func _begin_insys_jump(unit, dest: Vector2) -> void:
 	u.insys_jump_dest = _clamp_insys_jump_dest(u.position, dest)
 	# Readability: the channel is visible to everyone (charge ring + chip), so the
 	# notification is not an information leak — it is the telegraph.
+	# Local-only cue + chip (Agent #8). The enemy's charge ring is the telegraph
+	# everyone sees; the audio confirm belongs to the player who pressed it.
 	if u.id == _carrier_id:
 		_notif("IN-SYSTEM JUMP CHARGING — %ds" % int(CARRIER_INSYS_JUMP_CHANNEL), 3.0)
-	SoundManager.jump_tone()
+		SoundManager.jump_tone()
 
 
 # Per-tick channel + cooldown advance for every carrier. Called from _sim_step so
@@ -10899,7 +11068,12 @@ func _assign_order(unit: TUnit, order: int) -> void:
 	if lead == null:
 		return
 	unit = lead
-	SoundManager.wing_order()
+	# Order-confirmation cue is LOCAL feedback, not sim state (Agent #8). Under
+	# lockstep every client replays every peer's commands, so an ungated cue
+	# would chirp whenever a teammate or opponent gave an order. Sim-identical
+	# either way — only the speaker differs.
+	if _is_local_unit(unit):
+		SoundManager.wing_order()
 	unit.waypoints.clear()
 	unit.order = order
 	match order:
@@ -10926,7 +11100,11 @@ func _consume_carrier_ammo_on_dock(wing: TUnit) -> void:
 	var m_frac := float(wing.max_missiles  - wing.missiles)  / float(maxi(wing.max_missiles,  1))
 	var a_frac := float(wing.max_ammo      - wing.ammo)      / float(maxi(wing.max_ammo,      1))
 	var t_frac := float(wing.max_torpedoes - wing.torpedoes) / float(maxi(wing.max_torpedoes, 1))
-	GameManager.consume_resources(
+	# Charge the wing's OWNER (Agent #8) — in a networked match each player burns
+	# their own stores. Routes back to the flat GameManager path for the local
+	# peer, so single-player is unchanged.
+	GameManager.consume_resources_for(
+		wing.owner_peer_id,
 		Weapons.FUEL_COST_RTB,
 		m_frac * Weapons.RELOAD_ROCKETS,
 		t_frac * Weapons.RELOAD_TORPS,
