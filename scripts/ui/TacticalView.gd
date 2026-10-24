@@ -4551,7 +4551,7 @@ func _spawn_all() -> void:
 		# "mine first, then the others" (the obvious shape) gives the host and the
 		# client different id assignments, so the state hash diverges on tick 0
 		# and every command lands on a different unit. Caught by the two-client
-		# smoke test (tests/tools/MpTwoClient.gd).
+		# smoke test (tests/tools/MpMatchTest.gd).
 		_spawn_match_fleets()
 	else:
 		# Persistent entities — minted once on first boot; guarded against re-mint

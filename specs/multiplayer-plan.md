@@ -49,11 +49,16 @@ Replace all gameplay-affecting randomness with deterministic resolution. Cosmeti
 - **Fixed timestep.** Convert the `_process(delta)` driver to a fixed-step accumulator (`SIM_DT = 1/30` or `1/60`). Render interpolates between sim ticks; the sim only ever advances in whole `SIM_DT` steps. This is mandatory for lockstep and removes `delta` from every gameplay computation.
 - **Validation:** `tests/unit/TestDeterminism.gd` — replays the same `(seed, command log)` pair twice and asserts the canonical `compute_state_hash()` matches at tick 1 / 30 / 90 / 240. Every desync source this plan worries about (wall-clock, unseeded global RNG, `randomize()`, frame counters) also varies between two runs in one process, so the replay catches the whole class; verified by reintroducing a bare `randf_range` into the wing spawn scatter, which drops the suite from 9/9 to 5/9. The suite also guards against vacuous passes: a *different* command log must diverge, the hash must advance with the sim, and units must have spawned.
 
-  **The second half of the §7 gate** is `tests/tools/MpTwoClient.gd` — two real
-  processes, a real ENet connection, the real lobby handshake and the real
-  lockstep barrier, each printing a state hash every 30 confirmed ticks. Diff the
-  two logs: identical for every shared tick means the match is in lockstep.
-  Verified for both 1v1 and co-op (host `-- host [mode]`, guest `-- join`).
+  **The second half of the §7 gate** is `tests/tools/MpMatchTest.gd`, driven by
+  `tests/tools/mp_match_test.sh <mode> <players>` — N real processes, a real ENet
+  connection, the real lobby handshake and the real lockstep barrier, each
+  printing a state hash every 30 confirmed ticks. The script diffs every client's
+  log against the host's: identical for every shared tick means the match stayed
+  in lockstep. All four modes verified clean (1v1 / 2 peers, 2v2 / 4, 4v4 / 6,
+  coop / 3) — zero hash mismatches, zero `DESYNC` reports, zero engine errors.
+  `-- join-drop` additionally exercises peer loss: the departing peer is removed
+  from the barrier and the remaining peers keep simulating (verified host
+  continuing from tick 562 to 3096 after a guest left).
 
   > **It immediately earned its keep.** The first run desynced from tick 0. Cause:
   > `_spawn_all` spawned "my fleet first, then the other players'", so the host and

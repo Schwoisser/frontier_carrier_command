@@ -96,4 +96,6 @@ truth**; the short version for anyone touching the sim:
   command authority and `ai_controlled` picks the movement state machine.
 - **Guards:** `tests/unit/TestDeterminism.gd` (replay the same seed + command
   log twice, compare state hashes) and `tests/unit/TestLockstepEngine.gd`.
-  `tests/tools/MpSmoke.gd` is a manual headless end-to-end run.
+  `tests/tools/MpSmoke.gd` is a manual single-player end-to-end run, and
+  `tests/tools/mp_match_test.sh <mode> <players>` launches a real N-process
+  ENet match and diffs every client's state-hash log against the host's.

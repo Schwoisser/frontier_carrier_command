@@ -105,12 +105,29 @@ func player_count() -> int:
 	return players.size()
 
 
-# Round-trip time to a peer in milliseconds, or -1 when unknown. ENet tracks RTT
-# per connection, so a host can query every client while a client can only query
-# the server (peer 1) — anything else returns -1 and the HUD simply omits it.
-# Purely informational: lockstep correctness never depends on this number.
+# Round-trip time to a peer in milliseconds, or -1 when unknown.
+#
+# ENet tracks RTT per CONNECTION, and a star topology only has the connections
+# it actually made: the host holds one per client, a client holds exactly one —
+# to the server. `multiplayer.get_peers()` is NOT the right gate here: it lists
+# every peer the MultiplayerAPI knows about, so on a client it includes the
+# other clients, which ENet has never connected to. Asking for one of those
+# makes get_peer() log `Condition "!peers.has(p_id)" is true` — once per call,
+# which from a per-frame HUD read is thousands of engine errors a minute (found
+# by the 4-client run of tests/tools/MpMatchTest.gd).
+#
+# So: the host may query any peer the API reports; a client may query only the
+# server. Everything else returns -1 and the HUD simply omits the number.
+# Purely informational — lockstep correctness never depends on it.
+const SERVER_PEER_ID := 1
+
 func peer_rtt_ms(peer_id: int) -> int:
 	if not _active or peer_id == local_peer_id:
+		return -1
+	if _is_host:
+		if not multiplayer.get_peers().has(peer_id):
+			return -1
+	elif peer_id != SERVER_PEER_ID:
 		return -1
 	var peer := multiplayer.multiplayer_peer as ENetMultiplayerPeer
 	if peer == null:
