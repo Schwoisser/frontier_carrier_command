@@ -730,6 +730,9 @@ var _carrier_ids: Dictionary = {}   # peer_id (int) -> carrier unit id (int)
 var _local_team: int = 0
 # Team-elimination result (Agent #5). -1 while the match is live.
 var _match_winner_team: int = -1
+# Latched once the co-op AI fleet has actually been placed, so the "all AI
+# capitals dead" defeat test can't fire on the frame before the spawn (Agent #7).
+var _coop_ai_deployed: bool = false
 var _carrier_prev_hull := 1.0   # previous-frame hull, used to detect new damage
 var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications
 var _primary_id      := -1
@@ -1527,7 +1530,7 @@ func _ready() -> void:
 	if _mission == null and WarStateManager.sectors.is_empty():
 		_mission = MissionGenerator.generate_mission()
 		_current_sector_idx = _mission.target_sector_idx
-	_ai_tuning = _enemy_ai_tuning(WarStateManager.supply_tier)
+	_ai_tuning = _enemy_ai_tuning(_enemy_tuning_tier())
 	# War-tick feedback (Part 10) — buffer control flips during a tick and flush
 	# them into the chip stack when the tick completes.
 	if not WarStateManager.sector_control_changed.is_connected(_on_sector_control_changed):
@@ -4397,6 +4400,16 @@ func _spawn_sector_contents() -> void:
 	_generate_starfield()
 	_encounter_timer = 180.0
 
+	# Multiplayer skirmish: the match IS the battlefield (spec §8 — v1 networked
+	# play is a tactical skirmish, not a shared persistent campaign). The
+	# campaign's ambient war garrison is suppressed entirely; in co-op the AI
+	# fleet is built instead, and in PvP the only hulls on the map are the
+	# players'. (Agent #5 / #7.)
+	if _mp_active():
+		if NetManager.is_coop():
+			_spawn_coop_ai_fleet()
+		return
+
 	# Ambient war presence (Part 4): paint the live sector garrison from the
 	# sector's enemy_fleet / friendly_fleet dicts BEFORE the mission match.
 	# Mission types that mint their own complete composition return AMBIENT_NONE
@@ -4583,7 +4596,7 @@ func _load_sector(dest_idx: int) -> void:
 	_relieve_relief_reached = false
 	_intercept_forward_kills = 0
 	_retreated = false   # jump-abandon may have set it; clear for the new sector
-	_ai_tuning = _enemy_ai_tuning(WarStateManager.supply_tier)
+	_ai_tuning = _enemy_ai_tuning(_enemy_tuning_tier())
 
 	_spawn_sector_contents()
 
@@ -8248,6 +8261,110 @@ func _apply_enemy_wing_perks(u: TUnit, rng: RandomNumberGenerator) -> void:
 #   [base_count, bonus_chance, bonus_count]
 # Total granted = base_count + (1 if randf() < bonus_chance else 0) * bonus_count.
 # This collapses the prior 4-arm `match` into data + one roll helper.
+# ---------------------------------------------------------------------------
+# Co-op AI opponent (Agent #7)
+# ---------------------------------------------------------------------------
+# In co-op the humans share team 0 and an AI commands team 1. There is no
+# "AI player" sending commands over the wire: every enemy decision is already a
+# pure function of sim state (the determinism sweep removed the last global RNG
+# from the enemy paths), so each client computes the identical AI locally and the
+# lockstep barrier only ever carries HUMAN input. That is the whole reason the
+# enemy AI had to be made deterministic first.
+
+# Difficulty 0 Recruit / 1 Veteran / 2 Elite. The existing supply-tier ladder
+# already expresses "how good are the enemy crews" (tier 4 conscripts … tier 1
+# veterans), so difficulty maps onto it rather than inventing a second axis.
+const COOP_DIFFICULTY_TIER: Array[int] = [4, 2, 1]
+# Fleet-size multiplier per difficulty, applied on top of the per-human scaling.
+const COOP_DIFFICULTY_SIZE: Array[float] = [0.7, 1.0, 1.4]
+# Hulls the AI fields per human player, before the difficulty multiplier.
+const COOP_FLEET_PER_HUMAN := {
+	"frigate":   2.0,
+	"destroyer": 1.0,
+	"cruiser":   0.5,
+}
+# The AI always fields at least one carrier so co-op has a hangar to fight and
+# a flagship to kill; a second arrives once the humans outnumber this.
+const COOP_SECOND_CARRIER_AT: int = 3
+
+
+func _coop_difficulty() -> int:
+	var nm := get_node_or_null("/root/NetManager")
+	if nm == null:
+		return 1
+	return clampi(nm.coop_difficulty, 0, COOP_DIFFICULTY_TIER.size() - 1)
+
+
+# Which enemy-crew tier drives _ai_tuning. Co-op reads the lobby difficulty;
+# single-player and PvP keep the campaign's supply-tier ladder.
+func _enemy_tuning_tier() -> int:
+	var nm := get_node_or_null("/root/NetManager")
+	if nm != null and nm.is_coop():
+		return COOP_DIFFICULTY_TIER[_coop_difficulty()]
+	return WarStateManager.supply_tier
+
+
+# Build the AI's opposing fleet for a co-op match. Mirrors the human deployment:
+# the AI stages on the team-1 side (right corridor) with its capitals spread down
+# the same Y band the players occupy on the left, so both sides see a line
+# forming across the map rather than a scatter.
+func _spawn_coop_ai_fleet() -> void:
+	var humans: int = maxi(1, _peers_on_team(0).size())
+	var size_mul: float = COOP_DIFFICULTY_SIZE[_coop_difficulty()]
+	var rng := _sector_rng(31)
+
+	# Carriers first — they anchor the line and own the hangars.
+	var carriers: int = 2 if humans >= COOP_SECOND_CARRIER_AT else 1
+	var ax: float = WORLD_W - 1415.0
+	var span: float = WORLD_H * 0.60
+	var placed: int = 0
+	var total: int = carriers
+	for cls: String in COOP_FLEET_PER_HUMAN:
+		total += int(round(float(COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
+
+	var primary_set := false
+	for i in carriers:
+		var frac: float = 0.5 if carriers == 1 else float(i) / float(carriers - 1)
+		var pos := Vector2(ax, WORLD_H * 0.5 + (frac - 0.5) * span * 0.5)
+		var u := _new_enemy("carrier", pos, rng)
+		_make_aggressive(u)
+		if not primary_set:
+			u.is_primary_target = true
+			_primary_id = u.id
+			primary_set = true
+		placed += 1
+
+	# Escorts — laid out on a shallow arc behind the carrier line so the AI
+	# advances as a formation instead of a column.
+	for cls: String in COOP_FLEET_PER_HUMAN:
+		var n: int = int(round(float(COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
+		for i in n:
+			var frac: float = float(placed) / float(maxi(1, total - 1))
+			var pos := Vector2(
+				ax + rng.randf_range(300.0, 1400.0),
+				WORLD_H * 0.5 + (frac - 0.5) * span)
+			var u := _new_enemy(cls, _clamp_world(pos), rng)
+			_make_aggressive(u)
+			placed += 1
+
+	_coop_ai_deployed = placed > 0
+	_notif("HOSTILE FLEET DETECTED — %d CONTACTS" % placed, 4.0)
+
+
+# Any AI-commanded capital still flying on the hostile side? Small craft don't
+# count — a hangar full of fighters outliving its carrier is a mop-up, not a
+# reason to keep the match running.
+func _any_ai_capital_alive() -> bool:
+	for u: TUnit in _units.values():
+		if not u.ai_controlled or u.team == 0 or u.hull <= 0.0:
+			continue
+		if u.is_wing:
+			continue
+		if _is_capital(u) or u.is_carrier:
+			return true
+	return false
+
+
 func _enemy_ai_tuning(tier: int) -> Dictionary:
 	# supply_tier 4 (player winning) → conscripts; tier 1 (player losing) →
 	# seasoned veterans. tier defaults to 2 if WarStateManager returns 0/garbage.
@@ -8350,10 +8467,14 @@ func _check_team_elimination() -> void:
 		present[t] = true
 		if u.hull > 0.0:
 			alive[t] = true
-	# A side that never fielded a carrier (co-op: the AI side has no human
-	# carrier) cannot be "eliminated" — only sides that actually deployed count.
+	# A side that never fielded a HUMAN carrier cannot be eliminated this way —
+	# in co-op the AI side has none, so its defeat is "every AI capital dead"
+	# instead (Agent #7). Checked only once the AI has actually deployed, so the
+	# verdict can't fire on the empty frame before _spawn_coop_ai_fleet runs.
 	var dead_0: bool = bool(present[0]) and not bool(alive[0])
 	var dead_1: bool = bool(present[1]) and not bool(alive[1])
+	if NetManager.is_coop() and _coop_ai_deployed and not _any_ai_capital_alive():
+		dead_1 = true
 	if not dead_0 and not dead_1:
 		return
 	if dead_0 and dead_1:
