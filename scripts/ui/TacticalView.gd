@@ -352,6 +352,15 @@ class TUnit:
 	# player's peer_id; AI/NPC/enemy units stay 0 and are driven by deterministic AI,
 	# not player commands. See scripts/net/CommandData.gd.
 	var owner_peer_id: int = 0
+	# Carrier In-System Jump (Agent #6). SIM state — ticked in whole SIM_DT steps,
+	# folded into the lockstep state hash, identical on every client. Only the
+	# carrier TUnit uses these.
+	#   insys_jump_remaining > 0 → channel running (uninterruptible; only death
+	#   cancels it). insys_jump_cooldown > 0 → ability recharging.
+	var insys_jump_remaining: float = -1.0
+	var insys_jump_cooldown: float = 0.0
+	var insys_jump_dest: Vector2 = Vector2.ZERO
+
 	var unit_type: String = "" # "carrier","cruiser","destroyer","frigate" or wing key
 	var is_wing: bool = false
 	var is_carrier: bool = false
@@ -666,6 +675,11 @@ class TUnit:
 		if trail.size() > TRAIL_MAX:
 			trail.pop_front()
 
+	# Drop the motion history. Used after a teleport (carrier in-system jump) so
+	# the trail doesn't draw a map-long streak between origin and destination.
+	func clear_trail() -> void:
+		trail.clear()
+
 # ---------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------
@@ -739,11 +753,29 @@ const _SALT_PATROL_ANGLE: int  = 0x5054_524C      # "PTRL" — PATROL/RECON patr
 # only runtime state; not persisted.
 var _proj_next_id: int = 0
 
-# Movement time-acceleration (player fast-forward). Scales ONLY unit movement
-# (position / accel / turn / hazard pushback) — combat timing, projectiles,
-# ability durations, FX and UI run at normal speed. Session-only, not persisted.
-const _TIME_STEPS: Array[float] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
-var _time_scale_idx := 0
+# Carrier In-System Jump (multiplayer Phase 1, Agent #6 — REPLACES the movement
+# time-acceleration control, which was removed: it cannot exist under lockstep,
+# where every client must advance the sim at the identical rate).
+#
+# The player designates a destination on the tactical map; the carrier spends a
+# fixed, UNINTERRUPTIBLE windup and then teleports itself AND every unit it owns
+# (wings, escorts — airborne or docked) to the destination, preserving each
+# unit's offset relative to the carrier. Taking fire does not pause or cancel the
+# channel — only the carrier's death does. The channel is visible to enemies
+# (charge ring + countdown chip), so the only counter is to kill the carrier.
+#
+# All of this is SIM state (TUnit.insys_* below), ticked in whole SIM_DT steps and
+# folded into the lockstep state hash — never local UI state. See
+# specs/multiplayer-plan.md §4.
+const CARRIER_INSYS_JUMP_CHANNEL: float  = 10.0   # uninterruptible windup (s)
+const CARRIER_INSYS_JUMP_COOLDOWN: float = 60.0   # per-carrier recharge (s)
+# Max jump reach from the carrier's position. A click past this is clamped onto
+# the ring rather than rejected, so the ability never silently eats an order.
+const CARRIER_INSYS_JUMP_RANGE: float    = 7000.0
+# Formation offsets beyond this are collapsed onto the ring, so a wing that was
+# halfway across the map doesn't rematerialise an equal distance from the
+# destination (which would defeat the point of redeploying as a fleet).
+const CARRIER_INSYS_JUMP_GATHER: float   = 900.0
 
 # Fog of war — last known position of each enemy (id → {pos, facing, type})
 var _last_known: Dictionary = {}
@@ -1167,8 +1199,15 @@ const JUMP_FUEL_COST := 0.10
 var _btn_jump   := Rect2()
 var _jump_hover := false
 var _jumping: bool = false
-var _btn_timescale := Rect2()
-var _timescale_hover := false
+# Carrier In-System Jump chip (Agent #6) — occupies the NAV-cluster slot the
+# removed TIME-acceleration chip used to hold. Clicking it ARMS the ability; the
+# next left-click on empty world space picks the destination and issues the
+# networked CARRIER_JUMP command. Esc (or clicking the chip again) disarms.
+var _btn_insysjump := Rect2()
+var _insysjump_hover := false
+# Local UI state only — armed-ness is NOT sim state (each client arms its own
+# ability independently; only the issued command crosses the wire).
+var _insysjump_armed: bool = false
 
 # ---------------------------------------------------------------------------
 # Overlay manager (Part 10). One overlay open at a time. The hosted node is
@@ -1526,7 +1565,6 @@ func _process(delta: float) -> void:
 func _sim_step() -> void:
 	_sim_tick += 1
 	var delta := SIM_DT
-	var move_delta := SIM_DT * _time_scale()
 
 	if _mission_state == "active":
 		_mission_time += delta
@@ -1555,11 +1593,17 @@ func _sim_step() -> void:
 			unit.speed_mul = 1.0
 			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
 
+	# Carrier In-System Jump channel / cooldown (Agent #6). Ticked before movement
+	# so a jump that completes this tick teleports BEFORE the fleet steers from
+	# its old position — otherwise the arrival formation inherits a stale heading
+	# correction computed against the origin.
+	_tick_insys_jumps(delta)
+
 	_perf_begin("ai_friendly")
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked or unit.team != 0:
 			continue
-		_move_friendly(unit, move_delta)
+		_move_friendly(unit, delta)
 		unit.push_trail()
 	_perf_end("ai_friendly")
 
@@ -1567,12 +1611,12 @@ func _sim_step() -> void:
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked or unit.team != 1:
 			continue
-		_move_enemy(unit, move_delta)
+		_move_enemy(unit, delta)
 		unit.push_trail()
 	_perf_end("ai_enemy")
 
 	_perf_begin("hazard")
-	_apply_hazard_pushback(move_delta)
+	_apply_hazard_pushback(delta)
 	_perf_end("hazard")
 
 	_perf_begin("weapons")
@@ -1738,8 +1782,6 @@ func _sim_step() -> void:
 	_perf_end("fog")
 
 
-func _time_scale() -> float:
-	return _TIME_STEPS[_time_scale_idx]
 
 
 # ---------------------------------------------------------------------------
@@ -2034,6 +2076,48 @@ func _draw_world() -> void:
 			# Inner ring at half radius — steady but slightly dimmer.
 			draw_arc(sp_c, r_outer * 0.55, 0.0, TAU, 36,
 				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.35), 1.0)
+
+	# Carrier In-System Jump — charge ring + destination marker for EVERY
+	# channeling carrier, friend or foe (Agent #6). The telegraph is deliberate:
+	# the channel is uninterruptible, so the only counter is killing the carrier
+	# before it lands, and that requires seeing it charge. Cyan accent for your
+	# own, danger red for an enemy's. The dashed line to the destination tells
+	# the opponent where the fleet is about to appear.
+	for ijc: TUnit in _units.values():
+		if not ijc.is_carrier or ijc.insys_jump_remaining <= 0.0:
+			continue
+		if ijc.team != 0 and not _visible_enemy_ids.has(ijc.id):
+			continue
+		var ij_frac: float = clampf(
+			ijc.insys_jump_remaining / CARRIER_INSYS_JUMP_CHANNEL, 0.0, 1.0)
+		var ij_sp: Vector2 = w2s(ijc.position)
+		var ij_col: Color = C_ACCENT if ijc.team == 0 else C_ENEMY
+		# Ring CONTRACTS as the jump nears — a filling gauge read inward.
+		var ij_r: float = (70.0 + 150.0 * ij_frac) * cam_zoom
+		var ij_a: float = 0.55 + absf(sin(_pulse * 2.2)) * 0.35
+		draw_arc(ij_sp, ij_r, 0.0, TAU, 48,
+			Color(ij_col.r, ij_col.g, ij_col.b, ij_a), 1.8)
+		draw_arc(ij_sp, ij_r * 0.5, 0.0, TAU, 32,
+			Color(ij_col.r, ij_col.g, ij_col.b, 0.3), 1.0)
+		var ij_dsp: Vector2 = w2s(ijc.insys_jump_dest)
+		_draw_dashed_line(ij_sp, ij_dsp,
+			Color(ij_col.r, ij_col.g, ij_col.b, 0.35), 1.0, 10.0, 8.0)
+		draw_arc(ij_dsp, 22.0 * cam_zoom, 0.0, TAU, 24,
+			Color(ij_col.r, ij_col.g, ij_col.b, 0.5), 1.2)
+
+	# Armed in-system jump — preview ring at the cursor-clamped destination plus
+	# the ability's reach, so the player sees the envelope before committing.
+	if _insysjump_armed and _carrier_id in _units:
+		var ij_src: TUnit = _units[_carrier_id]
+		var ij_ssp: Vector2 = w2s(ij_src.position)
+		draw_arc(ij_ssp, CARRIER_INSYS_JUMP_RANGE * cam_zoom, 0.0, TAU, 72,
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.22), 1.0)
+		var ij_prev: Vector2 = w2s(_clamp_insys_jump_dest(
+			ij_src.position, s2w(get_local_mouse_position())))
+		draw_arc(ij_prev, 26.0 * cam_zoom, 0.0, TAU, 28,
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.75), 1.6)
+		_draw_dashed_line(ij_ssp, ij_prev,
+			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.4), 1.0, 10.0, 8.0)
 
 	# Scan zone(s)
 	if not _scan_nodes.is_empty():
@@ -2565,16 +2649,38 @@ func _draw_hud() -> void:
 	draw_string(font, Vector2(430, 40), "ZOOM %.1fx" % cam_zoom,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
-	# Time-acceleration chip — NAV cluster, row 2, right of the ZOOM readout.
-	# Always enabled; cycles the movement time-scale. Active (accent) while >1x.
-	# Width is font-metric driven so "TIME 20x" can't overflow the chip.
-	var ts_label := "TIME %dx" % int(_time_scale())
-	var ts_w := font.get_string_size(ts_label,
+	# Carrier In-System Jump chip — NAV cluster, row 2, right of the ZOOM readout
+	# (the slot the removed TIME-acceleration chip held). Four states, each with
+	# its own label so the chip alone tells the player what the ability is doing:
+	#   CHANNELING  — windup running, counts down (danger tint; uninterruptible)
+	#   PICK DEST   — armed, waiting for the destination click (accent)
+	#   WARP READY  — charged and idle (accent)
+	#   WARP  Ns    — on cooldown (dim, counts down)
+	# Width is font-metric driven so the longest label can't overflow the chip.
+	var ij_carrier: TUnit = _units.get(_carrier_id) as TUnit
+	var ij_label := "WARP  --"
+	var ij_col := C_DIM
+	var ij_active := false
+	if ij_carrier != null:
+		if ij_carrier.insys_jump_remaining > 0.0:
+			ij_label = "CHANNELING %ds" % int(ceil(ij_carrier.insys_jump_remaining))
+			ij_col = C_DANGER
+			ij_active = true
+		elif _insysjump_armed:
+			ij_label = "PICK DEST"
+			ij_col = C_ACCENT
+			ij_active = true
+		elif ij_carrier.insys_jump_cooldown > 0.0:
+			ij_label = "WARP  %ds" % int(ceil(ij_carrier.insys_jump_cooldown))
+		else:
+			ij_label = "WARP READY"
+			ij_col = C_ACCENT
+			ij_active = true
+	var ij_w := font.get_string_size(ij_label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x + 16.0
-	_btn_timescale = Rect2(560, 24, ts_w, 18)
-	var ts_active := _time_scale() > 1.0
-	_draw_button_state(font, _btn_timescale, ts_label, _timescale_hover,
-		ts_active, 9, C_ACCENT if ts_active else C_DIM)
+	_btn_insysjump = Rect2(560, 24, ij_w, 18)
+	_draw_button_state(font, _btn_insysjump, ij_label, _insysjump_hover,
+		ij_active, 9, ij_col)
 	# Row 2 — carrier resbar trio: HULL · FUEL · AMMO, compacted into the OPS
 	# cluster (x < 392) so they don't collide with the NAV button band.
 	if _carrier_id in _units:
@@ -3306,9 +3412,9 @@ func _input(event: InputEvent) -> void:
 			# Strategic button hover
 			var prev_st := _strategic_hover
 			_strategic_hover = _btn_strategic.has_point(event.position)
-			# Time-scale chip hover
-			var prev_ts := _timescale_hover
-			_timescale_hover = _btn_timescale.has_point(event.position)
+			# In-system jump chip hover (Agent #6)
+			var prev_ts := _insysjump_hover
+			_insysjump_hover = _btn_insysjump.has_point(event.position)
 			# Shop / Drydock context-button hover (Part 6)
 			var prev_sh := _shop_hover
 			_shop_hover = _btn_shop.has_point(event.position)
@@ -3334,7 +3440,8 @@ func _input(event: InputEvent) -> void:
 			if prev != _order_btn_hover or prev_rs != _resupply_hover \
 					or prev_jp != _jump_hover \
 					or prev_st != _strategic_hover \
-					or prev_ts != _timescale_hover \
+					or prev_ts != _insysjump_hover \
+					or _insysjump_armed \
 					or prev_sh != _shop_hover or prev_dd != _drydock_hover \
 					or prev_hh != _hangar_hover_id or prev_lw != _launch_wing_hover:
 				queue_redraw()
@@ -3346,17 +3453,23 @@ func _input(event: InputEvent) -> void:
 				KEY_SPACE:
 					_paused = not _paused
 					queue_redraw()
-				KEY_T:
-					_time_scale_idx = (_time_scale_idx + 1) % _TIME_STEPS.size()
-					SoundManager.ui_click()
-					queue_redraw()
 				KEY_F11:
 					_perf_dump()
 				KEY_F3:
 					_perf_hud_visible = not _perf_hud_visible
 					queue_redraw()
+				KEY_J:
+					# Arm the Carrier In-System Jump (chip-click equivalent).
+					var jc: TUnit = _units.get(_carrier_id) as TUnit
+					if jc != null and jc.insys_jump_remaining <= 0.0 \
+							and jc.insys_jump_cooldown <= 0.0:
+						_insysjump_armed = not _insysjump_armed
+						SoundManager.ui_click()
+					queue_redraw()
 				KEY_ESCAPE:
-					if _rosette_open:
+					if _insysjump_armed:
+						_insysjump_armed = false
+					elif _rosette_open:
 						_rosette_open    = false
 						_rosette_wing_id = -1
 						_rosette_hover   = -1
@@ -4112,13 +4225,6 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 		queue_redraw()
 		return
 
-	# Time-scale chip — always enabled. Cycles the movement time acceleration.
-	if _btn_timescale.has_point(screen_pos):
-		_time_scale_idx = (_time_scale_idx + 1) % _TIME_STEPS.size()
-		SoundManager.ui_click()
-		queue_redraw()
-		return
-
 	# SHOP button (Part 6) — base-gated. Opens the loadout/shop overlay (Part 7)
 	# when that landing exists, else a placeholder overlay.
 	if _btn_shop.has_point(screen_pos):
@@ -4132,6 +4238,17 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 		if _carrier_at_friendly_base():
 			_open_drydock_overlay()
 			queue_redraw()
+		return
+
+	# In-system jump chip (Agent #6) — ARMS the ability. The next empty-space
+	# left-click picks the destination and submits the networked command. Clicking
+	# the chip again (or Esc) disarms. Blocked while channeling or on cooldown.
+	if _btn_insysjump.has_point(screen_pos):
+		var ijc: TUnit = _units.get(_carrier_id) as TUnit
+		if ijc != null and ijc.insys_jump_remaining <= 0.0 and ijc.insys_jump_cooldown <= 0.0:
+			_insysjump_armed = not _insysjump_armed
+			SoundManager.ui_click()
+		queue_redraw()
 		return
 
 	# Jump button — only fires when the carrier is parked on a travel jump point
@@ -4158,6 +4275,18 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 			return
 
 	var world_pos := s2w(screen_pos)
+
+	# Armed in-system jump — this world click IS the destination. Consumes the
+	# click before selection / waypoint handling so arming never fights the
+	# normal left-click verbs. Clamped to CARRIER_INSYS_JUMP_RANGE (clamping, not
+	# rejecting, so a long click still does the sensible thing).
+	if _insysjump_armed and _carrier_id in _units:
+		_insysjump_armed = false
+		var ijsrc: TUnit = _units[_carrier_id]
+		var ijdest: Vector2 = _clamp_insys_jump_dest(ijsrc.position, world_pos)
+		submit_command(CommandDataScript.carrier_jump(_carrier_id, ijdest))
+		queue_redraw()
+		return
 
 	# Click on enemy → set as strike target for selected wing
 	var clicked_enemy := _unit_at(world_pos, 1)
@@ -8792,6 +8921,24 @@ func _draw_asteroid_field(h: Dictionary) -> void:
 			Color(rim.r, rim.g, rim.b, 0.75))
 
 
+# Screen-space dashed segment. The radar aesthetic uses dashed runs for
+# "projected / not-yet-real" geometry (route lines, the in-system jump vector);
+# this is the generic primitive for that. dash_on / dash_off are in SCREEN px, so
+# the stitch stays legible at any cam_zoom.
+func _draw_dashed_line(a: Vector2, b: Vector2, col: Color, width: float,
+		dash_on: float, dash_off: float) -> void:
+	var total: float = a.distance_to(b)
+	if total <= 0.5:
+		return
+	var dir: Vector2 = (b - a) / total
+	var step: float = maxf(1.0, dash_on + dash_off)
+	var t: float = 0.0
+	while t < total:
+		var seg: float = minf(dash_on, total - t)
+		draw_line(a + dir * t, a + dir * (t + seg), col, width)
+		t += step
+
+
 func _draw_waypoints(carrier: TUnit) -> void:
 	if carrier.waypoints.is_empty():
 		return
@@ -10069,6 +10216,11 @@ func compute_state_hash() -> int:
 			int(round(u.position.y)),
 			int(round(u.hull * 1000.0)),
 			int(round(u.facing * 1000.0)),
+			# Carrier in-system jump channel / cooldown (Agent #6) are sim state:
+			# a client that disagrees about when a fleet teleports has desynced
+			# even while every position still matches, so they must be hashed.
+			int(round(u.insys_jump_remaining * 100.0)),
+			int(round(u.insys_jump_cooldown * 100.0)),
 		])
 	return h
 
@@ -10127,9 +10279,106 @@ func _apply_command(cmd) -> void:
 	queue_redraw()
 
 
-# Phase-0 stub — real implementation lands with the in-system jump ability.
-func _begin_insys_jump(_unit, _dest: Vector2) -> void:
-	pass  # TODO(mp Agent #6): 10s uninterruptible channel + fleet teleport
+# ---------------------------------------------------------------------------
+# Carrier In-System Jump (Agent #6) — replaces the removed time-acceleration
+# control. See the constant block near CARRIER_INSYS_JUMP_CHANNEL for the model.
+# ---------------------------------------------------------------------------
+
+# Clamp a requested destination onto the ability's reach. Pure function of two
+# world points — identical on every client, so it is safe to call BEFORE the
+# command is submitted (the clamped value is what travels on the wire).
+func _clamp_insys_jump_dest(src: Vector2, dest: Vector2) -> Vector2:
+	var d: Vector2 = dest - src
+	var l: float = d.length()
+	if l <= CARRIER_INSYS_JUMP_RANGE or l <= 0.001:
+		return Vector2(clampf(dest.x, 0.0, WORLD_W), clampf(dest.y, 0.0, WORLD_H))
+	var reached: Vector2 = src + d / l * CARRIER_INSYS_JUMP_RANGE
+	return Vector2(clampf(reached.x, 0.0, WORLD_W), clampf(reached.y, 0.0, WORLD_H))
+
+
+# CARRIER_JUMP command handler. Starts the uninterruptible channel on the issuing
+# peer's carrier. Runs inside _apply_command, so it executes on the SAME sim tick
+# on every client. Rejected (silently, like every other command gate) if the unit
+# is not a live carrier, is already channeling, or is on cooldown.
+func _begin_insys_jump(unit, dest: Vector2) -> void:
+	var u: TUnit = unit as TUnit
+	if u == null or not u.is_carrier or u.hull <= 0.0:
+		return
+	if u.insys_jump_remaining > 0.0 or u.insys_jump_cooldown > 0.0:
+		return
+	u.insys_jump_remaining = CARRIER_INSYS_JUMP_CHANNEL
+	u.insys_jump_dest = _clamp_insys_jump_dest(u.position, dest)
+	# Readability: the channel is visible to everyone (charge ring + chip), so the
+	# notification is not an information leak — it is the telegraph.
+	if u.id == _carrier_id:
+		_notif("IN-SYSTEM JUMP CHARGING — %ds" % int(CARRIER_INSYS_JUMP_CHANNEL), 3.0)
+	SoundManager.jump_tone()
+
+
+# Per-tick channel + cooldown advance for every carrier. Called from _sim_step so
+# it only ever runs in whole SIM_DT steps (lockstep requirement). A carrier that
+# dies mid-channel is the ONLY cancel — handled here by the hull test rather than
+# in _apply_damage so the rule lives next to the timer it governs.
+func _tick_insys_jumps(delta: float) -> void:
+	for u: TUnit in _units.values():
+		if not u.is_carrier:
+			continue
+		if u.insys_jump_cooldown > 0.0:
+			u.insys_jump_cooldown = maxf(0.0, u.insys_jump_cooldown - delta)
+		if u.insys_jump_remaining <= 0.0:
+			continue
+		if u.hull <= 0.0:
+			# Death is the only cancel. No cooldown is charged — the carrier is gone.
+			u.insys_jump_remaining = -1.0
+			continue
+		u.insys_jump_remaining -= delta
+		if u.insys_jump_remaining <= 0.0:
+			u.insys_jump_remaining = -1.0
+			_resolve_insys_jump(u)
+
+
+# Teleport the carrier and EVERY unit it owns (wings / escorts, airborne or
+# docked) to the destination, preserving each unit's offset relative to the
+# carrier so the fleet rematerialises in formation. Offsets beyond
+# CARRIER_INSYS_JUMP_GATHER are collapsed onto that ring — a wing that was
+# halfway across the map arrives with the fleet instead of an equal distance from
+# the destination.
+func _resolve_insys_jump(carrier: TUnit) -> void:
+	var src: Vector2 = carrier.position
+	var dest: Vector2 = carrier.insys_jump_dest
+	spawn_jump_fx(src, "departure")
+
+	for u: TUnit in _units.values():
+		if u.hull <= 0.0:
+			continue
+		if u.id != carrier.id and not _jumps_with_carrier(u, carrier):
+			continue
+		var off: Vector2 = u.position - src
+		var l: float = off.length()
+		if l > CARRIER_INSYS_JUMP_GATHER:
+			off = off / l * CARRIER_INSYS_JUMP_GATHER
+		u.position = Vector2(
+			clampf(dest.x + off.x, 0.0, WORLD_W),
+			clampf(dest.y + off.y, 0.0, WORLD_H))
+		# Momentum does not survive a hyperspace hop; the trail would otherwise
+		# draw a map-long streak between origin and destination.
+		u.velocity = Vector2.ZERO
+		u.clear_trail()
+
+	carrier.insys_jump_cooldown = CARRIER_INSYS_JUMP_COOLDOWN
+	spawn_jump_fx(dest, "arrival")
+	if carrier.id == _carrier_id:
+		cam_pos = dest
+		_notif("IN-SYSTEM JUMP COMPLETE", 2.5)
+
+
+# Does this unit ride along on its carrier's in-system jump? Everything the same
+# peer owns on the same side: wings, escort capitals, docked craft. NPC allies and
+# mission props stay put — the ability redeploys YOUR fleet, not the sector.
+func _jumps_with_carrier(u: TUnit, carrier: TUnit) -> bool:
+	if u.team != carrier.team or u.owner_peer_id != carrier.owner_peer_id:
+		return false
+	return u.is_wing or u.is_carrier
 
 
 # ---------------------------------------------------------------------------
