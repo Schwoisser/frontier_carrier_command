@@ -4538,14 +4538,20 @@ func _spawn_all() -> void:
 	# colours and the HUD all read it, and the local carrier's own team comes
 	# from it. Single-player (and any team-0 peer) stays 0. (Agent #5.)
 	_local_team = _resolve_local_team()
-	# Persistent entities — minted once on first boot; guarded against re-mint so
-	# a sector reload keeps the same carrier + wings (see _spawn_carrier/_wings).
-	_spawn_carrier()
-	_spawn_wings()
-	# Multiplayer: every OTHER player's carrier + wings. Built from the per-peer
-	# PlayerState rosters NetManager minted deterministically from the match seed,
-	# so all clients spawn identical fleets without any roster on the wire.
-	_spawn_remote_fleets()
+	if _mp_active():
+		# Multiplayer: spawn EVERY player's fleet in ROSTER ORDER — the same
+		# order on every client. This is load-bearing, not tidiness: unit ids are
+		# handed out by spawn order, and commands address units by id. Spawning
+		# "mine first, then the others" (the obvious shape) gives the host and the
+		# client different id assignments, so the state hash diverges on tick 0
+		# and every command lands on a different unit. Caught by the two-client
+		# smoke test (tests/tools/MpTwoClient.gd).
+		_spawn_match_fleets()
+	else:
+		# Persistent entities — minted once on first boot; guarded against re-mint
+		# so a sector reload keeps the same carrier + wings.
+		_spawn_carrier()
+		_spawn_wings()
 	# Transient battlefield — rebuilt on every sector load.
 	_spawn_sector_contents()
 
@@ -5208,26 +5214,28 @@ func _carrier_spawn_anchor(team: int, peer_id: int) -> Vector2:
 	return Vector2(ax, WORLD_H * 0.5 + (frac - 0.5) * span)
 
 
-# Mint the carrier + wings for every peer that is NOT the local player. The
-# local fleet is already up (via _spawn_carrier / _spawn_wings); this fills in
-# the rest from the per-peer PlayerState rosters. Guarded against re-mint the
-# same way the local pair is, so a sector reload keeps the same hulls.
-func _spawn_remote_fleets() -> void:
+# Mint every player's carrier + wings, LOCAL INCLUDED, walking the roster in
+# order. One code path for all players (no "mine" special case) is what keeps
+# unit ids identical across clients — see the note in _spawn_all. Built from the
+# per-peer PlayerState rosters NetManager minted deterministically from the match
+# seed, so nothing crosses the wire. Guarded against re-mint so a sector reload
+# keeps the same hulls.
+func _spawn_match_fleets() -> void:
 	if not _mp_active():
 		return
 	for p in NetManager.players:
 		var pid := int(p["peer_id"])
-		if pid == GameManager.local_peer_id:
-			continue
 		if _carrier_ids.has(pid) and _units.has(_carrier_ids[pid]) \
 				and (_units[_carrier_ids[pid]] as TUnit).hull > 0.0:
 			continue
 		var ps: PlayerState = GameManager.player(pid)
-		var carrier := _spawn_remote_carrier(pid, int(p["team"]), ps)
-		_spawn_remote_wings(pid, int(p["team"]), ps, carrier)
+		var carrier := _spawn_match_carrier(pid, int(p["team"]), ps)
+		_spawn_match_wings(pid, int(p["team"]), ps, carrier)
+		if pid == GameManager.local_peer_id:
+			_carrier_id = carrier.id
 
 
-func _spawn_remote_carrier(pid: int, team: int, ps: PlayerState) -> TUnit:
+func _spawn_match_carrier(pid: int, team: int, ps: PlayerState) -> TUnit:
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = team
@@ -5254,11 +5262,11 @@ func _spawn_remote_carrier(pid: int, team: int, ps: PlayerState) -> TUnit:
 	return u
 
 
-# Remote wings reuse _spawn_player_craft verbatim — the only difference is which
+# Match wings reuse _spawn_player_craft verbatim — the only difference is which
 # roster they come from and which carrier/team/peer they are stamped with, so
-# every airframe stat, mod, perk and ordnance path stays shared with the local
-# fleet (no forked spawn logic to drift).
-func _spawn_remote_wings(pid: int, team: int, ps: PlayerState, carrier: TUnit) -> void:
+# every airframe stat, mod, perk and ordnance path stays shared with the
+# single-player fleet (no forked spawn logic to drift).
+func _spawn_match_wings(pid: int, team: int, ps: PlayerState, carrier: TUnit) -> void:
 	var deploy: Array = ps.deployed_wing_indices
 	var reserve: Array = ps.reserve_wing_indices
 	var all_indices: Array = []

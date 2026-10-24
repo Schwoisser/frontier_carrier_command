@@ -1,6 +1,6 @@
 [gd_scene format=3 uid="uid://ju2obn21jjk"]
 
-[ext_resource type="Script" uid="uid://bm9hvr5wk2qxt" path="res://scripts/ui/DebriefScreen.gd" id="1_debr"]
+[ext_resource type="Script" uid="uid://mjjwhbokp3lu" path="res://scripts/ui/DebriefScreen.gd" id="1_debr"]
 
 [node name="DebriefScreen" type="Node2D"]
 script = ExtResource("1_debr")
