@@ -121,11 +121,15 @@ func player_count() -> int:
 # Purely informational — lockstep correctness never depends on it.
 const SERVER_PEER_ID := 1
 
-func peer_rtt_ms(peer_id: int) -> int:
+# `connected` lets a caller drawing several rows pass multiplayer.get_peers()
+# once instead of rebuilding that array per row; omit it for a one-off query.
+func peer_rtt_ms(peer_id: int, connected: Array = []) -> int:
 	if not _active or peer_id == local_peer_id:
 		return -1
 	if _is_host:
-		if not multiplayer.get_peers().has(peer_id):
+		var peers: Array = connected if not connected.is_empty() \
+			else multiplayer.get_peers()
+		if not peers.has(peer_id):
 			return -1
 	elif peer_id != SERVER_PEER_ID:
 		return -1

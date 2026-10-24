@@ -182,3 +182,110 @@ The two unbounded fallbacks (`_nearest_visible_enemy`, `_nearest_team_unit`) wer
 | 6 | In-place projectile pruning | shipped (Round 1) |
 | 7 | Capital list cache for hazard pushback | shipped (Round 3) |
 | 8 | Misc cleanups | shipped (Round 3) |
+
+---
+
+# Round 3 — multiplayer scale (2026-10-24)
+
+A 4v4 is a different shape of load from the 200-hull BATTLE the rounds above
+targeted. BATTLE is mostly capitals on two sides with ONE player fleet; a 4v4
+is **eight player fleets** — 8 carriers + 32 wings × 5 craft = **168
+weapon-bearing, order-driven craft**. Several costs that are O(units) in
+single-player become O(players × units) in a match, and nothing in `PerfBench`
+has a notion of a roster, so none of it was visible before.
+
+It also has a harder deadline. Single-player misses a frame; a lockstep client
+that cannot hold 30 Hz **stalls the tick barrier for every other player**.
+The budget is 33.3 ms/tick, and the starting point was over it.
+
+Measured with `tests/perf/MpPerfBench.tscn -- 4v4 8` (168 hulls, 300 sim ticks
+of sustained contact). It steps a FIXED tick count rather than sampling frames
+— frame sampling is not comparable across runs, because a faster build reaches
+a deeper engagement in the same 180 frames and then looks worse than it is.
+
+| | before | after |
+|---|---|---|
+| **sim tick** | **41.05 ms** | **14.14 ms** |
+| └ weapons | 17.26 | 6.77 |
+| └ ai_friendly | 4.66 | 2.24 |
+| └ ai_enemy | 5.35 | 2.18 |
+| └ fog | 2.63 | 1.85 |
+| render frame | 64.74 ms | 9.32 ms |
+
+Single-player (`PerfBench`, 97 hulls) improved too — 4105 → 3949 µs/frame — and
+the 200-tick state hash is byte-identical at every step, so none of this changed
+the simulation.
+
+## #R3-1 — One weapon broad-phase per attacker, not per hardpoint
+
+**Problem.** `_update_weapons` called `_find_target_for_weapon` per *hardpoint*.
+Each call walked the spatial hash from scratch and re-applied the hull / dock /
+fog / cloak filters to every candidate, so a 5-hardpoint unit paid 5 grid walks
+and 5× the candidate filtering for 5 answers drawn from nearly the same set —
+~840 grid walks and ~70k candidate evaluations per tick at 168 units.
+
+**Fix.** Three passes per attacker: tick cooldowns and compute the widest
+effective reach; **one** broad-phase gather applying the weapon-independent
+filters, keeping distances; then a per-hardpoint narrow phase over that list
+testing only range, arc and the torpedo capital-only rule. Scratch buffers are
+reused across attackers.
+
+Two details keep it bit-identical: the narrow phase rechecks hull/dock (the
+gather runs before any of the unit's hardpoints fire, and cannons resolve
+instantly, so an earlier hardpoint can kill a candidate the later ones still
+reference), and `_effective_weapon_range` is shared by both phases so they can
+never disagree about reach.
+
+## #R3-2 — Per-side array of visible opponents
+
+**Problem.** `_pick_enemy_wing_target`, `_nearest_visible_enemy` and
+`_bomber_pick_capital` each walked a Dictionary of visible ids (or all of
+`_units`) and resolved every id back to a TUnit. They run **per craft per
+tick** — 128 followers × ~84 candidates ≈ 10k redundant Dictionary lookups a
+tick. `move_follower` measured 57 µs/call, almost all of it here.
+
+**Fix.** `_update_visibility` already knows the answer, so it now also
+materialises `_vis_units_by_team[t]` — an array of the opposing units side `t`
+can see, hull/dock filtered, in `_units` order (one canonical order, so
+nearest-target tie-breaking stays stable). The id sets remain the membership
+test; the array is the iteration surface.
+
+The fog-limited weapon gather reuses the same array instead of walking the
+spatial hash and re-testing fog membership per candidate — a fog-limited
+attacker can only ever shoot what its side can see.
+
+## #R3-3 — Visibility pair loop early-out
+
+**Problem.** `_update_visibility` is 84 × 84 pairs per tick and computed a
+distance plus two `Dictionary.has()` lookups for every pair, even once both
+directions were settled. In a brawl most units are mutually visible within a
+few ticks, so most of that work re-derived a known answer.
+
+**Fix.** Track per-enemy `e_done` and a `f_seen` byte array; skip the pair
+entirely when neither direction can still learn anything.
+
+## #R3-4 — Budgeted lockstep catch-up
+
+**Problem.** `MAX_ADVANCES_PER_CALL = 8` let a client close a gap in one frame.
+At ~23 ms/tick that is a ~185 ms frozen frame — and that frame's own input is
+then late, which can feed the next stall.
+
+**Fix.** Catch-up is bounded by wall-clock budget first (`CATCHUP_BUDGET_USEC`,
+~8 ms) and tick count second, always allowing the first tick through so a heavy
+match runs slow rather than stopping. This governs how many *confirmed* ticks
+are consumed per frame, never whether one runs — pacing is local, the barrier
+decides correctness, so two clients may pace differently and stay in lockstep.
+
+## #R3-5 — MP roster panel in one pass
+
+Live-craft counts were recomputed by walking all units **per player row**
+(O(players × units) every frame); now counted once for all rows.
+`multiplayer.get_peers()` is likewise fetched once per panel rather than per row.
+
+## Tooling fixed along the way
+
+- `_perf_dump` silently dropped any phase missing from its hard-coded order
+  list, so ad-hoc instrumentation looked like it measured nothing. Unknown
+  phases are now appended under a `*` marker.
+- `PerfBench.gd` had not parsed since `MissionData.threat_level` became a
+  String — the single-player bench was unrunnable.

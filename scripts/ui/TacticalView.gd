@@ -841,6 +841,12 @@ const CARRIER_INSYS_JUMP_GATHER: float   = 900.0
 # makes this sim state, not a render cache. Side 0's memory is fed by
 # _visible_enemy_ids, side 1's by _visible_friendly_ids.
 var _last_known_by_team: Dictionary = {0: {}, 1: {}}
+
+# Per-SIDE array of the opposing units that side can currently see. Rebuilt once
+# per tick in _update_visibility, in _units order. The id SETS above stay the
+# membership test; this is the iteration surface for the per-craft target
+# pickers, which would otherwise each re-resolve every id to a unit.
+var _vis_units_by_team: Dictionary = {0: [], 1: []}
 # Ghost-blip retention: keep last_known entries for this long after the unit
 # dies so the player sees the kill register (gray '?' blip) for a beat before
 # it fades. See docs/combat.md § Last-Known Tracking.
@@ -1485,10 +1491,24 @@ func _perf_dump() -> void:
 		"  draw_hud",
 		"  draw_minimap",
 	]
+	# Anything sampled but absent from the fixed order is appended rather than
+	# dropped. Silently discarding unknown phases makes ad-hoc instrumentation
+	# look like it measured nothing, which costs more time than the ordering
+	# saves. Extras are prefixed so they read as additions to the tree.
+	var known: Dictionary = {}
+	for ph: String in order:
+		known[ph.strip_edges()] = true
+	var extra: Array = []
+	for key: String in _perf_samples.keys():
+		if not known.has(key):
+			extra.append("  * " + key)
+	extra.sort()
+	order.append_array(extra)
+
 	var total_mean := 0.0
 	var rows: Array = []
 	for ph: String in order:
-		var key: String = ph.strip_edges()
+		var key: String = ph.strip_edges().trim_prefix("* ")
 		if not _perf_samples.has(key):
 			continue
 		var arr: Array = _perf_samples[key]
@@ -1935,6 +1955,16 @@ func _update_visibility() -> void:
 	var nf := f_id.size()
 	var ne := e_id.size()
 
+	# Visibility is a SET membership problem, so a pair stops being interesting
+	# the moment both of its directions are settled. Tracking that explicitly
+	# turns the hot inner loop from "always compute a distance and do two
+	# Dictionary.has() lookups" into "usually skip" — at match scale this loop
+	# is 84 x 84 pairs per tick, and in a brawl most units are mutually visible
+	# within the first few ticks, so most of that work was re-deriving a known
+	# answer. f_seen is a byte array rather than a Dictionary lookup for the
+	# same reason.
+	var f_seen: PackedByteArray = PackedByteArray()
+	f_seen.resize(nf)   # zero-filled
 	for ei in ne:
 		var ep:        Vector2 = e_pos[ei]
 		var e_neb:     bool    = e_in_neb[ei]
@@ -1942,24 +1972,36 @@ func _update_visibility() -> void:
 		var e_eff2v:   float   = e_eff2[ei]
 		var e_cloak:   bool    = e_cloaked[ei]
 		var e_id_v:    int     = e_id[ei]
+		# A cloaked enemy can never be seen; a sensorless one can never see.
+		# If both hold there is nothing this enemy can contribute at all.
+		var e_done: bool  = e_cloak
+		var e_blind: bool = e_dr2v <= 0.0
+		if e_done and e_blind:
+			continue
 		for fi in nf:
+			# "Nothing left to learn from this friendly": either it is already
+			# visible to the enemy side, or it can never become visible.
+			var f_done: bool = e_blind or f_cloaked[fi] or f_seen[fi] == 1
+			if e_done and f_done:
+				continue
 			var d2 := ep.distance_squared_to(f_pos[fi])
 			var nebbed: bool = e_neb or f_in_neb[fi]
 
 			# Friendly sees enemy? (gate enemy cloak)
-			if not e_cloak and not _visible_enemy_ids.has(e_id_v):
+			if not e_done:
 				var f_dr2v: float = f_dr2[fi]
 				if f_dr2v > 0.0:
 					var lim2_f: float = f_eff2[fi] if nebbed else f_dr2v
 					if d2 <= lim2_f:
 						_visible_enemy_ids[e_id_v] = true
+						e_done = true
 
 			# Enemy sees friendly? (gate friendly cloak)
-			if not f_cloaked[fi] and not _visible_friendly_ids.has(f_id[fi]):
-				if e_dr2v > 0.0:
-					var lim2_e: float = e_eff2v if nebbed else e_dr2v
-					if d2 <= lim2_e:
-						_visible_friendly_ids[f_id[fi]] = true
+			if not f_done:
+				var lim2_e: float = e_eff2v if nebbed else e_dr2v
+				if d2 <= lim2_e:
+					_visible_friendly_ids[f_id[fi]] = true
+					f_seen[fi] = 1
 
 	# Active sensor pings (Scout ability) force-reveal every enemy inside their
 	# radius for the duration of the pulse — bypasses fog and nebulas.
@@ -1976,6 +2018,26 @@ func _update_visibility() -> void:
 					continue
 				if enemy.position.distance_squared_to(pp) <= ping_r2:
 					ping_set[enemy.id] = true
+
+	# Materialise each side's visible-opponent set as an ARRAY of TUnit, once
+	# per tick. Target pickers run per CRAFT (128 followers in a 4v4), and every
+	# one of them was walking a Dictionary of ids and resolving each id back to
+	# a unit — ~10k redundant Dictionary lookups per tick between
+	# _pick_enemy_wing_target and _nearest_visible_enemy. Built by walking
+	# _units once, so the array order is _units insertion order: a single
+	# canonical order shared by every consumer, which keeps nearest-target
+	# tie-breaking stable.
+	var vis0: Array[TUnit] = []
+	var vis1: Array[TUnit] = []
+	for u: TUnit in _units.values():
+		if u.hull <= 0.0 or u.docked:
+			continue
+		if _visible_enemy_ids.has(u.id):
+			vis0.append(u)
+		elif _visible_friendly_ids.has(u.id):
+			vis1.append(u)
+	_vis_units_by_team[0] = vis0
+	_vis_units_by_team[1] = vis1
 
 	# Update each SIDE's last-known memory from that side's visibility set, then
 	# prune. Both tables are maintained whether or not a match is live: in
@@ -3041,6 +3103,17 @@ func _draw_mp_panel(font: Font) -> void:
 	draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - tw, MP_PANEL_Y + 15),
 		tick_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 
+	# Live-craft counts for EVERY player in one pass over _units. Drawing them
+	# per row meant walking all units once per player — O(players x units) every
+	# frame, which at 4v4 is 8 x 168 for a number that fits in one sweep.
+	var live_by_peer: Dictionary = {}
+	for u: TUnit in _units.values():
+		if u.is_wing and not u.ai_controlled and u.hull > 0.0:
+			live_by_peer[u.owner_peer_id] = int(live_by_peer.get(u.owner_peer_id, 0)) + 1
+	# ENet's connected-peer list is the same for every row; fetch it once rather
+	# than letting each row rebuild the array.
+	var connected: Array = multiplayer.get_peers() if nm.is_active() else []
+
 	# Players, grouped by side with the local player's side first so your own
 	# team reads top-down without hunting for it.
 	var y: float = MP_PANEL_Y + 26.0
@@ -3048,13 +3121,15 @@ func _draw_mp_panel(font: Font) -> void:
 		for entry in roster:
 			if int(entry["team"]) != side:
 				continue
-			_draw_mp_player_row(font, entry, y)
+			_draw_mp_player_row(font, entry, y,
+				int(live_by_peer.get(int(entry["peer_id"]), 0)), connected)
 			y += MP_ROW_H
 
 	_draw_net_status(font, MP_PANEL_Y + h + 6.0)
 
 
-func _draw_mp_player_row(font: Font, entry: Dictionary, y: float) -> void:
+func _draw_mp_player_row(font: Font, entry: Dictionary, y: float,
+		live: int, connected: Array) -> void:
 	var pid := int(entry["peer_id"])
 	var side := int(entry["team"])
 	var is_me: bool = pid == GameManager.local_peer_id
@@ -3080,16 +3155,12 @@ func _draw_mp_player_row(font: Font, entry: Dictionary, y: float) -> void:
 			"DESTROYED", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DANGER)
 		return
 
-	# Live craft count — the other half of "how is this player doing".
-	var live := 0
-	for u: TUnit in _units.values():
-		if u.is_wing and u.owner_peer_id == pid and not u.ai_controlled and u.hull > 0.0:
-			live += 1
+	# Live craft count (counted once for all rows by the caller) plus round-trip
+	# time where ENet can tell us — the host sees every client, a client only
+	# sees the server. RTT is informational; lockstep correctness never depends
+	# on it, so an unknown value just drops off the row rather than showing "?".
 	var cnt := "%d CRAFT" % live
-	# Round-trip time where ENet can tell us (host sees every client; a client
-	# only sees the server). Informational — lockstep correctness never depends
-	# on it — so an unknown RTT just drops off the row rather than showing "?".
-	var rtt: int = NetManager.peer_rtt_ms(pid)
+	var rtt: int = NetManager.peer_rtt_ms(pid, connected)
 	if rtt >= 0:
 		cnt = "%d ms · %s" % [rtt, cnt]
 	var cw := font.get_string_size(cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
@@ -4181,7 +4252,7 @@ func _try_passive_pd_surge(frigate: TUnit) -> void:
 # when nothing is visible. Used by the FRIGATE ESCORT branch in place of the
 # default trail offset.
 func _frigate_picket_dest(carrier: TUnit) -> Vector2:
-	var pick: TUnit = _nearest_visible_enemy(carrier.position, [])
+	var pick: TUnit = _nearest_visible_enemy(carrier.position, [], carrier.team)
 	var dir: Vector2
 	if pick != null:
 		dir = (pick.position - carrier.position).normalized()
@@ -5124,6 +5195,12 @@ func _is_friendly_view(u: TUnit) -> bool:
 # through here rather than touching _visible_enemy_ids directly.
 func _vis_set_for(team: int) -> Dictionary:
 	return _visible_enemy_ids if team == 0 else _visible_friendly_ids
+
+
+# The opposing units a SIDE can currently see, as an array. Iterate this; use
+# _vis_set_for only when you need a membership test on a known id.
+func _vis_units_for(team: int) -> Array:
+	return _vis_units_by_team[1 if team == 1 else 0]
 
 
 # The last-known memory belonging to a SIDE (what side `team` remembers of its
@@ -6281,11 +6358,12 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 			# wasted on screen targets. Falls through to any visible enemy
 			# only when no capital is in detect range.
 			if wing.unit_type == "BOMBER":
-				tgt = _bomber_pick_capital(wing.position)
+				tgt = _bomber_pick_capital(wing.position, wing.team)
 			if tgt == null:
-				tgt = _nearest_visible_enemy(wing.position, ["destroyer", "frigate"])
+				tgt = _nearest_visible_enemy(wing.position,
+					["destroyer", "frigate"], wing.team)
 			if tgt == null:
-				tgt = _nearest_visible_enemy(wing.position, [])
+				tgt = _nearest_visible_enemy(wing.position, [], wing.team)
 			if tgt:
 				_engage_target(wing, tgt, delta)
 			else:
@@ -6833,21 +6911,19 @@ func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
 	var best: TUnit = null
 	var dr2 := wing.detect_range * wing.detect_range
 	var best_score := dr2 + 1.0
-	for fid: int in _visible_friendly_ids:
-		if not (fid in _units):
-			continue
-		var u: TUnit = _units[fid]
-		if u.team != 0 or u.hull <= 0.0 or u.docked:
+	var wp := wing.position
+	# Pre-resolved, pre-filtered (hull/dock) array for this side — see
+	# _vis_units_for. Distance is tested before the class and cloak checks
+	# because it rejects the most candidates for the least work.
+	for u: TUnit in _vis_units_for(wing.team):
+		var d2 := wp.distance_squared_to(u.position)
+		if d2 > dr2:
 			continue
 		if not (u.is_wing or u.is_carrier or u.is_npc_capital or u.is_station):
 			continue
-		# Cloak skip is redundant with _visible_friendly_ids (cloaked friendlies
-		# are excluded from the set), but kept defensively in case the dict
-		# gets repopulated mid-frame elsewhere.
+		# Cloak skip is redundant with the visibility set (cloaked units are
+		# excluded from it), but kept defensively.
 		if u.cloak_until > _mission_time and u.cloak_decloak_until <= _mission_time:
-			continue
-		var d2 := wing.position.distance_squared_to(u.position)
-		if d2 > dr2:
 			continue
 		var score := _target_score(wing, u, d2)
 		if score < best_score:
@@ -6950,15 +7026,12 @@ func _bomber_target_weight(target: TUnit) -> float:
 
 # Friendly bomber's ATTACK target picker — heaviest visible capital first.
 # Returns null if no capital is visible (caller falls back to any enemy).
-func _bomber_pick_capital(from: Vector2) -> TUnit:
+func _bomber_pick_capital(from: Vector2, team: int = 0) -> TUnit:
 	var best: TUnit = null
 	var best_score := INF
-	for eid: int in _visible_enemy_ids:
-		if not (eid in _units):
-			continue
-		var u: TUnit = _units[eid]
-		if u.hull <= 0.0 or u.docked:
-			continue
+	# Pre-resolved, hull/dock-filtered array for this side (see _vis_units_for)
+	# instead of re-resolving every visible id to a unit on each call.
+	for u: TUnit in _vis_units_for(team):
 		if not _is_capital(u):
 			continue
 		var w: float = _bomber_target_weight(u)
@@ -7094,9 +7167,11 @@ func _follower_pick_target(follower: TUnit, leader: TUnit) -> TUnit:
 				and _visible_friendly_ids.has(lt.id) \
 				and follower.position.distance_squared_to(lt.position) <= dr2:
 			return lt
-	# Fall through: nearest visible (player) or nearest in detect range (enemy).
-	if follower.team == 0:
-		return _nearest_visible_enemy(follower.position, [])
+	# Fall through: a human-commanded craft takes the nearest opponent its own
+	# side can see; an AI craft runs the scored picker (which also range-gates
+	# on its detect_range).
+	if not follower.ai_controlled:
+		return _nearest_visible_enemy(follower.position, [], follower.team)
 	return _pick_enemy_wing_target(follower)
 
 
@@ -7525,9 +7600,30 @@ func _gather_weapon_candidates(attacker: TUnit, max_rng: float) -> void:
 	# sits on team 1 and must still be fog-limited, or that player shoots
 	# through the dark. The set consulted is the ATTACKER's side's.
 	var fog_filter: bool = not attacker.ai_controlled and not attacker.is_npc_capital
-	var fog_set: Dictionary = _vis_set_for(att_team)
 	var ap := attacker.position
 	var max_r2 := max_rng * max_rng
+
+	if fog_filter:
+		# A fog-limited attacker can only ever shoot what its SIDE can see, and
+		# _update_visibility already built exactly that list — hull/dock
+		# filtered, ids resolved. Walking it is strictly less work than walking
+		# the spatial hash and then re-testing fog membership per candidate
+		# (one Dictionary lookup per candidate, ~14k a tick at match scale).
+		for cand: TUnit in _vis_units_for(att_team):
+			# Cloak is rechecked rather than inherited: a Stealth Fighter can
+			# pop cloak during the AI pass, after visibility was computed.
+			if cand.cloak_until > _mission_time \
+					and cand.cloak_decloak_until <= _mission_time:
+				continue
+			var d2v: float = ap.distance_squared_to(cand.position)
+			if d2v > max_r2:
+				continue
+			_push_weapon_candidate(cand, d2v)
+		return
+
+	# AI attackers (enemies, NPC allies) see through fog, so there is no
+	# prebuilt list to reuse — fall back to the spatial hash, which bounds the
+	# scan by weapon reach instead of by what anyone can see.
 	var radius_buckets: int = int(ceil(max_rng / float(_GRID_BUCKET))) + 1
 	var cx: int = floori(ap.x / float(_GRID_BUCKET))
 	var cy: int = floori(ap.y / float(_GRID_BUCKET))
@@ -7539,25 +7635,24 @@ func _gather_weapon_candidates(attacker: TUnit, max_rng: float) -> void:
 				# against same-tick deaths/docks between rebuild and query.
 				if cand.hull <= 0.0 or cand.docked:
 					continue
-				if fog_filter and not fog_set.has(cand.id):
-					continue
-				# Cloaked targets (player Stealth Fighter, enemy Phantom-Veil
-				# frigate) drop off opposing target acquisition entirely.
-				# Firing decloaks for CLOAK_DECLOAK_DURATION; during that
-				# window the unit is targetable again.
 				if cand.cloak_until > _mission_time \
 						and cand.cloak_decloak_until <= _mission_time:
 					continue
 				var d2: float = ap.distance_squared_to(cand.position)
 				if d2 > max_r2:
 					continue
-				if _wcand_n < _wcand.size():
-					_wcand[_wcand_n] = cand
-					_wcand_d2[_wcand_n] = d2
-				else:
-					_wcand.append(cand)
-					_wcand_d2.append(d2)
-				_wcand_n += 1
+				_push_weapon_candidate(cand, d2)
+
+
+# Append to the scratch buffers, growing them only on first use.
+func _push_weapon_candidate(cand: TUnit, d2: float) -> void:
+	if _wcand_n < _wcand.size():
+		_wcand[_wcand_n] = cand
+		_wcand_d2[_wcand_n] = d2
+	else:
+		_wcand.append(cand)
+		_wcand_d2.append(d2)
+	_wcand_n += 1
 
 
 # Narrow phase: nearest candidate inside THIS hardpoint's range and arc.
@@ -11351,12 +11446,15 @@ func _nearest_enemy_to_carrier(carrier: TUnit, max_range: float) -> TUnit:
 	return _bucket_nearest(carrier.position, 1, max_range, true)
 
 
-func _nearest_visible_enemy(from: Vector2, prefer_types: Array) -> TUnit:
+# Nearest opponent visible to `team` (default 0 — the single-player player
+# side). Walks the per-side visible array rather than every unit in the sim:
+# this is called per craft per tick, so an O(all units) scan here cost ~10k
+# iterations a tick at match scale.
+func _nearest_visible_enemy(from: Vector2, prefer_types: Array,
+		team: int = 0) -> TUnit:
 	var best: TUnit = null
 	var best_d2 := INF
-	for u: TUnit in _units.values():
-		if u.team != 1 or u.hull <= 0.0 or not _visible_enemy_ids.has(u.id):
-			continue
+	for u: TUnit in _vis_units_for(team):
 		if prefer_types.size() > 0 and not prefer_types.has(u.unit_type):
 			continue
 		var d2 := from.distance_squared_to(u.position)
