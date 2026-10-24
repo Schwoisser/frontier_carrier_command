@@ -20,7 +20,10 @@ func run() -> void:
 	_test_production_debit_preserves_credit()
 	_test_apply_production_debit_invalid_idx()
 	_test_migration_pulls_frigate_to_front()
-	_test_migration_only_frigates()
+	_test_migration_capitals_flow_to_contested()
+	_test_migration_capitals_cheapest_class_first()
+	_test_migration_carriers_never_move()
+	_test_migration_capitals_need_contested_or_push()
 	_test_migration_ceiling_blocks_overflow()
 	_test_migration_contested_allows_2x_overflow()
 	_test_apply_mission_kills_decrements()
@@ -242,8 +245,21 @@ func _test_migration_pulls_frigate_to_front() -> void:
 	w.free()
 
 
-func _test_migration_only_frigates() -> void:
-	# Donor has destroyers/cruisers but no frigates — nothing should transfer.
+# Capital migration (docs/strategic-layer.md § Migration, "Capital flow"). The
+# frigate pass and the capital pass are INDEPENDENT: a donor sends at most one
+# frigate AND at most one capital per tick. These four tests pin the capital
+# half — that it happens at all, which class goes first, what never moves, and
+# what gates it.
+#
+# (This replaces an older `_test_migration_only_frigates`, which asserted that
+# capitals never migrate. That was true before capital flow was added and the
+# test outlived the behaviour: without the unconditional pull to contested
+# sectors, contested sectors only ever accumulate frigates and BATTLE missions
+# degenerate into frigate-only slugfests.)
+
+func _test_migration_capitals_flow_to_contested() -> void:
+	# Donor has capitals but no frigates; the contested neighbour still pulls a
+	# capital, independently of the (no-op) frigate pass.
 	var w: Node = _new_war()
 	var donor := _new_sector(3, SectorData.SectorControl.FRIENDLY)
 	donor.friendly_fleet = {"frigates": 0, "destroyers": 2, "cruisers": 1, "support_carriers": 0, "carriers": 0}
@@ -253,10 +269,77 @@ func _test_migration_only_frigates() -> void:
 	target.adjacent_indices = [0]
 	w.sectors = [donor, target]
 	w._migrate_to_front()
-	eq("donor destroyers untouched", int(donor.friendly_fleet["destroyers"]), 2)
-	eq("donor cruisers untouched",   int(donor.friendly_fleet["cruisers"]),   1)
-	eq("target nothing migrated",    int(target.friendly_fleet["frigates"]),  0)
-	eq("target destroyers stay 0",   int(target.friendly_fleet["destroyers"]), 0)
+	eq("donor sent 1 destroyer",      int(donor.friendly_fleet["destroyers"]),  1)
+	eq("target received 1 destroyer", int(target.friendly_fleet["destroyers"]), 1)
+	eq("no frigate moved (donor had none)", int(target.friendly_fleet["frigates"]), 0)
+	eq("only ONE capital per tick",   int(donor.friendly_fleet["cruisers"]),    1)
+	eq("cruiser stayed put",          int(target.friendly_fleet["cruisers"]),   0)
+	w.free()
+
+
+func _test_migration_capitals_cheapest_class_first() -> void:
+	# CAPITAL_MIGRATION_ORDER is destroyers before cruisers — the cheap hull goes
+	# to the front first, so a donor isn't stripped of its heaviest ship on tick 1.
+	var w: Node = _new_war()
+	var donor := _new_sector(4, SectorData.SectorControl.FRIENDLY)
+	donor.friendly_fleet = {"frigates": 0, "destroyers": 1, "cruisers": 2, "support_carriers": 0, "carriers": 0}
+	donor.recompute_strength()
+	donor.adjacent_indices = [1]
+	var target := _new_sector(4, SectorData.SectorControl.CONTESTED)
+	target.adjacent_indices = [0]
+	w.sectors = [donor, target]
+	w._migrate_to_front()
+	eq("destroyer went first",  int(target.friendly_fleet["destroyers"]), 1)
+	eq("cruisers untouched",    int(donor.friendly_fleet["cruisers"]),    2)
+	# Next tick the destroyers are gone, so the cruiser is the cheapest available.
+	w._migrate_to_front()
+	eq("cruiser follows once destroyers are spent", int(target.friendly_fleet["cruisers"]), 1)
+	eq("donor cruisers drop to 1", int(donor.friendly_fleet["cruisers"]), 1)
+	w.free()
+
+
+func _test_migration_carriers_never_move() -> void:
+	# Carriers and support carriers stay anchored at production sectors — that is
+	# what keeps "where do I build carriers" a load-bearing strategic decision.
+	var w: Node = _new_war()
+	var donor := _new_sector(5, SectorData.SectorControl.FRIENDLY)
+	donor.friendly_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 0, "support_carriers": 2, "carriers": 1}
+	donor.recompute_strength()
+	donor.adjacent_indices = [1]
+	var target := _new_sector(5, SectorData.SectorControl.CONTESTED)
+	target.adjacent_indices = [0]
+	w.sectors = [donor, target]
+	w._migrate_to_front()
+	eq("donor support carriers untouched", int(donor.friendly_fleet["support_carriers"]),  2)
+	eq("donor carriers untouched",         int(donor.friendly_fleet["carriers"]),          1)
+	eq("target support carriers stay 0",   int(target.friendly_fleet["support_carriers"]), 0)
+	eq("target carriers stay 0",           int(target.friendly_fleet["carriers"]),         0)
+	w.free()
+
+
+func _test_migration_capitals_need_contested_or_push() -> void:
+	# A quiet same-side neighbour pulls NOTHING: capital flow fires only on a
+	# contested neighbour, or on a same-side neighbour under heavy push
+	# (enemy_strength >= CAPITAL_RELIEF_RATIO x friendly_strength).
+	var w: Node = _new_war()
+	var donor := _new_sector(3, SectorData.SectorControl.FRIENDLY)
+	donor.friendly_fleet = {"frigates": 0, "destroyers": 2, "cruisers": 0, "support_carriers": 0, "carriers": 0}
+	donor.recompute_strength()
+	donor.adjacent_indices = [1]
+	var quiet := _new_sector(3, SectorData.SectorControl.FRIENDLY)
+	quiet.friendly_fleet = {"frigates": 2, "destroyers": 0, "cruisers": 0, "support_carriers": 0, "carriers": 0}
+	quiet.recompute_strength()
+	quiet.adjacent_indices = [0]
+	w.sectors = [donor, quiet]
+	w._migrate_to_front()
+	eq("no capital to a quiet neighbour", int(quiet.friendly_fleet["destroyers"]), 0)
+	eq("donor keeps both destroyers",     int(donor.friendly_fleet["destroyers"]), 2)
+
+	# Now put the neighbour under heavy push — relief fires.
+	quiet.enemy_fleet = {"frigates": 0, "destroyers": 0, "cruisers": 3, "support_carriers": 0, "carriers": 0}
+	quiet.recompute_strength()
+	w._migrate_to_front()
+	eq("capital relieves a pushed neighbour", int(quiet.friendly_fleet["destroyers"]), 1)
 	w.free()
 
 
