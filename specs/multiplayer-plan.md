@@ -1,6 +1,10 @@
 # Multiplayer Plan — Real-Time PvP / Co-op Tactical Battles
 
-**Status:** Design spec (pre-implementation). Authored 2026-06-05.
+**Status:** IMPLEMENTED. Authored 2026-06-05; all nine work packages landed 2026-10-24.
+Section 6's table carries a per-package status; §10's open decisions are now closed
+and recorded inline. The sections below are kept as the design record — where the
+implementation diverged from the original plan, the divergence is called out in place
+rather than edited away.
 **Goal:** Add same-battle real-time multiplayer to the tactical layer — 1v1, 2v2, 4v4, and co-op vs AI — where each human commands their own carrier + wings in one shared tactical map. Replace the time-acceleration control with a carrier in-system jump ability.
 
 ---
@@ -43,17 +47,25 @@ Replace all gameplay-affecting randomness with deterministic resolution. Cosmeti
 - **Stealth-encounter frame roll (line 1571).** Replace with a deterministic schedule seeded from match seed.
 - **`MissionGenerator` global `randf()` picks.** Seed from the match seed; the host's chosen mission/match config is part of the synchronized lobby handshake, so all clients generate identically.
 - **Fixed timestep.** Convert the `_process(delta)` driver to a fixed-step accumulator (`SIM_DT = 1/30` or `1/60`). Render interpolates between sim ticks; the sim only ever advances in whole `SIM_DT` steps. This is mandatory for lockstep and removes `delta` from every gameplay computation.
-- **Validation:** a debug "run two local sims from the same seed + command log, assert identical state hash at tick K" harness (tester agent) is the determinism regression test.
+- **Validation:** `tests/unit/TestDeterminism.gd` — replays the same `(seed, command log)` pair twice and asserts the canonical `compute_state_hash()` matches at tick 1 / 30 / 90 / 240. Every desync source this plan worries about (wall-clock, unseeded global RNG, `randomize()`, frame counters) also varies between two runs in one process, so the replay catches the whole class; verified by reintroducing a bare `randf_range` into the wing spawn scatter, which drops the suite from 9/9 to 5/9. The suite also guards against vacuous passes: a *different* command log must diverge, the hash must advance with the sim, and units must have spawned.
+
+  **The limit, stated plainly:** the two sims run **sequentially, in one process** (TacticalView talks to the `GameManager` / `WarStateManager` singletons, so two live instances would measure their mutual interference rather than determinism). That means it cannot catch sim logic branching on per-client state that happens to be *constant* within a process — `_local_team`, `_selected_id`, `cam_zoom`. That invariant is held by construction and by review, not by the harness. `tests/tools/MpSmoke.gd` is the manual end-to-end companion.
+
+- **Cross-platform / cross-build bit-identity is NOT guaranteed** and was never in scope. `SimRandom` hashes integers (reproducible per build) but float accumulation in the sim is not pinned across architectures. Same-build matches only — which is the LAN/direct-IP target.
 
 **Known non-deterministic sites surfaced by the Phase-0 review (Agent #3 must clear these):**
 - `_assign_order` rolls global `randf()` for `patrol_angle` on PATROL/RECON orders (TacticalView ~10021/10026). It is now reachable *through the command path* (`SET_ORDER`), so a replayed remote order desyncs `patrol_angle` across clients. Replace with `SimRandom` keyed on `(_sim_tick, unit.id)`.
 - `_apply_command` reaches `SoundManager` side-effects (`wing_order`, resupply/launch SFX) — applying a *remote* peer's command would play the local "you issued an order" cue. **Agent #8 (UI):** gate command-issued SFX to the local peer only; sim-state is unaffected (Low, not a desync).
 - `_sim_tick` is a local free-running counter until **Agent #2**'s LockstepEngine takes over tick advancement (barrier-gated, discards no time). Until then it must not be treated as a synchronized clock.
 
-**Residual non-deterministic gameplay RNG outside Agent #3's region (found during the #3 sweep — the OWNING agent must convert these to SimRandom or they WILL desync):**
-- **Agent #5 (spawn/teams):** player wing reconcile/launch spawn-position scatter (`TacticalView` ~4651/4752/4827); resupply transport spawn-y + interceptor spawn/type/offset (~9932/9963-9967, and a `rng.randomize()` at ~9969 that makes the interceptor fully non-deterministic); `_setup_jump_points` count `randi_range(2,3)` (~10349); ESCORT-resupply intercept-frigate count `randi_range(2,3)` (~12190); DEFEND wave-2 flank flip + wave-origin y-jitter (~12527/12533).
-- **Agent #7 (AI):** enemy hangar-launch craft position scatter (`TacticalView` ~5939-5940); `_maybe_stealth_encounter` JP pick/count/offsets (~12583/12587) including a `rng.randomize()` at ~12584.
-- Every `*_rng` seeded from `hash(target_sector_idx)` (starfield, hazards, `_spawn_*` mission builders, RELIEVE triage) is ALREADY deterministic — leave those. Only the bare-global and `randomize()` sites above are the risk.
+**Residual non-deterministic gameplay RNG — CLEARED (Agents #5 / #7).** The sweep's hand-off list, and what was actually found and fixed:
+
+- **Agent #5 (spawn/teams):** wing spawn / sector-reload re-form / relaunch scatter; resupply transport entry lane; the entire interceptor roll (fire/no-fire, class, offset, and its `rng.randomize()`); `_setup_jump_points` count; ESCORT-resupply intercept-frigate count; DEFEND wave flank flip + origin y-jitter.
+- **Agent #7 (AI):** enemy hangar-launch craft scatter; `_maybe_stealth_encounter` JP pick / count / offsets including its `rng.randomize()`.
+- **Wider than the list.** The note above claimed every `*_rng` in the `_spawn_*` mission builders was already seeded from `hash(target_sector_idx)`. Six of them were not — `_spawn_hazards`, `_spawn_intercept`, `_spawn_sweep`, `_spawn_recon`, `_spawn_escort` and `_spawn_carrier_strike_reinforcement` all called `rng.randomize()`. They now seed from `_sector_rng(salt)` / `_sector_seed()` (sector index + match seed + a per-builder salt), so every peer lays the identical battlefield and a replay of the same sector is stable.
+- **What deliberately keeps a local RNG:** the two explosion-debris sites (`_spawn_impact_explosion`, `_spawn_explosion`). Cosmetic only — the values never feed a sim read.
+
+As of this pass there is **no bare `randf()` / `randi()` / `randf_range()` / `randi_range()` / `rng.randomize()` left on any gameplay path** in `TacticalView.gd` or `MissionGenerator.gd`. `tests/unit/TestDeterminism.gd` is the regression guard (see below).
 
 ---
 
@@ -76,8 +88,16 @@ Replace all gameplay-affecting randomness with deterministic resolution. Cosmeti
 Today `GameManager` is a singleton holding *the* player (one carrier, one fuel pool, one wing roster, one score). Multiplayer needs N of these.
 
 - Introduce a **`PlayerState`** container (carrier_class, hull, fuel/ordnance, wings, score, owned_mods/variants, deployed/reserve indices, jump cooldown) keyed by `peer_id` / team slot. `GameManager` becomes the registry of `PlayerState`s + match config; existing single-player call sites resolve to the local player's `PlayerState`.
-- Add to `TUnit`: **`owner_peer_id: int`** and **`team: int`** (today `team` is binary 0/1 — widen to N teams: 0..3 for 4v4, with team-vs-team hostility). Ownership gates *command authority* ("can this peer order this unit?"); team gates *targeting/fog/friendly-fire*.
-- **Fog of war per team** (`_update_visibility`): each client computes visibility for *its* team (co-op = shared team vision). The visibility set is local/derived, not networked.
+- Add to `TUnit`: **`owner_peer_id: int`** and **`team: int`**. Ownership gates *command authority* ("can this peer order this unit?"); team gates *targeting/fog/friendly-fire*.
+
+  > **As built — the team axis stayed binary.** The plan said "widen to N teams: 0..3 for 4v4". That reading of 4v4 was wrong: `NetManager.MODE_TEAMS` makes every mode **two-sided** (1v1/2v2/4v4 = two teams of 1/2/4; co-op = humans on team 0 vs the AI on team 1). So `team` keeps its existing 0/1 meaning as the **hostility axis**, and players *within* a side are distinguished by `owner_peer_id`. This turned a ~122-call-site rewrite into an additive change, and it is why single-player behaviour is unchanged rather than merely "believed unchanged".
+  >
+  > Two consequences fall out of keeping binary teams, both implemented:
+  > - **Control, not side, picks the state machine.** A *human* carrier sits on team 1 in PvP and must run the player order AI, so `TUnit.ai_controlled` gates the `_move_friendly` / `_move_enemy` dispatch. The per-tick side ordering (team 0 then team 1) is preserved exactly, because it is observable.
+  > - **`wing_idx` is offset per peer** by `PEER_WING_STRIDE = 64`. It keys `_wing_index` per side, so two teammates both holding roster wings 0..3 would otherwise collide. `TUnit.roster_idx` is the un-offset index used to resolve the `WingData` back out of the *owning* player's roster (`_wing_data_for`). Single-player is slot 0 → stride 0 → `wing_idx == roster_idx`.
+- **Three questions, three helpers.** `team == 0` used to answer three different questions at once. They are now separate, because in PvP they diverge: `_is_local_unit` ("mine to command and list in my panels"), `_is_friendly_view` ("on my side"), `_fog_hidden` ("hidden from my side"). `_local_team` feeds the latter two. **`_local_team` is rendering / fog / HUD only — the sim must never branch on it**, or clients diverge. This is the one determinism rule the replay harness cannot check for you.
+- **N carriers.** `_carrier_ids` maps peer → carrier unit id; `_carrier_id` stays the *local* carrier so every HUD / camera / overlay call site is untouched. `_carrier_for(u)` resolves a unit's **own** carrier — without it a teammate's bomber escorts, relaunches off, and docks on your deck.
+- **Fog of war per team** (`_update_visibility`): visibility is computed **per side**, not per client — `_visible_enemy_ids` is "what team 0 sees of team 1" and `_visible_friendly_ids` is the mirror. Both already existed and are identical on every client, which is what makes them safe for the *sim* to read (targeting) as well as the view. A team-1 client renders through `_vis_set_for(_local_team)`, not by touching `_visible_enemy_ids` directly. Co-op shared vision needed no work: every friendly sensor feeds the same per-side set by construction.
 - **Win/lose:** team elimination (all of a team's carriers destroyed) or HQ capture if the strategic layer is in scope (out of scope for v1 — see §8).
 - **The strategic war model stays single-faction for v1.** `WarStateManager`'s friendly-vs-enemy sector model does **not** support N human factions without a rewrite. v1 multiplayer is a *tactical-battle* match (skirmish on one tactical map), not a shared persistent campaign. Strategic multiplayer is explicitly deferred.
 
@@ -87,17 +107,21 @@ Today `GameManager` is a singleton holding *the* player (one carrier, one fuel p
 
 Each package lists **owned surface** (files / function regions), **scope**, and **depends-on**. Regions are disjoint by design; shared files note their bounded function set. Everything depends on Phase 0.
 
+All nine packages are **landed**. Status is noted per row; where a package's
+delivered shape differs from the scope written here, the difference is described
+in the row.
+
 | # | Package | Owned surface | Scope |
 |---|---------|---------------|-------|
-| **0** | **Foundational seams** *(implementer, serial)* | `TacticalView.gd` (cross-cutting), new `CommandData.gd` | Command layer (`_apply_command(cmd)` dispatcher; route ALL input mutations through it), fixed-timestep accumulator, `owner_peer_id`/`team` on TUnit, `PlayerState` skeleton, section anchors so Phase-1 agents have stable region markers. **Blocks everything.** |
-| **1** | **Netcode transport + lobby** | NEW: `NetManager.gd` (autoload), `LobbyScreen.tscn/.gd`; small edits to `Main.gd` (add `LOBBY` state) | ENet host/join, peer lifecycle, team assignment, match-mode select (1v1/2v2/4v4/coop+difficulty), match seed, ready handshake → start. Connection-lost handling. |
-| **2** | **Lockstep tick engine + command sync** | NEW: `LockstepEngine.gd`; the Phase-0 fixed-step hook in `TacticalView._process` | Tick barrier, input-delay command scheduling, `@rpc` command broadcast/receive, command (de)serialization, stall-on-missing-input, state-hash exchange + host-snapshot resync. |
-| **3** | **Determinism sweep** | `TacticalView.gd` combat regions (`_update_weapons` 6663–6732, firing/hit 6733–7000, `_advance_projectiles` 7001–7400), stealth roll (1571); `MissionGenerator.gd` picks | Implement §3: remove combat RNG (strategy A/B), seed mission picks, deterministic stealth schedule. NEW: `SimRandom.gd` helper. Owns the determinism test harness with the tester. |
-| **4** | **Per-player / team state** | `GameManager.gd`, TUnit ownership fields (consumes Phase-0), `_update_visibility` (1661–1795) | Implement §5: `PlayerState` registry, command-authority checks, per-team fog. |
-| **5** | **Multiple carriers + teams + spawn + win/lose** | `TacticalView.gd` spawn regions (`_spawn_all` 4117, carrier spawn 4593–4623), `_draw_unit` team-color routing, new win-condition check in `_process` mission block | N team-based carrier spawn positions, team palette (extend `C_*`), friendly-fire policy, team-elimination victory. |
-| **6** | **In-system jump ability** | `TacticalView.gd` time-accel sites (694–698, 1653, 2481–2487, 3262, 4031–4033) + `_move_carrier` (5404–5441) + new jump ability region; HUD button | Implement §4: remove time-accel, add jump command + 10s channel state machine + fleet teleport + FX + ring/chip HUD. |
-| **7** | **AI for co-op vs AI** | `TacticalView.gd` enemy AI regions (`_capital_ai_step` 5144–5274, enemy wing AI 5941–6240, enemy hangar 5737–5850) | Make enemy AI deterministic (consumes §3). Co-op: AI commands the enemy team; difficulty scaling. AI decisions are deterministic so all clients compute them identically (no AI-command broadcast needed). |
-| **8** | **Multiplayer UI / HUD** | `TacticalView.gd` `_draw_hud` MP additions (2407–2720), new net-status overlay | Team rosters, per-player resource bars, latency/lockstep-stall indicator, co-op shared-vision blips for teammates, connection-lost UI, lobby polish. |
+| **0** | ✅ **Foundational seams** *(implementer, serial)* | `TacticalView.gd` (cross-cutting), new `CommandData.gd` | Command layer (`_apply_command(cmd)` dispatcher; route ALL input mutations through it), fixed-timestep accumulator, `owner_peer_id`/`team` on TUnit, `PlayerState` skeleton, section anchors so Phase-1 agents have stable region markers. **Blocks everything.** |
+| **1** | ✅ **Netcode transport + lobby** | NEW: `NetManager.gd` (autoload), `LobbyScreen.tscn/.gd`; small edits to `Main.gd` (add `LOBBY` state) | ENet host/join, peer lifecycle, team assignment, match-mode select (1v1/2v2/4v4/coop+difficulty), match seed, ready handshake → start. Connection-lost handling. |
+| **2** | ✅ **Lockstep tick engine + command sync** | NEW: `LockstepEngine.gd`; the Phase-0 fixed-step hook in `TacticalView._process` | Tick barrier, input-delay command scheduling, `@rpc` command broadcast/receive, command (de)serialization, stall-on-missing-input, state-hash exchange + host-snapshot resync. |
+| **3** | ✅ **Determinism sweep** | `TacticalView.gd` combat regions (`_update_weapons` 6663–6732, firing/hit 6733–7000, `_advance_projectiles` 7001–7400), stealth roll (1571); `MissionGenerator.gd` picks | Implement §3: remove combat RNG (strategy A/B), seed mission picks, deterministic stealth schedule. NEW: `SimRandom.gd` helper. Owns the determinism test harness with the tester. |
+| **4** | ✅ **Per-player / team state** | `GameManager.gd`, TUnit ownership fields (consumes Phase-0), `_update_visibility` (1661–1795) | Implement §5: `PlayerState` registry, command-authority checks, per-team fog. |
+| **5** | ✅ **Multiple carriers + teams + spawn + win/lose** | `TacticalView.gd` spawn regions (`_spawn_all` 4117, carrier spawn 4593–4623), `_draw_unit` team-color routing, new win-condition check in `_process` mission block | N team-based carrier spawn positions, team palette (extend `C_*`), friendly-fire policy, team-elimination victory. |
+| **6** | ✅ **In-system jump ability** | `TacticalView.gd` time-accel sites (694–698, 1653, 2481–2487, 3262, 4031–4033) + `_move_carrier` (5404–5441) + new jump ability region; HUD button | Implement §4: remove time-accel, add jump command + 10s channel state machine + fleet teleport + FX + ring/chip HUD. |
+| **7** | ✅ **AI for co-op vs AI** | `TacticalView.gd` enemy AI regions (`_capital_ai_step` 5144–5274, enemy wing AI 5941–6240, enemy hangar 5737–5850) | Make enemy AI deterministic (consumes §3). Co-op: AI commands the enemy team; difficulty scaling. AI decisions are deterministic so all clients compute them identically (no AI-command broadcast needed). |
+| **8** | ✅ **Multiplayer UI / HUD** | `TacticalView.gd` `_draw_hud` MP additions (2407–2720), new net-status overlay | Team rosters, per-player resource bars, latency/lockstep-stall indicator, co-op shared-vision blips for teammates, connection-lost UI, lobby polish. |
 
 **Conflict-avoidance rules for Phase 1:**
 - Agents **3, 5, 6, 7, 8** all touch `TacticalView.gd`. Their function regions are disjoint (see table), but the implementer must integrate in the order in §7 and resolve the inevitable adjacent-line conflicts.
@@ -130,6 +154,23 @@ At each step: run the determinism harness (§3) and a 2-client local smoke test.
 
 ---
 
+## 8b. As built — where the implementation diverged from this plan
+
+Four notable divergences, each already described in place above but collected
+here so a reader of the original plan isn't misled:
+
+1. **Teams stayed binary (§5).** Every mode is two-sided, so `team` 0/1 remains the hostility axis and `owner_peer_id` separates players within a side. `TUnit.ai_controlled` carries the "who drives this" distinction the plan expected `team` to carry.
+2. **Determinism went all-SimRandom (§3).** Strategy A (damage-scaling) was dropped; the binary hit/miss read is load-bearing for combat feedback.
+3. **The determinism sweep was larger than scoped (§3).** Six mission builders called `rng.randomize()` despite the Phase-0 note saying all `*_rng` instances were already sector-seeded.
+4. **Per-player rosters are generated, not synced.** `GameManager.generate_skirmish_roster(seed, slot)` mints every player's fleet deterministically from the shared match seed, so no roster crosses the wire. Pilot skill is pinned to `SKIRMISH_PILOT_SKILL = 3`: `_skill_mult` spans 0.33×–1.67×, so an unpinned roll would decide a PvP match on a seed draw before the first shot. Campaign roster generation is untouched.
+
+**Known gaps, deliberately left (all pre-existing scope boundaries from §8):**
+
+- **Desync resync is still a stub.** `LockstepEngine._request_resync()` logs and warns; the host-snapshot hard-resync is not implemented. A detected desync surfaces loudly but does not self-heal.
+- **A dropped peer ends the match** rather than vote-pausing. The barrier drops the peer so it cannot deadlock, and the HUD shows a sticky `DISCONNECTED` / `CONNECTION LOST` banner.
+- **No save/load of a networked match, no spectators, no late join, no reconnect.**
+- **Mid-match shop / drydock / loadout overlays are outside the command path.** A skirmish resolves loadout pre-match; the overlays are campaign surfaces.
+
 ## 9. Risk & MR-slicing note
 
 This is, by nature, the opposite of a clean small slice — it's a large mixed change touching combat math, state model, and netcode. Per the team's MR rules it must **not** land as one PR into `dev`:
@@ -144,8 +185,10 @@ This is, by nature, the opposite of a clean small slice — it's a large mixed c
 
 ## 10. Decisions still open (confirm before Phase 1)
 
-- **Determinism strategy A vs B** for cannons (§3) — recommend A (damage-scaling) for cannons, B (SimRandom) for discrete events.
-- **Sim tick rate** — `SIM_DT = 1/30` (cheaper, more input delay tolerance) vs `1/60` (snappier). Recommend 1/30 for an RTS.
-- **Transport** — LAN/direct-IP (ENet) for v1; relay/NAT punch later.
-- **Jump cooldown duration** and whether the destination must be within a max range.
-- **Friendly-fire** on/off in co-op and PvP teams.
+All five are now **closed**. Recorded here as the decision log:
+
+- **Determinism strategy A vs B** — **B (SimRandom) everywhere**, not the recommended A/B split. The binary hit/miss feel turned out to be load-bearing for how combat reads (a miss draws an overshoot tracer; damage-scaling would have silently deleted that tell), and once `SimRandom` existed, keying the cannon gate on `(tick, attacker, hardpoint, defender)` cost nothing extra. Per-purpose salts (`_SALT_CANNON_HIT`, `_SALT_CANNON_DMG`, …) keep rolls that share a key tuple from correlating.
+- **Sim tick rate** — `SIM_DT = 1/30`, as recommended.
+- **Transport** — LAN / direct-IP ENet, as recommended. No relay / NAT punch.
+- **Jump cooldown / range** — `CARRIER_INSYS_JUMP_COOLDOWN = 60 s`, `CARRIER_INSYS_JUMP_RANGE = 7000 px`. A click past the ring is **clamped onto it**, not rejected — an ability that silently eats an order is worse than one that does the sensible nearby thing.
+- **Friendly fire** — **OFF**, in both co-op and PvP. Targeting only ever picks the opposing side (`_find_target_for_weapon` resolves `target_team` as the attacker's opposite), so this is the existing behaviour rather than an added rule. Revisit only with a deliberate design reason; turning it on means auditing every auto-fire trigger.

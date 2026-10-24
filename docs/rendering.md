@@ -61,6 +61,7 @@ Color constants live near the top of `TacticalView.gd` as `C_*`. Full palette:
 - `C_PRIMARY` — primary mission target accent (orange)
 - `C_FLASH` — explosion / impact flash (warm orange)
 - `C_TRANSPORT` — resupply transport blue
+- `C_ALLY` — a **teammate's** hulls in a multiplayer match: same side as the local player, but owned by another peer and therefore not yours to order. A cooler green than `C_FRIENDLY` — close enough to read as "with me", separate enough to read as "not mine". Never appears in single-player.
 
 The radar palette is intentionally limited — when adding a new visual element, prefer reusing an existing `C_*` over introducing a new color. New palette entries belong in `SPRITES.md` first, then mirror into `TacticalView.gd`.
 
@@ -89,6 +90,42 @@ The persistent-hub refactor adds two world-anchored zone draws to `_draw_world` 
 **Objective routing highlight** — when `GameManager.designated_target_idx >= 0`, the next hop toward it (`_next_hop_toward`, falling back to direct adjacency) gets an extra `C_PRIMARY` orange ring + centred `OBJECTIVE` tag drawn on top of the destination-tinted ring. Marks which jump advances the designated mission.
 
 **Friendly-base blip** — when `_base_pos != Vector2.ZERO`, a station glyph (hexagon ring + inner hub + four docking spokes) and a dock-zone activation ring (`DOCK_RADIUS × cam_zoom`) draw at the base. Tinted `C_ACCENT` when the carrier is in dock range (`_carrier_at_friendly_base()`), `C_DIM` otherwise. Label reads `FRIENDLY BASE`, with a `[ DOCKED — SHOP / DRYDOCK ]` prompt when docked.
+
+## Multiplayer Blip Colour
+
+`_draw_unit` routes every blip through `_side_color(u)`, which resolves against
+`_local_team` (the side the local player is on — 0 in single-player):
+
+| Condition | Colour |
+|---|---|
+| `u.team != _local_team` | `C_ENEMY` |
+| same side, owned by another peer | `C_ALLY` |
+| same side, yours (or single-player) | `C_FRIENDLY` |
+
+Fog is likewise side-relative: `_fog_hidden(u)` reads `_vis_set_for(_local_team)`
+rather than touching `_visible_enemy_ids` directly, because a client on team 1
+sees through the mirrored set. Both sets are computed every tick in
+`_update_visibility` and are identical on every peer — which is what lets the
+*sim* read them for targeting as well.
+
+## Carrier In-System Jump FX
+
+Drawn in `_draw_world` just before the scan zones. Two layers:
+
+- **Channel telegraph** — for **every** channeling carrier, friend or foe (fog
+  permitting; `C_ACCENT` for your own, `C_ENEMY` otherwise): a charge ring that
+  **contracts** as the jump nears (`70 + 150 × remaining_frac`, px × `cam_zoom`),
+  a half-radius inner ring, a dashed vector to the destination, and a marker ring
+  at the destination. The telegraph is the mechanic — the channel is
+  uninterruptible, so the only counter is killing the carrier before it lands,
+  and that requires seeing it charge.
+- **Armed preview** (local only) — the full `CARRIER_INSYS_JUMP_RANGE` reach
+  envelope around your carrier, plus a dashed line and marker at the
+  cursor-clamped destination, so the player sees the envelope before committing.
+
+Uses the `_draw_dashed_line(a, b, col, width, dash_on, dash_off)` screen-space
+primitive (dash lengths are in screen px, so the stitch stays legible at any
+zoom) — the generic primitive for "projected / not-yet-real" geometry.
 
 ## Projectile Impact Explosions
 
