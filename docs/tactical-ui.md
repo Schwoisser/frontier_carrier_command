@@ -198,7 +198,7 @@ none of it. One right-edge panel in the empty column above the minimap
 de-prioritised to make room.
 
 - **Header** — match mode (plus the AI difficulty in co-op) and the lockstep `confirmed_tick`.
-- **Player rows**, grouped with **your own side first**. Each row: a side stripe using the same three-way read the blips use (`C_FRIENDLY` yours / `C_ALLY` a teammate's / `C_ENEMY`), the player name with `(YOU)`, carrier hull (read from the live TUnit — the authoritative sim value), that player's own FUEL and AMMO micro-bars, live craft count, and a `DESTROYED` tag once their carrier is gone.
+- **Player rows**, grouped with **your own side first**. Each row: a side stripe using the same three-way read the blips use (`C_FRIENDLY` yours / `C_ALLY` a teammate's / `C_ENEMY`), the player name with `(YOU)`, carrier hull (read from the live TUnit — the authoritative sim value), that player's own FUEL and AMMO micro-bars, live craft count, round-trip time where ENet can report it (the host sees every client; a client only sees the server — an unknown RTT simply drops off the row), and a `DESTROYED` tag once their carrier is gone.
 - **Net status line** distinguishes the two ways a networked match looks frozen — which otherwise both read as a hang:
   - `WAITING FOR PLAYERS…` once the lockstep barrier has advanced zero ticks for `LOCKSTEP_STALL_FRAMES_WARN = 12` frames (~0.2 s). Transient.
   - `<NAME> DISCONNECTED` / `CONNECTION LOST` — **sticky**, because v1 has no reconnect (`specs/multiplayer-plan.md` §8). Outranks the stall warning.

@@ -3064,6 +3064,12 @@ func _draw_mp_player_row(font: Font, entry: Dictionary, y: float) -> void:
 		if u.is_wing and u.owner_peer_id == pid and not u.ai_controlled and u.hull > 0.0:
 			live += 1
 	var cnt := "%d CRAFT" % live
+	# Round-trip time where ENet can tell us (host sees every client; a client
+	# only sees the server). Informational — lockstep correctness never depends
+	# on it — so an unknown RTT just drops off the row rather than showing "?".
+	var rtt: int = NetManager.peer_rtt_ms(pid)
+	if rtt >= 0:
+		cnt = "%d ms · %s" % [rtt, cnt]
 	var cw := font.get_string_size(cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
 	draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - cw, y + 10),
 		cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)

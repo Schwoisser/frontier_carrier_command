@@ -105,6 +105,22 @@ func player_count() -> int:
 	return players.size()
 
 
+# Round-trip time to a peer in milliseconds, or -1 when unknown. ENet tracks RTT
+# per connection, so a host can query every client while a client can only query
+# the server (peer 1) — anything else returns -1 and the HUD simply omits it.
+# Purely informational: lockstep correctness never depends on this number.
+func peer_rtt_ms(peer_id: int) -> int:
+	if not _active or peer_id == local_peer_id:
+		return -1
+	var peer := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if peer == null:
+		return -1
+	var pp := peer.get_peer(peer_id)
+	if pp == null:
+		return -1
+	return int(pp.get_statistic(ENetPacketPeer.PEER_ROUND_TRIP_TIME))
+
+
 # True when the match pits the human roster against an AI-commanded team.
 func is_coop() -> bool:
 	return _active and match_mode == "coop"
