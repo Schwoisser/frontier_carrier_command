@@ -1549,12 +1549,10 @@ func _ready() -> void:
 		WarStateManager.war_advanced.connect(_on_war_advanced)
 	# Net lifecycle (Agent #8) — surface a dropped peer / lost host as a banner
 	# instead of letting the match silently freeze at the barrier.
-	var nm := get_node_or_null("/root/NetManager")
-	if nm != null:
-		if not nm.peer_dropped.is_connected(_on_net_peer_dropped):
-			nm.peer_dropped.connect(_on_net_peer_dropped)
-		if not nm.match_ended.is_connected(_on_net_match_ended):
-			nm.match_ended.connect(_on_net_match_ended)
+	if not NetManager.peer_dropped.is_connected(_on_net_peer_dropped):
+		NetManager.peer_dropped.connect(_on_net_peer_dropped)
+	if not NetManager.match_ended.is_connected(_on_net_match_ended):
+		NetManager.match_ended.connect(_on_net_match_ended)
 	_spawn_all()
 	# Center camera on carrier
 	if _carrier_id in _units:
@@ -3004,9 +3002,7 @@ const MP_PANEL_W: float =  256.0
 const MP_ROW_H:   float =   30.0
 
 func _draw_mp_panel(font: Font) -> void:
-	var nm := get_node_or_null("/root/NetManager")
-	if nm == null:
-		return
+	var nm = NetManager
 	var roster: Array = nm.players
 	# Header + one row per player + a team divider per side.
 	var h: float = 22.0 + float(roster.size()) * MP_ROW_H + 14.0
@@ -3109,13 +3105,11 @@ func _draw_net_status(font: Font, y: float) -> void:
 
 
 func _on_net_peer_dropped(peer_id: int) -> void:
-	var nm := get_node_or_null("/root/NetManager")
 	var pname := "PLAYER %d" % peer_id
-	if nm != null:
-		for entry in nm.players:
-			if int(entry["peer_id"]) == peer_id:
-				pname = String(entry["name"])
-				break
+	for entry in NetManager.players:
+		if int(entry["peer_id"]) == peer_id:
+			pname = String(entry["name"])
+			break
 	_net_lost_msg = "%s DISCONNECTED" % pname
 	_notif("%s DISCONNECTED" % pname, 5.0)
 	queue_redraw()
@@ -5178,11 +5172,12 @@ func _resolve_local_team() -> int:
 	return t if t >= 0 else 0
 
 
-# Is a networked match driving this view? Null-guarded so a build without the
-# autoload (or a plain single-player boot) takes the single-carrier path.
+# Is a networked match driving this view? Referenced through the autoload
+# GLOBAL rather than get_node("/root/NetManager") — the sim calls this from
+# _check_mission every tick, and the path form throws once the view is detached
+# from the tree (which the replay-determinism harness does deliberately).
 func _mp_active() -> bool:
-	var nm := get_node_or_null("/root/NetManager")
-	return nm != null and nm.is_active()
+	return NetManager.is_active()
 
 
 # Peers on `team`, in roster order. Single-player returns the lone local peer so
@@ -8456,17 +8451,13 @@ const COOP_SECOND_CARRIER_AT: int = 3
 
 
 func _coop_difficulty() -> int:
-	var nm := get_node_or_null("/root/NetManager")
-	if nm == null:
-		return 1
-	return clampi(nm.coop_difficulty, 0, COOP_DIFFICULTY_TIER.size() - 1)
+	return clampi(NetManager.coop_difficulty, 0, COOP_DIFFICULTY_TIER.size() - 1)
 
 
 # Which enemy-crew tier drives _ai_tuning. Co-op reads the lobby difficulty;
 # single-player and PvP keep the campaign's supply-tier ladder.
 func _enemy_tuning_tier() -> int:
-	var nm := get_node_or_null("/root/NetManager")
-	if nm != null and nm.is_coop():
+	if NetManager.is_coop():
 		return COOP_DIFFICULTY_TIER[_coop_difficulty()]
 	return WarStateManager.supply_tier
 
@@ -11361,10 +11352,9 @@ func _sector_rng(salt: int) -> RandomNumberGenerator:
 # The per-sector seed every builder derives from: the sector being loaded, mixed
 # with the match seed so two matches on the same map still differ.
 func _sector_seed() -> int:
-	var nm := get_node_or_null("/root/NetManager")
-	var match_seed: int = nm.match_seed if nm != null else 0
 	var tgt: int = _mission.target_sector_idx if _mission != null else _current_sector_idx
-	return SimRand.mix([_SALT_MISSION_BUILD, match_seed, tgt, _current_sector_idx])
+	return SimRand.mix([_SALT_MISSION_BUILD, NetManager.match_seed,
+		tgt, _current_sector_idx])
 
 
 func _setup_jump_points() -> void:
