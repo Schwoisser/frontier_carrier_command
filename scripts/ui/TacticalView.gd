@@ -733,6 +733,9 @@ var _match_winner_team: int = -1
 # Latched once the co-op AI fleet has actually been placed, so the "all AI
 # capitals dead" defeat test can't fire on the frame before the spawn (Agent #7).
 var _coop_ai_deployed: bool = false
+# One-shot latch for the "your carrier is gone but your team fights on" notice
+# in a team match. Local UI feedback only — never read by the sim.
+var _local_carrier_lost: bool = false
 
 # ── Multiplayer HUD state (Agent #8) ──────────────────────────────────────
 # Consecutive frames the lockstep barrier advanced ZERO ticks. The barrier
@@ -832,7 +835,12 @@ const CARRIER_INSYS_JUMP_RANGE: float    = 7000.0
 const CARRIER_INSYS_JUMP_GATHER: float   = 900.0
 
 # Fog of war — last known position of each enemy (id → {pos, facing, type})
-var _last_known: Dictionary = {}
+# Per-SIDE last-known memory. _last_known_by_team[t] maps an OPPOSING unit id ->
+# {pos, facing, type, last_seen}. Side-indexed, not client-indexed, so it is
+# identical on every peer — wing AI navigates to last-known positions, which
+# makes this sim state, not a render cache. Side 0's memory is fed by
+# _visible_enemy_ids, side 1's by _visible_friendly_ids.
+var _last_known_by_team: Dictionary = {0: {}, 1: {}}
 # Ghost-blip retention: keep last_known entries for this long after the unit
 # dies so the player sees the kill register (gray '?' blip) for a beat before
 # it fades. See docs/combat.md § Last-Known Tracking.
@@ -1580,14 +1588,14 @@ func _process(delta: float) -> void:
 		if pd != Vector2.ZERO:
 			cam_pos += pd * PAN_SPEED * delta / cam_zoom
 
-	if _paused:
-		queue_redraw()
-		_perf_end("process_total")
-		return
-
-	# Overlays freeze the sim entirely (matching the periodic-tick gate below and
-	# the legacy per-frame behaviour). Camera/_pulse above still run.
-	if _overlay_active():
+	# Pause and overlays freeze the sim — but ONLY in single-player. Under
+	# lockstep a frozen peer stops reporting to the tick barrier, which freezes
+	# the simulation for every other client (they just see WAITING FOR
+	# PLAYERS…). Pause and the overlay buttons are already suppressed in a
+	# match; this is the backstop that guarantees no future overlay can strand
+	# the barrier by accident. Camera / _pulse above still run either way.
+	var mp_live: bool = _lockstep != null and _lockstep.active
+	if not mp_live and (_paused or _overlay_active()):
 		queue_redraw()
 		_perf_end("process_total")
 		return
@@ -1959,38 +1967,45 @@ func _update_visibility() -> void:
 		var ping_r2 := PING_RADIUS * PING_RADIUS
 		for ping: Dictionary in _pings:
 			var pp: Vector2 = ping.get("pos", Vector2.ZERO)
+			var ping_team: int = int(ping.get("team", 0))
+			var ping_set: Dictionary = _vis_set_for(ping_team)
 			for enemy: TUnit in _units.values():
-				if enemy.team != 1 or enemy.hull <= 0.0:
+				if enemy.team == ping_team or enemy.hull <= 0.0:
 					continue
-				if _visible_enemy_ids.has(enemy.id):
+				if ping_set.has(enemy.id):
 					continue
 				if enemy.position.distance_squared_to(pp) <= ping_r2:
-					_visible_enemy_ids[enemy.id] = true
+					ping_set[enemy.id] = true
 
-	# Update last-known positions for all currently visible enemies
-	for id: int in _visible_enemy_ids:
-		var u: TUnit = _units.get(id) as TUnit
-		if u != null:
-			_last_known[id] = {
-				"pos": u.position,
-				"facing": u.facing,
-				"type": u.unit_type,
-				"last_seen": _mission_time,
-			}
-	# Prune last-known entries for dead-or-erased enemies. Ghosts persist for
-	# GHOST_LINGER seconds after death so the player sees the kill register
-	# (gray '?' blip lingers for a beat) before the entry is dropped.
-	for id: int in _last_known.keys():
-		var lk: Dictionary = _last_known[id]
-		var u: TUnit = _units.get(id) as TUnit
-		var dead := (u == null) or (u.hull <= 0.0)
-		if dead:
-			if not lk.has("death_seen_at"):
-				lk["death_seen_at"] = _mission_time
-				_last_known[id] = lk
-			var seen_at: float = float(lk.get("death_seen_at", _mission_time))
-			if _mission_time - seen_at >= GHOST_LINGER:
-				_last_known.erase(id)
+	# Update each SIDE's last-known memory from that side's visibility set, then
+	# prune. Both tables are maintained whether or not a match is live: in
+	# single-player side 1's table is simply never read, and keeping one code
+	# path avoids a second behaviour to reason about.
+	for team: int in [0, 1]:
+		var mem: Dictionary = _last_known_for(team)
+		for id: int in _vis_set_for(team):
+			var u: TUnit = _units.get(id) as TUnit
+			if u != null:
+				mem[id] = {
+					"pos": u.position,
+					"facing": u.facing,
+					"type": u.unit_type,
+					"last_seen": _mission_time,
+				}
+		# Prune entries for dead-or-erased units. Ghosts persist for
+		# GHOST_LINGER seconds after death so the player sees the kill register
+		# (gray '?' blip lingers for a beat) before the entry is dropped.
+		for id: int in mem.keys():
+			var lk: Dictionary = mem[id]
+			var u: TUnit = _units.get(id) as TUnit
+			var dead := (u == null) or (u.hull <= 0.0)
+			if dead:
+				if not lk.has("death_seen_at"):
+					lk["death_seen_at"] = _mission_time
+					mem[id] = lk
+				var seen_at: float = float(lk.get("death_seen_at", _mission_time))
+				if _mission_time - seen_at >= GHOST_LINGER:
+					mem.erase(id)
 
 	_rebuild_unit_grid()
 
@@ -2161,12 +2176,15 @@ func _draw_world() -> void:
 	for ijc: TUnit in _units.values():
 		if not ijc.is_carrier or ijc.insys_jump_remaining <= 0.0:
 			continue
-		if ijc.team != 0 and not _visible_enemy_ids.has(ijc.id):
+		if _fog_hidden(ijc):
 			continue
 		var ij_frac: float = clampf(
 			ijc.insys_jump_remaining / CARRIER_INSYS_JUMP_CHANNEL, 0.0, 1.0)
 		var ij_sp: Vector2 = w2s(ijc.position)
-		var ij_col: Color = C_ACCENT if ijc.team == 0 else C_ENEMY
+		# Side-relative, like every other blip: cyan for a carrier on YOUR side
+		# (C_ACCENT rather than _side_color's green — the charge ring is an
+		# ability tell, not a hull), danger red for the opposition.
+		var ij_col: Color = C_ACCENT if _is_friendly_view(ijc) else C_ENEMY
 		# Ring CONTRACTS as the jump nears — a filling gauge read inward.
 		var ij_r: float = (70.0 + 150.0 * ij_frac) * cam_zoom
 		var ij_a: float = 0.55 + absf(sin(_pulse * 2.2)) * 0.35
@@ -2470,10 +2488,12 @@ func _draw_world() -> void:
 
 	# Ghost blips for enemies last seen but currently out of fog-of-war detection
 	_perf_begin("draw_ghosts")
-	for id: int in _last_known:
-		if _visible_enemy_ids.has(id):
+	var ghost_mem: Dictionary = _last_known_for(_local_team)
+	var ghost_vis: Dictionary = _vis_set_for(_local_team)
+	for id: int in ghost_mem:
+		if ghost_vis.has(id):
 			continue   # currently visible — already drawn above
-		var lk: Dictionary = _last_known[id]
+		var lk: Dictionary = ghost_mem[id]
 		var ghost_sp := w2s(lk["pos"] as Vector2)
 		if not _on_screen(ghost_sp, 24.0):
 			continue
@@ -2779,6 +2799,8 @@ func _draw_hud() -> void:
 	else:
 		var jp_hint: String = "LOW FUEL" if (jump_neighbor >= 0 and low_fuel) \
 			else "MOVE TO JUMP POINT"
+		if _mp_active():
+			jp_hint = "SKIRMISH — ONE MAP"
 		_draw_button_disabled(font, _btn_jump, "JUMP", jp_hint)
 
 	# (RETREAT button removed — abandoning a mission is now just jumping out via
@@ -3667,8 +3689,13 @@ func _input(event: InputEvent) -> void:
 		if event.pressed:
 			match event.keycode:
 				KEY_SPACE:
-					_paused = not _paused
-					queue_redraw()
+					# Pause is single-player only. One peer pausing would stop
+					# it reporting to the tick barrier, freezing the sim for
+					# EVERYONE (surfaced as WAITING FOR PLAYERS on every other
+					# client) — so the key is simply inert in a match.
+					if not _mp_active():
+						_paused = not _paused
+						queue_redraw()
 				KEY_F11:
 					_perf_dump()
 				KEY_F3:
@@ -3772,7 +3799,12 @@ func _try_fire_scout_ping_for(u: TUnit) -> void:
 	if u.ping_charges <= 0:
 		return
 	u.ping_charges -= 1
-	_pings.append({"pos": u.position, "ttl": PING_DURATION, "life": PING_DURATION})
+	# Record WHOSE ping this is: it reveals the opposing side, which in PvP is
+	# team 0 for a team-1 Scout. Without the team the reveal always landed in
+	# team 0's visibility set and a team-1 Scout burned its one charge per
+	# sortie for nothing (Agent #5).
+	_pings.append({"pos": u.position, "team": u.team,
+		"ttl": PING_DURATION, "life": PING_DURATION})
 	if SoundManager:
 		SoundManager.scan_complete()
 	queue_redraw()
@@ -3782,7 +3814,7 @@ func _try_fire_scout_ping_for(u: TUnit) -> void:
 # ping_charges (first to fire wins). Caller passes the SCOUT wing leader.
 # AUTO-PING stance gates auto-fire (default ON; flip via [V] to hold).
 func _try_passive_scout_ping(scout: TUnit) -> void:
-	if scout == null or scout.team != 0 or not scout.is_wing:
+	if scout == null or scout.ai_controlled or not scout.is_wing:
 		return
 	# Charges live on the wing leader (craft_idx == 0). Followers would bail at
 	# `ping_charges <= 0` anyway; gate up-front to skip the visibility scan
@@ -4013,7 +4045,7 @@ func _try_fire_siege_mode_for(u: TUnit) -> void:
 # _try_fire_siege_mode_for handles the asteroid-field block — an aborted call
 # does not consume the charge.
 func _try_passive_siege(cruiser: TUnit) -> void:
-	if cruiser == null or cruiser.team != 0 or not cruiser.is_wing:
+	if cruiser == null or cruiser.ai_controlled or not cruiser.is_wing:
 		return
 	if cruiser.unit_type != "CRUISER" or cruiser.hull <= 0.0:
 		return
@@ -4049,7 +4081,7 @@ func _try_passive_siege(cruiser: TUnit) -> void:
 #   - salvo charge available; AUTO-SALVO stance on (default ON).
 # _try_fire_torpedo_salvo_for handles the per-tube fan-out and charge spend.
 func _try_passive_long_lance(destroyer: TUnit, target: TUnit) -> void:
-	if destroyer == null or destroyer.team != 0 or not destroyer.is_wing:
+	if destroyer == null or destroyer.ai_controlled or not destroyer.is_wing:
 		return
 	if destroyer.unit_type != "DESTROYER" or destroyer.hull <= 0.0:
 		return
@@ -4093,7 +4125,7 @@ func _try_passive_long_lance(destroyer: TUnit, target: TUnit) -> void:
 #      or HFs sit within FRIGATE_SURGE_FIGHTER_RADIUS px.
 # AUTO-SURGE stance gates the auto-fire (default ON; flip via [V] to hold).
 func _try_passive_pd_surge(frigate: TUnit) -> void:
-	if frigate == null or frigate.team != 0 or not frigate.is_wing:
+	if frigate == null or frigate.ai_controlled or not frigate.is_wing:
 		return
 	if frigate.unit_type != "FRIGATE" or frigate.hull <= 0.0:
 		return
@@ -4198,7 +4230,7 @@ func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
 #      the gunship or its current protectee triggers immediately.
 # AUTO-FLAK stance gates auto-fire (default ON; flip via [V] to hold).
 func _try_passive_flak_cloud(gunship: TUnit) -> void:
-	if gunship == null or gunship.team != 0 or not gunship.is_wing:
+	if gunship == null or gunship.ai_controlled or not gunship.is_wing:
 		return
 	# Charges live on the wing leader. Skip the projectile scan + visibility
 	# walk for the four followers in a 5-craft flight (they'd bail at
@@ -4437,7 +4469,11 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 	# (no scene swap); the player then flies there via travel jump points. Always
 	# enabled.
 	if _btn_strategic.has_point(screen_pos):
-		_open_strategic_overlay()
+		# Overlays force-pause the sim, which in a match stops this peer driving
+		# the barrier and freezes every other client. The strategic map is a
+		# campaign surface with nothing to show in a skirmish anyway.
+		if not _mp_active():
+			_open_strategic_overlay()
 		queue_redraw()
 		return
 
@@ -4566,9 +4602,16 @@ func _spawn_all() -> void:
 # enemy / objective spawn. Called on first boot (via _spawn_all) and on every
 # sector reload (via _load_sector) — never spawns the persistent carrier / wings.
 func _spawn_sector_contents() -> void:
-	_setup_jump_points()
-	_setup_travel_jps()
-	_spawn_friendly_base()
+	# Campaign-only furniture. A networked match is a single tactical battle on
+	# one map (spec §8): there is nowhere to travel to, no friendly base to dock
+	# at, and no ambient stealth encounter to seed. Crucially, _begin_jump is NOT
+	# on the command path — it unloads and reloads the sector locally, which
+	# would reassign unit ids on that client alone and desync the match
+	# instantly. So the travel jump points must not exist in the first place.
+	if not _mp_active():
+		_setup_jump_points()
+		_setup_travel_jps()
+		_spawn_friendly_base()
 	_spawn_hazards()
 	_generate_starfield()
 	_encounter_timer = 180.0
@@ -4899,7 +4942,7 @@ func _unload_sector() -> void:
 	_wartick_chips.clear()
 	_wartick_pending_flips.clear()
 	# Fog of war is per-sector.
-	_last_known.clear()
+	_last_known_by_team = {0: {}, 1: {}}
 	_visible_enemy_ids.clear()
 	_scout_seen_capitals.clear()
 	# Hazards are per-sector.
@@ -5081,6 +5124,12 @@ func _is_friendly_view(u: TUnit) -> bool:
 # through here rather than touching _visible_enemy_ids directly.
 func _vis_set_for(team: int) -> Dictionary:
 	return _visible_enemy_ids if team == 0 else _visible_friendly_ids
+
+
+# The last-known memory belonging to a SIDE (what side `team` remembers of its
+# opponents). Mirror of _vis_set_for.
+func _last_known_for(team: int) -> Dictionary:
+	return _last_known_by_team[1 if team == 1 else 0]
 
 
 # Is `u` hidden from the local player's side by fog of war?
@@ -5757,8 +5806,13 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 			_move_wing(unit, delta)
 	elif unit.is_npc_capital:
 		_move_npc_capital(unit, delta)
-	elif unit.unit_type == "transport" and _carrier_id in _units:
-		_steer_toward(unit, _units[_carrier_id].position, delta)
+	elif unit.unit_type == "transport":
+		# _carrier_for, not _carrier_id: the latter is the LOCAL player's carrier
+		# and differs per client, so steering by it would diverge the transport's
+		# path between peers. Resolves to the one carrier in single-player.
+		var t_carrier: TUnit = _carrier_for(unit)
+		if t_carrier != null:
+			_steer_toward(unit, t_carrier.position, delta)
 	elif unit.is_escort_target and unit.hull > 0.0:
 		_steer_toward(unit, unit.destination, delta)
 		# ESCORT_RESUPPLY convoy — each transport in _resupply_transport_ids
@@ -5990,7 +6044,9 @@ func _is_broadside_slot(w: Dictionary) -> bool:
 # weapon being evaluated is one of its beam slots. Mirrors the Cruiser siege
 # conditional pattern used at the firing/range/damage sites.
 func _broadside_buff_active(attacker: TUnit, w: Dictionary) -> bool:
-	if attacker.team != 0 or not attacker.is_carrier:
+	# Player-commanded carriers only — which in PvP includes a human carrier on
+	# team 1, so this gates on control rather than side (Agent #5).
+	if attacker.ai_controlled or not attacker.is_carrier:
 		return false
 	if attacker.broadside_until <= _mission_time:
 		return false
@@ -6160,10 +6216,10 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 	# living craft matches the wings-panel HP bar, so the trigger fires when
 	# the player can see the bar dip into red.
 	if wing.craft_idx == 0 \
-			and wing.team == 0 \
+			and not wing.ai_controlled \
 			and not _is_capital(wing) \
 			and wing.order != WingOrder.RECALL:
-		var crew := _wing_craft(wing.wing_idx, 0)
+		var crew := _wing_craft(wing.wing_idx, wing.team)
 		if not crew.is_empty():
 			var hull_sum := 0.0
 			for c: TUnit in crew:
@@ -6234,9 +6290,10 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 				_engage_target(wing, tgt, delta)
 			else:
 				# No visible target — head to nearest last-known position
-				var lk := _nearest_last_known_pos(wing.position, ["destroyer", "frigate"])
+				var lk := _nearest_last_known_pos(wing.position, wing.team,
+					["destroyer", "frigate"])
 				if lk == Vector2.ZERO:
-					lk = _nearest_last_known_pos(wing.position, [])
+					lk = _nearest_last_known_pos(wing.position, wing.team, [])
 				if lk != Vector2.ZERO:
 					if wing.position.distance_to(lk) > 80.0:
 						_steer_toward(wing, lk, delta)
@@ -6250,11 +6307,11 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 		WingOrder.STRIKE:
 			var tgt_id := wing.strike_target_id if wing.strike_target_id != -1 else _primary_id
 			if tgt_id in _units and (_units[tgt_id] as TUnit).hull > 0.0:
-				if _visible_enemy_ids.has(tgt_id):
+				if _vis_set_for(wing.team).has(tgt_id):
 					_engage_target(wing, _units[tgt_id], delta)
-				elif _last_known.has(tgt_id):
+				elif _last_known_for(wing.team).has(tgt_id):
 					# Target in fog — head to last known position
-					var lk_pos: Vector2 = _last_known[tgt_id]["pos"] as Vector2
+					var lk_pos: Vector2 = _last_known_for(wing.team)[tgt_id]["pos"] as Vector2
 					if wing.position.distance_to(lk_pos) > 80.0:
 						_steer_toward(wing, lk_pos, delta)
 					else:
@@ -6964,9 +7021,10 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 
 	# Leader is RECALLing — follower also seeks the carrier dock. Each craft
 	# docks individually when it enters the dock zone (see RECALL handler).
-	if not follower.ai_controlled and leader.order == WingOrder.RECALL:
+	if not follower.ai_controlled and leader.order == WingOrder.RECALL \
+			and _carrier_for(follower) != null:
 		var carrier: TUnit = _carrier_for(follower)
-		if carrier != null and follower.position.distance_to(carrier.position) < 40.0:
+		if follower.position.distance_to(carrier.position) < 40.0:
 			var damage := 1.0 - follower.hull
 			follower.docked      = true
 			follower.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
@@ -7432,7 +7490,13 @@ func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
 	var af := attacker.facing
 	var att_team := attacker.team
 	var att_npc  := attacker.is_npc_capital
-	var fog_filter := att_team == 0 and not att_npc
+	# Human-commanded units fight through fog of war; AI units (enemies and NPC
+	# allies) see everything. Gated on CONTROL, not side: in PvP a human fleet
+	# sits on team 1 and must still be fog-limited, or that player shoots
+	# through the dark (Agent #5).
+	var fog_filter := not attacker.ai_controlled and not att_npc
+	# ...and it must consult the ATTACKER's side's visibility set, not team 0's.
+	var fog_set: Dictionary = _vis_set_for(att_team)
 	# Torpedoes are anti-capital ordnance — never spend one on a small-craft
 	# target (frigate or larger only).
 	var capital_only: bool = String(w.get("kind", "")) == "torpedo"
@@ -7459,8 +7523,7 @@ func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
 				# Friendly attackers (carrier + wings) are restricted to fog-
 				# visible enemies; NPC capitals and enemies always "see" all
 				# opponents.
-				if fog_filter and cand.team == 1 \
-						and not _visible_enemy_ids.has(cand.id):
+				if fog_filter and not fog_set.has(cand.id):
 					continue
 				# Cloaked targets (player Stealth Fighter, enemy Phantom-Veil
 				# frigate) drop off opposing target acquisition entirely.
@@ -7515,9 +7578,9 @@ func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
 	# _move_enemy_wing using ai_state, not WingOrder). Aggregated at the wing
 	# level: only fires when every live craft of the wing is dry, then RECALL
 	# is routed through the leader so followers fall back into formation.
-	if attacker.is_wing and attacker.team == 0 \
-			and _wing_all_dry(attacker.wing_idx, 0):
-		var lead: TUnit = _wing_leader(attacker.wing_idx, 0)
+	if attacker.is_wing and not attacker.ai_controlled \
+			and _wing_all_dry(attacker.wing_idx, attacker.team):
+		var lead: TUnit = _wing_leader(attacker.wing_idx, attacker.team)
 		if lead != null and lead.order != WingOrder.RECALL:
 			_assign_order(lead, WingOrder.RECALL)
 			_notif("%s — WINCHESTER, RTB" % attacker.unit_type.to_upper(), 3.0)
@@ -8860,8 +8923,22 @@ func _check_mission() -> void:
 	# reports "YOUR TEAM WAS ELIMINATED" only once the WHOLE side is gone.
 	if _mp_active():
 		_check_team_elimination()
-		if _match_winner_team >= 0:
-			return
+		# Elimination is the ONLY verdict in a match, so return unconditionally
+		# — never fall through to the per-mission branches below. Falling
+		# through was a desync: in 2v2/4v4/coop a player whose own carrier dies
+		# while a teammate survives would hit the "CARRIER DESTROYED" branch and
+		# set _mission_state = "failure" ON THAT CLIENT ONLY, which stops
+		# _mission_time advancing there. Every `*_until > _mission_time` gate
+		# (cloak, siege, surge, broadside, PD bubble, Phantom Veil) then
+		# diverges from the other peers. A skirmish has no mission anyway
+		# (_spawn_sector_contents returns before the objective spawn).
+		if _carrier_id in _units and (_units[_carrier_id] as TUnit).hull <= 0.0 \
+				and not _local_carrier_lost:
+			# Local feedback only — no sim state is touched.
+			_local_carrier_lost = true
+			_notif("YOUR CARRIER IS LOST — ALLIED FLEET FIGHTS ON", 6.0)
+			SoundManager.failure()
+		return
 
 	# Universal failure: carrier destroyed
 	if _carrier_id in _units and _units[_carrier_id].hull <= 0.0:
@@ -10755,6 +10832,12 @@ func _can_call_resupply() -> bool:
 	# mission target sector, so it never fired in an ambient friendly sector.)
 	if _resupply_called:
 		return false
+	# Campaign-only: resupply draws on the strategic war state (a friendly
+	# adjacent sector), and there is a single _transport_id, so two players
+	# calling it in a match would fight over one transport. v1 skirmish has no
+	# supply layer (spec §8).
+	if _mp_active():
+		return false
 	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
 		return false
 	var here: SectorData = WarStateManager.sectors[_current_sector_idx]
@@ -10805,8 +10888,11 @@ func _maybe_spawn_interceptor(spawn_pos: Vector2) -> void:
 	# offset, and the _new_enemy stat jitter — used global randf() plus an
 	# rng.randomize(), making it the single most desync-prone spawn in the file.
 	# All four now key off the same already-synchronized (sector, tick) tuple.
+	# 0.55 spawn chance — the original was `if randf() > 0.55: return`, i.e. it
+	# CONTINUED 55% of the time. Keep the probability on the continue side when
+	# inverting the guard. (docs/tactical-ui.md § Resupply states 55%.)
 	var ic_key: int = SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick, 1])
-	if not SimRand.chance(ic_key, 0.45):
+	if not SimRand.chance(ic_key, 0.55):
 		return
 
 	var itype := "frigate" if SimRand.chance(SimRand.mix([ic_key, 2]), 0.6) \
@@ -11136,14 +11222,15 @@ func _nearest_visible_enemy(from: Vector2, prefer_types: Array) -> TUnit:
 	return best
 
 
-func _nearest_last_known_pos(from: Vector2, prefer_types: Array) -> Vector2:
+func _nearest_last_known_pos(from: Vector2, team: int, prefer_types: Array) -> Vector2:
 	var best_pos := Vector2.ZERO
 	var best_d2  := INF
-	for id: int in _last_known:
+	var mem: Dictionary = _last_known_for(team)
+	for id: int in mem:
 		var u: TUnit = _units.get(id) as TUnit
 		if u != null and u.hull <= 0.0:
 			continue
-		var lk: Dictionary = _last_known[id]
+		var lk: Dictionary = mem[id]
 		if prefer_types.size() > 0 and not prefer_types.has(lk["type"] as String):
 			continue
 		var lp: Vector2 = lk["pos"] as Vector2
@@ -11367,8 +11454,14 @@ func _sector_rng(salt: int) -> RandomNumberGenerator:
 # with the match seed so two matches on the same map still differ.
 func _sector_seed() -> int:
 	var tgt: int = _mission.target_sector_idx if _mission != null else _current_sector_idx
+	# WarStateManager.campaign_seed is what gives single-player its per-campaign
+	# variety: without it every campaign would lay the identical hazard field,
+	# SWEEP pack and DEFEND wave pattern in sector N, because match_seed is 0
+	# outside a networked match. Both seeds are already shared by every peer
+	# (NetManager.start_match seeds the campaign from match_seed), so folding
+	# both in costs no determinism.
 	return SimRand.mix([_SALT_MISSION_BUILD, NetManager.match_seed,
-		tgt, _current_sector_idx])
+		WarStateManager.campaign_seed, tgt, _current_sector_idx])
 
 
 func _setup_jump_points() -> void:
@@ -13713,6 +13806,12 @@ func _carrier_at_friendly_base() -> bool:
 # pure navigation, no failure, no debrief). The brief success/failure banner
 # window ("success" / "failure", before the debrief overlay opens) blocks travel.
 func _can_navigate() -> bool:
+	# Inter-sector travel is campaign-only. _begin_jump unloads and reloads the
+	# sector locally — not on the command path — so in a match it would reassign
+	# unit ids on one client and desync instantly. _travel_jps is already empty
+	# in a match (see _spawn_sector_contents); this is the explicit second gate.
+	if _mp_active():
+		return false
 	return _mission_state == "active" or _mission_state == "resolved"
 
 

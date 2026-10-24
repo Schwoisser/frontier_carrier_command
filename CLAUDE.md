@@ -94,8 +94,16 @@ truth**; the short version for anyone touching the sim:
   the replay harness cannot check for you.
 - **`team` is binary** (two sides, the hostility axis); `owner_peer_id` is
   command authority and `ai_controlled` picks the movement state machine.
+- **`team == 0` almost always means something more specific.** Before writing
+  it, decide which of the three you mean, because single-player can't tell them
+  apart but PvP can: `not u.ai_controlled` ("player-commanded" — every passive
+  ability gate), `_is_friendly_view(u)` ("on my side" — colour, hit-tests),
+  `_is_local_unit(u)` ("mine to command" — panels, hotkeys). Side-indexed sim
+  data is read through `_vis_set_for(team)` / `_last_known_for(team)`, never by
+  touching `_visible_enemy_ids` directly.
 - **Guards:** `tests/unit/TestDeterminism.gd` (replay the same seed + command
   log twice, compare state hashes) and `tests/unit/TestLockstepEngine.gd`.
-  `tests/tools/MpSmoke.gd` is a manual single-player end-to-end run, and
+  `tests/unit/TestMultiplayerSim.gd` guards the team-0-vs-ownership confusions
+  above. `tests/tools/MpSmoke.gd` is a manual single-player end-to-end run, and
   `tests/tools/mp_match_test.sh <mode> <players>` launches a real N-process
   ENet match and diffs every client's state-hash log against the host's.

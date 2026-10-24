@@ -33,6 +33,7 @@ func _ready() -> void:
 		load("res://tests/unit/TestEnemyHangar.gd").new(),
 		load("res://tests/unit/TestLockstepEngine.gd").new(),
 		load("res://tests/unit/TestDeterminism.gd").new(),
+		load("res://tests/unit/TestMultiplayerSim.gd").new(),
 	]
 
 	# Suites that instantiate a scene (the replay-determinism harness) need to

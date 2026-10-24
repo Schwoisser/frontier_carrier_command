@@ -183,6 +183,22 @@ here so a reader of the original plan isn't misled:
 3. **The determinism sweep was larger than scoped (§3).** Six mission builders called `rng.randomize()` despite the Phase-0 note saying all `*_rng` instances were already sector-seeded.
 4. **Per-player rosters are generated, not synced.** `GameManager.generate_skirmish_roster(seed, slot)` mints every player's fleet deterministically from the shared match seed, so no roster crosses the wire. Pilot skill is pinned to `SKIRMISH_PILOT_SKILL = 3`: `_skill_mult` spans 0.33×–1.67×, so an unpinned roll would decide a PvP match on a seed draw before the first shot. Campaign roster generation is untouched.
 
+**Campaign surfaces suppressed in a match.** A networked match is one tactical
+battle on one map, so the persistent-hub furniture is switched off rather than
+left half-working — several of these were desyncs, not just dead UI:
+
+| Surface | Why it's off in a match |
+|---|---|
+| Travel jump points + `_begin_jump` | `_begin_jump` unloads and reloads the sector **locally** and is not on the command path, so it reassigns unit ids on one client alone. `_travel_jps` is never built, and `_can_navigate()` refuses as a second gate. |
+| Friendly base / SHOP / DRYDOCK | No base spawns, so the context buttons stay dim. Loadout is resolved pre-match. |
+| STRATEGIC overlay | Overlays force-pause the sim, which stops that peer driving the tick barrier and freezes the match for **everyone**. |
+| Space pause | Same reason — one player pausing would freeze every client. The key is inert in a match. |
+| Resupply | One `_transport_id` shared by all players, and it draws on the strategic war state. (The transport's steering was also fixed to resolve its **own** carrier via `_carrier_for`, closing the latent per-client divergence rather than merely making it unreachable.) |
+
+`_process` additionally refuses to honour `_paused` / `_overlay_active` while
+the lockstep engine is live — a backstop so no future overlay can strand the
+barrier by accident.
+
 **Known gaps, deliberately left (all pre-existing scope boundaries from §8):**
 
 - **Desync resync is still a stub.** `LockstepEngine._request_resync()` logs and warns; the host-snapshot hard-resync is not implemented. A detected desync surfaces loudly but does not self-heal.
