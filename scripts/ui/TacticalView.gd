@@ -7431,12 +7431,32 @@ func _apply_hazard_pushback(delta: float) -> void:
 # ---------------------------------------------------------------------------
 
 func _update_weapons(delta: float) -> void:
-	# Per-frame weapon tick: decrement cooldowns, fire eligible weapons.
+	# Per-tick weapon pass: decrement cooldowns, then fire whatever is eligible.
+	#
+	# Shape matters here — this is the single most expensive phase in the sim
+	# (~57% of a contested 168-hull tick before this was restructured). The old
+	# version called _find_target_for_weapon per HARDPOINT, and each call walked
+	# the spatial-hash buckets from scratch and re-applied the hull / dock / fog
+	# / cloak filters to every candidate. A unit with 5 hardpoints therefore paid
+	# 5 grid walks and 5x the candidate filtering per tick, for 5 answers drawn
+	# from almost the same candidate set.
+	#
+	# Now the expensive, WEAPON-INDEPENDENT work happens once per attacker:
+	# gather the opposing units within its longest effective weapon range,
+	# filtered for hull / dock / fog / cloak, with distances precomputed. Each
+	# hardpoint then only applies what is genuinely per-weapon — its own range,
+	# its arc, and the torpedo capital-only rule — against that small list.
 	for attacker: TUnit in _units.values():
 		if attacker.hull <= 0.0 or attacker.docked:
 			continue
 		if attacker.weapons.is_empty():
 			continue
+
+		# Pass 1 — tick cooldowns and work out whether anything can fire at all,
+		# plus the widest effective reach on the unit (siege / broadside stretch
+		# individual weapons, so this is computed, not cached).
+		var any_ready := false
+		var max_rng := 0.0
 		for w: Dictionary in attacker.weapons:
 			var cd: float = float(w["cd"])
 			if cd > 0.0:
@@ -7446,10 +7466,134 @@ func _update_weapons(delta: float) -> void:
 					continue
 			if not _weapon_can_fire(attacker, w):
 				continue
-			var tgt := _find_target_for_weapon(attacker, w)
+			any_ready = true
+			max_rng = maxf(max_rng, _effective_weapon_range(attacker, w))
+		if not any_ready:
+			continue
+
+		# Pass 2 — one broad-phase gather for the whole unit.
+		_gather_weapon_candidates(attacker, max_rng)
+		if _wcand_n == 0:
+			continue
+
+		# Pass 3 — per-hardpoint narrow phase over the gathered set.
+		for w: Dictionary in attacker.weapons:
+			if float(w["cd"]) > 0.0:
+				continue
+			if not _weapon_can_fire(attacker, w):
+				continue
+			var tgt := _pick_target_from_candidates(attacker, w)
 			if tgt == null:
 				continue
 			_fire_weapon(attacker, w, tgt)
+
+
+# A weapon's reach this tick, including the two posture multipliers that stretch
+# it. Shared by the broad-phase sizing and the narrow-phase range test so the
+# two can never disagree about how far a hardpoint actually reaches.
+func _effective_weapon_range(attacker: TUnit, w: Dictionary) -> float:
+	var rng: float = float(w["range"])
+	if attacker.siege_until > _mission_time:
+		rng *= CAP_SIEGE_RANGE_MUL
+	if _broadside_buff_active(attacker, w):
+		rng *= BROADSIDE_RANGE_MUL
+	return rng
+
+
+# ── Weapon broad-phase scratch buffers ──────────────────────────────────────
+# Reused across every attacker every tick instead of allocating a fresh Array
+# per unit (168 units x 30 ticks/s = 5k allocations/s otherwise). _wcand_n is
+# the live length; entries past it are stale and must not be read.
+var _wcand: Array[TUnit] = []
+var _wcand_d2: PackedFloat32Array = PackedFloat32Array()
+var _wcand_n: int = 0
+
+
+# Fill the scratch buffers with every opposing unit within `max_rng` of
+# `attacker` that passes the weapon-independent filters. Distances are kept so
+# the narrow phase doesn't recompute them per hardpoint.
+func _gather_weapon_candidates(attacker: TUnit, max_rng: float) -> void:
+	_wcand_n = 0
+	if max_rng <= 0.0:
+		return
+	var att_team: int = attacker.team
+	var grid: Dictionary = _grid_t1 if att_team == 0 else _grid_t0
+	if grid.is_empty():
+		return
+	# Human-commanded units fight through fog of war; AI units (enemies and NPC
+	# allies) see everything. Gated on CONTROL, not side: in PvP a human fleet
+	# sits on team 1 and must still be fog-limited, or that player shoots
+	# through the dark. The set consulted is the ATTACKER's side's.
+	var fog_filter: bool = not attacker.ai_controlled and not attacker.is_npc_capital
+	var fog_set: Dictionary = _vis_set_for(att_team)
+	var ap := attacker.position
+	var max_r2 := max_rng * max_rng
+	var radius_buckets: int = int(ceil(max_rng / float(_GRID_BUCKET))) + 1
+	var cx: int = floori(ap.x / float(_GRID_BUCKET))
+	var cy: int = floori(ap.y / float(_GRID_BUCKET))
+	for dy in range(-radius_buckets, radius_buckets + 1):
+		for dx in range(-radius_buckets, radius_buckets + 1):
+			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
+			for cand: TUnit in bucket:
+				# hull/dock pre-filtered by _rebuild_unit_grid; recheck guards
+				# against same-tick deaths/docks between rebuild and query.
+				if cand.hull <= 0.0 or cand.docked:
+					continue
+				if fog_filter and not fog_set.has(cand.id):
+					continue
+				# Cloaked targets (player Stealth Fighter, enemy Phantom-Veil
+				# frigate) drop off opposing target acquisition entirely.
+				# Firing decloaks for CLOAK_DECLOAK_DURATION; during that
+				# window the unit is targetable again.
+				if cand.cloak_until > _mission_time \
+						and cand.cloak_decloak_until <= _mission_time:
+					continue
+				var d2: float = ap.distance_squared_to(cand.position)
+				if d2 > max_r2:
+					continue
+				if _wcand_n < _wcand.size():
+					_wcand[_wcand_n] = cand
+					_wcand_d2[_wcand_n] = d2
+				else:
+					_wcand.append(cand)
+					_wcand_d2.append(d2)
+				_wcand_n += 1
+
+
+# Narrow phase: nearest candidate inside THIS hardpoint's range and arc.
+# Tie-breaking (strictly-nearest wins) matches the pre-restructure behaviour,
+# and candidates are visited in gather order, so the pick is unchanged — which
+# matters: this runs inside the lockstep sim.
+func _pick_target_from_candidates(attacker: TUnit, w: Dictionary) -> TUnit:
+	var rng := _effective_weapon_range(attacker, w)
+	var rng2 := rng * rng
+	var arc_c: float = float(w["arc_center"])
+	var arc_h: float = float(w["arc_half"])
+	var ap := attacker.position
+	var af := attacker.facing
+	# Torpedoes are anti-capital ordnance — never spend one on a small-craft
+	# target (frigate or larger only).
+	var capital_only: bool = w.get("kind", "") == "torpedo"
+	var best: TUnit = null
+	var best_d2: float = rng2
+	for i in _wcand_n:
+		var d2: float = _wcand_d2[i]
+		if d2 > rng2 or d2 >= best_d2:
+			continue
+		var cand: TUnit = _wcand[i]
+		# The gather ran before ANY of this unit's hardpoints fired, and cannons
+		# resolve instantly — so an earlier hardpoint may already have killed
+		# this candidate. The old per-hardpoint search re-walked the grid and
+		# picked that up for free; the shared candidate list has to recheck.
+		if cand.hull <= 0.0 or cand.docked:
+			continue
+		if capital_only and not _is_capital_target(cand):
+			continue
+		if not _in_arc(af, ap, cand.position, arc_c, arc_h):
+			continue
+		best_d2 = d2
+		best = cand
+	return best
 
 
 # In-arc test. arc_center is offset from forward (0=fore, PI=aft, ±PI/2=side).
