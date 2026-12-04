@@ -16,7 +16,7 @@ extends RefCounted
 # array, lives on PlayerState.faction and on every unit, and may be read by the
 # sim. It is never derived from anything client-local.
 
-enum Id { FEDERATION, CAVE_CATS, LYCEUM, CANTICLE }
+enum Id { FEDERATION, CAVE_CATS, LYCEUM, LITANY }
 
 const COUNT: int = 4
 const DEFAULT: int = Id.FEDERATION
@@ -81,9 +81,9 @@ const DEFS: Dictionary = {
 			"CRUISER": "Proof",
 		},
 	},
-	Id.CANTICLE: {
-		"name": "Canticle",
-		"tag": "CAN",
+	Id.LITANY: {
+		"name": "Litany",
+		"tag": "LIT",
 		"blurb": "A theocratic host of client peoples. Shielded hulls, plasma, towering capitals.",
 		"strengths": ["Regenerating aegis shields", "Heavy plasma bolts", "Massive capitals", "Zeal near a capital"],
 		"weaknesses": ["Slow bolts miss agile craft", "Long recharge once a shield breaks", "Rout when the leading ship dies", "Slow small craft", "No gunship, no stealth craft"],
@@ -136,3 +136,34 @@ static func hull_name(id: int, role: String) -> String:
 		return String(hulls[role])
 	var fed: Dictionary = DEFS[DEFAULT]["hulls"]
 	return String(fed.get(role, role))
+
+
+# ── Choosing a faction (spec §3) ─────────────────────────────────────────────
+const SimRand = preload("res://scripts/net/SimRandom.gd")
+
+# Picker sentinel: "let the seed decide". A UI value only — it is never stored
+# on a seat, a roster entry, PlayerState.faction or side_factions. Turn it into
+# a real id with resolve_choice() before it reaches any of those.
+const RANDOM: int = -1
+const _PICK_SALT: int = 0x46414354   # "FACT" — keeps the pick off other seed uses
+
+
+# The faction of a side nobody picked for: the single-player enemy on RANDOM, a
+# side of bots with no human, the co-op AI team. A pure function of the campaign
+# / match seed and the side, so every client derives the same id. `exclude` is
+# the opposing side's faction and is never returned, so the pick is always a
+# different faction from the one it fights; pass -1 to draw from all four.
+static func seeded_pick(seed_val: int, side: int, exclude: int = -1) -> int:
+	var pool: Array[int] = []
+	for id: int in COUNT:
+		if id != exclude:
+			pool.append(id)
+	var roll: int = SimRand.randi_range_key(
+		SimRand.mix([seed_val, _PICK_SALT, side]), 0, pool.size() - 1)
+	return pool[roll]
+
+
+# A picker value → a real faction id: a valid id passes through, anything else
+# (RANDOM) becomes the seeded pick for that side.
+static func resolve_choice(choice: int, seed_val: int, side: int, exclude: int = -1) -> int:
+	return choice if is_valid(choice) else seeded_pick(seed_val, side, exclude)

@@ -1,0 +1,186 @@
+extends RefCounted
+
+# Base class of a faction package (specs/factions.md §4). One subclass per
+# faction lives next to this file; `scripts/data/FactionHulls.gd` is the only
+# place that instantiates them and the only API the rest of the game calls.
+#
+# A faction package overrides two kinds of thing here:
+#
+#   1. DATA   — `hulls()` / `defaults()` / `trait_constants()`: numbers only.
+#   2. TRAITS — the hook methods below: behaviour the numbers cannot express.
+#
+# Every hook is a no-op in this base class, so a faction implements only the
+# ones it needs. The Federation never reaches a hook at all: its units carry
+# `traits == null` and every call site is guarded by `if u.traits != null`.
+#
+# ── Hull definition shape ───────────────────────────────────────────────────
+# `hulls()` returns `{ role: hull_def }` for the roles in the faction's roster
+# (`Factions.DEFS[id]["hulls"]`). A hull_def is a dictionary of OVERRIDES ON THE
+# FEDERATION HULL OF THE SAME ROLE — every key is optional, and an empty
+# dictionary (or a missing role) is exactly the Federation hull:
+#
+#   "stat_mul":   { field: multiplier }   fields: speed, attack_power, defense,
+#                 attack_range, detect_range, patrol_radius, accel, turn_rate.
+#                 Applied to the role's Federation stat line, whichever table it
+#                 comes from: WING_STATS (commander wings and escorts),
+#                 ENEMY_STATS (NPC capitals, lower-case unit types) and the
+#                 commander carrier's scalars. One multiplier covers them all.
+#   "weapons":    replaces the Federation hardpoint list. One of
+#                   Array      — weapon dicts in Weapons.WEAPONS_TABLE row shape,
+#                                used for every table key of the role;
+#                   String     — a key of Weapons.WEAPONS_TABLE to borrow;
+#                   Dictionary — { table_key: Array | String }, for a role that
+#                                has several tables ("FRIGATE" the escort wing
+#                                vs "frigate" the NPC hull; "PLAYER_CARRIER" /
+#                                "carrier" / "support_carrier"). A table key it
+#                                does not list keeps the Federation list.
+#   "weapon_mul": { weapon kind: { field: multiplier } }, applied to every
+#                 hardpoint of that kind ("cannon" / "missile" / "torpedo") after
+#                 the list is chosen. Fields are weapon-row fields (range,
+#                 cd_max, damage_mul, bias_capital, bias_fighter).
+#   "ordnance":   [missiles, ammo, torpedoes] per craft (Weapons.WING_ORDNANCE).
+#   "slot_classes": armory slot class per hardpoint (Weapons.WING_SLOT_CLASS).
+#                 Give it whenever "weapons" changes the hardpoint count/order.
+#   "cost_mul":   multiplier on the shop price AND the per-craft refill price.
+#   "hull_mul":   hull-point multiplier. Hull is normalized 0..1 per unit, so it
+#                 is applied as incoming-damage scaling (`hull_damage_mul /= it`).
+#   "cloak_reveal_range": px inside which this hull sees cloaked enemies.
+#
+# `defaults()` is a hull_def merged UNDER every role of the faction ("stat_mul"
+# and "weapon_mul" multiply together, any other key is replaced by the role's).
+#
+# Numbers that belong to a trait rather than a hull (pounce duration, shield
+# recharge delay, …) are plain `const`s of the faction file, surfaced through
+# `trait_constants()` for tools and tests.
+#
+# ── Trait state ─────────────────────────────────────────────────────────────
+# A handler is a stateless singleton shared by every view. Per-unit trait state
+# goes in `u.fstate` (String key → int / float / bool); it is folded into
+# `compute_state_hash`, so anything a trait remembers is desync-checked. Never
+# keep sim state on the handler itself, and never use a bare randf()/randi() —
+# draw from SimRandom with a key built from the sim tick and unit ids.
+#
+# `view` is the TacticalView running the sim and `u` / `attacker` / `defender`
+# are its TUnits. They are untyped because TUnit is an inner class of
+# TacticalView.gd and naming it here would be a cyclic preload.
+
+
+# The Factions.Id this handler implements.
+func faction_id() -> int:
+	return 0
+
+
+# { role: hull_def } — see the shape above.
+func hulls() -> Dictionary:
+	return {}
+
+
+# A hull_def merged under every role of this faction.
+func defaults() -> Dictionary:
+	return {}
+
+
+# Trait tuning numbers, for tools and tests ({ name: value }).
+func trait_constants() -> Dictionary:
+	return {}
+
+
+# Roster override. Empty = use Factions.DEFS (every real faction). Only a
+# faction that is not in the registry (a test double) returns its roles here.
+func roster() -> Array:
+	return []
+
+
+# ── Sim hooks (call sites: specs/factions.md §4 "As built") ─────────────────
+
+# A unit of this faction was spawned and fully set up (stats, hull multiplier,
+# weapons, perks). Seed `u.fstate` here. A commander wing craft is added to the
+# view's unit table right after this returns; every other unit is already in it.
+# Not called for props (transports, depots, the station).
+func on_spawn(_view, _u) -> void:
+	pass
+
+
+# `u.weapons` was (re)built from the tables. Last chance to adjust the per-unit
+# hardpoint copies; runs on spawn and on every later rebuild.
+func on_weapons(_view, _u) -> void:
+	pass
+
+
+# Once per sim step, before movement, for every faction that has spawned a unit
+# in this view. Must be a no-op when the view holds no unit of the faction.
+func on_tick(_view, _dt: float) -> void:
+	pass
+
+
+# Damage a unit of this faction is about to deal with weapon `w`: the rolled
+# value after attack power, pilot skill, weapon multipliers and target bias, and
+# before the ace-crit and HUNTER multipliers. For a missile or torpedo `w` holds
+# only "kind", "damage_mul", "bias_capital" and "bias_fighter", and the hook is
+# skipped when the shooter died before impact. Return the damage to deal.
+func outgoing_damage(_view, _attacker, _w: Dictionary, _defender, dmg: float) -> float:
+	return dmg
+
+
+# Damage a unit of this faction is about to take, after its hull multiplier and
+# before it is subtracted from hull. `kind` is "cannon" / "missile" / "torpedo".
+# Return the damage that reaches the hull (0 = fully absorbed).
+func incoming_damage(_view, _attacker, _defender, dmg: float, _kind: String) -> float:
+	return dmg
+
+
+# Evasion (0..1 miss chance) of `defender` against a hitscan shot fired by a
+# unit of this faction. Return the evasion to roll against.
+func target_evasion(_view, _attacker, _w: Dictionary, _defender, evasion: float) -> float:
+	return evasion
+
+
+# Both visibility sets were rebuilt for this tick. Add or remove unit ids with
+# `view._vis_set_for(team)` (the opponents that side sees). Called for every
+# faction with a unit in the view; cloak reveal by range needs no code — give
+# the hull a "cloak_reveal_range".
+func on_visibility(_view) -> void:
+	pass
+
+
+# A unit of this faction destroyed `victim`.
+func on_kill(_view, _attacker, _victim) -> void:
+	pass
+
+
+# A unit of this faction was destroyed. `attacker` may be a stand-in when the
+# real shooter died before its projectile landed. Also called for wings that
+# burn inside their carrier's hangar (`attacker` is then the carrier's killer).
+func on_death(_view, _victim, _attacker) -> void:
+	pass
+
+
+# A craft of this faction just docked; `seconds` is the Federation rearm +
+# repair time. Return the time to stay docked. Also the place to clear trait
+# state that lasts "until it docks".
+func dock_time(_view, _u, seconds: float) -> float:
+	return seconds
+
+
+# Which ordnance pool weapon `w` draws from: "ammo" / "missile" / "torpedo" /
+# "none". Return "none" to make a weapon fire without consuming anything.
+func shot_ordnance(_view, _u, _w: Dictionary, ordnance: String) -> String:
+	return ordnance
+
+
+# How weapon `w` resolves this shot. Return "cannon" (hitscan), "missile" or
+# "torpedo" (travelling projectile) to reroute it, or "" when the faction has
+# resolved the shot itself (cooldown and ordnance are already spent).
+func shot_kind(_view, _attacker, _w: Dictionary, _target, kind: String) -> String:
+	return kind
+
+
+# ── Render hook ─────────────────────────────────────────────────────────────
+
+# Placeholder silhouette for a hull that has no sprite yet. Draw on `canvas`
+# (a CanvasItem inside its _draw) and return true, or return false to get the
+# Federation blip. `role` is the lower-case visual role ("fighter",
+# "carrier_super", …). Render-only: never read or write sim state here.
+func draw_placeholder(_canvas, _role: String, _pos: Vector2, _facing: float,
+		_col: Color, _carrier_class: int) -> bool:
+	return false

@@ -31,12 +31,30 @@ extends SceneTree
 # hash is then the driver's combined hash (strategic state + every live sector),
 # since each client's root view is a different sector.
 #
+# Faction: each process takes its own from the MPTEST_FACTION environment
+# variable (a tag FED / CAT / LYC / LIT or an id 0-3; unset = Federation), picks
+# it through the lobby path (NetManager.set_faction) before hosting / joining,
+# and checks at the end that its commander booted with it. mp_match_test.sh
+# fans MPTEST_FACTIONS=CAT,LYC out over the processes, host first.
+#
+# AI side faction: the HOST alone reads MPTEST_AI_FACTION (a tag, an id, or
+# RANDOM / unset) and sets it through the lobby path
+# (NetManager.set_ai_side_faction). Every process prints one SIDES line with
+# the two side factions it booted and the setting as it received it;
+# mp_match_test.sh fails the run when a guest's SIDES line differs from the
+# host's. The host also checks that an explicit choice landed on every side
+# with no human.
+#
 # Each side prints a HASH line every HASH_EVERY confirmed ticks. The test passes
 # when the two logs' hash lines are byte-identical for every shared tick — diff
 # them. Each side also prints its own PASS/FAIL for the local invariants it can
 # check alone (connected, match started, ticks advanced).
 
+const Factions = preload("res://scripts/data/Factions.gd")
+
+# Default port. MPTEST_PORT overrides it, so two runs can share a machine.
 const PORT: int = 7799
+var _port: int = PORT
 var RUN_SECONDS: float = 14.0
 # When _role == "join-drop", leave the match this far into the run.
 const DROP_AFTER: float = 6.0
@@ -62,6 +80,9 @@ var _setup_done: bool = false
 var _was_connected: bool = false
 var _mode_arg: String = "1v1"
 var _expect_players: int = 2
+var _faction: int = Factions.DEFAULT
+# Host only: the lobby's AI side faction, from MPTEST_AI_FACTION.
+var _ai_faction: int = Factions.RANDOM
 
 
 func _init() -> void:
@@ -77,19 +98,67 @@ func _init() -> void:
 		_expect_players = maxi(2, int(args[2]))
 	if args.size() > 3:
 		RUN_SECONDS = maxf(4.0, float(args[3]))
-	print("[MPTEST] role=%s port=%d" % [_role, PORT])
+	_faction = _faction_from_env()
+	var port_env: String = OS.get_environment("MPTEST_PORT")
+	if port_env.is_valid_int():
+		_port = int(port_env)
+	print("[MPTEST] role=%s port=%d faction=%s" % [_role, _port, Factions.tag(_faction)])
 
 	var net: Node = root.get_node("NetManager")
 	net.match_started.connect(_on_match_started)
+	# Before host / join, as the lobby screen does: the pick rides in with the
+	# roster entry, ahead of the ready flag.
+	net.set_faction(_faction)
 
 	if _role == "host":
 		var kind: String = net.KIND_CAMPAIGN if _is_campaign() else net.KIND_SKIRMISH
-		net.host_game(PORT, _mode(), "HOST", kind)
+		net.host_game(_port, _mode(), "HOST", kind)
 		if _is_campaign():
 			net.set_bots_per_team(CAMPAIGN_BOTS)
+		_ai_faction = _ai_faction_from_env()
+		net.set_ai_side_faction(_ai_faction)
+		print("[MPTEST] host ai_side_faction=%s" % _choice_tag(_ai_faction))
 	else:
-		net.join_game("127.0.0.1", PORT, "GUEST%d" % (Time.get_ticks_msec() % 1000))
+		net.join_game("127.0.0.1", _port, "GUEST%d" % (Time.get_ticks_msec() % 1000))
 	_setup_done = true
+
+
+# This process's faction from MPTEST_FACTION: a tag or an id, the Federation
+# when unset. An unknown value is a harness failure, not a silent default.
+func _faction_from_env() -> int:
+	var raw: String = OS.get_environment("MPTEST_FACTION").strip_edges().to_upper()
+	if raw.is_empty():
+		return Factions.DEFAULT
+	for id: int in Factions.COUNT:
+		if raw == Factions.tag(id) or raw == str(id):
+			return id
+	_check("MPTEST_FACTION '%s' names a faction" % raw, false)
+	return Factions.DEFAULT
+
+
+# The host's AI side faction from MPTEST_AI_FACTION: a tag or an id; RANDOM
+# when unset or "RANDOM". An unknown value is a harness failure.
+func _ai_faction_from_env() -> int:
+	var raw: String = OS.get_environment("MPTEST_AI_FACTION").strip_edges().to_upper()
+	if raw.is_empty() or raw == "RANDOM":
+		return Factions.RANDOM
+	for id: int in Factions.COUNT:
+		if raw == Factions.tag(id) or raw == str(id):
+			return id
+	_check("MPTEST_AI_FACTION '%s' names a faction or RANDOM" % raw, false)
+	return Factions.RANDOM
+
+
+func _choice_tag(choice: int) -> String:
+	return Factions.tag(choice) if Factions.is_valid(choice) else "RANDOM"
+
+
+# True when no roster entry sits on `side`: its faction is the AI side's.
+func _side_has_no_human(side: int) -> bool:
+	for p: Dictionary in root.get_node("NetManager").players:
+		if int(p["team"]) == side:
+			return false
+	return true
 
 
 func _is_campaign() -> bool:
@@ -120,10 +189,16 @@ func _on_match_started(seed_val: int, players: Array) -> void:
 	root.add_child(_view)
 	var sides: Array = []
 	for p in players:
-		sides.append("%s:T%d" % [String(p["name"]), int(p["team"])])
+		sides.append("%s:T%d:%s" % [String(p["name"]), int(p["team"]),
+			root.get_node("NetManager").entry_faction_tag(p)])
 	print("[MPTEST] view up: units=%d local_team=%d carrier=%d roster=[%s]"
 		% [_view._units.size(), _view._local_team, _view._carrier_id,
 			", ".join(sides)])
+	# Byte-identical on every client or the match is not the same match.
+	var side_f: Array = root.get_node("WarStateManager").side_factions
+	print("[MPTEST] SIDES %s vs %s ai=%s" % [Factions.tag(int(side_f[0])),
+		Factions.tag(int(side_f[1])),
+		_choice_tag(root.get_node("NetManager").ai_side_faction)])
 
 
 func _process(delta: float) -> bool:
@@ -188,6 +263,14 @@ func _report() -> void:
 	_check("view mounted", _view != null)
 	_check("ticks advanced", lk.confirmed_tick > 0)
 	_check("units spawned", _view != null and _view._units.size() > 0)
+	_check("faction %s carried to the local commander" % Factions.tag(_faction),
+		_started and root.get_node("GameManager").faction == _faction)
+	if _role == "host" and _started and Factions.is_valid(_ai_faction):
+		var side_f: Array = root.get_node("WarStateManager").side_factions
+		for side: int in [0, 1]:
+			if _side_has_no_human(side):
+				_check("AI side faction %s is side %d's (no human there)"
+					% [Factions.tag(_ai_faction), side], int(side_f[side]) == _ai_faction)
 	if _view != null and root.get_node("NetManager").is_campaign():
 		_check("campaign: sector instances live",
 			_view._get_driver().instance_count() >= 2)

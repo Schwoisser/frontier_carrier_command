@@ -6,6 +6,9 @@ const Weapons = preload("res://scripts/data/Weapons.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
+const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
+const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
 const TacticalBotControllerScript = preload("res://scripts/sim/TacticalBotController.gd")
 const SectorSimDriverScript = preload("res://scripts/sim/SectorSimDriver.gd")
@@ -404,6 +407,15 @@ class TUnit:
 	# hull (Critical-DEFEND station fortification: 1.0 / 1.3 ≈ 0.77 → +30%
 	# effective hull). Default 1.0 leaves existing units untouched.
 	var hull_damage_mul: float = 1.0
+	# Faction (specs/factions.md §4). `faction` is synchronized state stamped at
+	# spawn. `traits` is the faction's hook handler — null for the Federation, so
+	# a hook call site costs one null check. `fstate` is per-unit trait state
+	# (String key → int / float / bool) and is folded into compute_state_hash.
+	# `cloak_reveal_range` > 0 lets this hull see cloaked enemies inside it.
+	var faction: int = 0
+	var traits: RefCounted = null
+	var fstate: Dictionary = {}
+	var cloak_reveal_range: float = 0.0
 	var speed: float = 60.0
 	var attack_power: float = 0.5
 	var defense: float = 0.30
@@ -732,6 +744,13 @@ var _carrier_id      := -1
 # is the peer_id → carrier-unit-id registry the sim uses when a unit needs ITS
 # OWN carrier (escort slot, RTB, dock, hangar anchor).
 var _carrier_ids: Dictionary = {}   # peer_id (int) -> carrier unit id (int)
+# Factions (other than the Federation) that have spawned a unit in this view,
+# ascending id — the on_tick / on_visibility hook order. Never shrinks: a hook
+# must be a no-op when none of its units is left.
+var _active_factions: Array = []
+# Units spawned with a cloak_reveal_range. 0 (always, for the Federation) skips
+# the reveal pass in _update_visibility.
+var _cloak_revealers: int = 0
 # The side the LOCAL player is on. Drives rendering, fog and HUD only — never
 # sim logic (which must evaluate identically on every client). 0 in single-player
 # and for any team-0 peer; 1 for a PvP opponent's client.
@@ -1746,6 +1765,10 @@ func _sim_step() -> void:
 			unit.speed_mul = 1.0
 			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
 
+	# HOOK on_tick — every faction with a unit in this view, ascending id.
+	for f: int in _active_factions:
+		FactionHulls.handler(f).on_tick(self, delta)
+
 	# Carrier In-System Jump channel / cooldown (Agent #6). Ticked before movement
 	# so a jump that completes this tick teleports BEFORE the fleet steers from
 	# its old position — otherwise the arrival formation inherits a stale heading
@@ -1971,6 +1994,8 @@ func _sim_step() -> void:
 # ---------------------------------------------------------------------------
 
 func _update_visibility() -> void:
+	if _cloak_revealers > 0:
+		_reveal_cloaked()
 	_visible_enemy_ids.clear()
 	_visible_friendly_ids.clear()
 	# Primary target is NOT auto-revealed — players must scout to it like any
@@ -2098,6 +2123,10 @@ func _update_visibility() -> void:
 				if enemy.position.distance_squared_to(pp) <= ping_r2:
 					ping_set[enemy.id] = true
 
+	# HOOK on_visibility — both sets are built; a faction may add or remove ids.
+	for f: int in _active_factions:
+		FactionHulls.handler(f).on_visibility(self)
+
 	# Materialise each side's visible-opponent set as an ARRAY of TUnit, once
 	# per tick. Target pickers run per CRAFT (128 followers in a 4v4), and every
 	# one of them was walking a Dictionary of ids and resolving each id back to
@@ -2131,6 +2160,7 @@ func _update_visibility() -> void:
 					"pos": u.position,
 					"facing": u.facing,
 					"type": u.unit_type,
+					"faction": u.faction,
 					"last_seen": _mission_time,
 				}
 		# Prune entries for dead-or-erased units. Ghosts persist for
@@ -2149,6 +2179,25 @@ func _update_visibility() -> void:
 					mem.erase(id)
 
 	_rebuild_unit_grid()
+
+
+# Cloak reveal (hull data `cloak_reveal_range`). A cloaked unit inside a
+# revealing opponent's range is held decloaked until the next visibility pass,
+# through the same window that firing while cloaked opens — so every cloak
+# check in the sim (fog, target pickers, missile lock) agrees without knowing
+# about factions.
+func _reveal_cloaked() -> void:
+	var hold: float = _mission_time + SIM_DT * 1.5
+	for r: TUnit in _units.values():
+		if r.cloak_reveal_range <= 0.0 or r.hull <= 0.0 or r.docked:
+			continue
+		var r2: float = r.cloak_reveal_range * r.cloak_reveal_range
+		for o: TUnit in _units.values():
+			if o.team == r.team or o.hull <= 0.0 or o.docked \
+					or o.cloak_until <= _mission_time or o.cloak_decloak_until >= hold:
+				continue
+			if o.position.distance_squared_to(r.position) <= r2:
+				o.cloak_decloak_until = hold
 
 
 # Rebuild the per-team spatial hash buckets. Live-and-undocked only — query
@@ -2641,15 +2690,10 @@ func _draw_world() -> void:
 		var ghost_col := Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.45)
 		var ghost_facing: float = float(lk.get("facing", -PI * 0.5))
 		var lk_type: String = lk["type"] as String
-		match lk_type:
-			"carrier":         _blip_enemy_carrier(ghost_sp, ghost_col, ghost_facing)
-			"support_carrier": _blip_support_carrier(ghost_sp, ghost_col, ghost_facing)
-			"cruiser":         _blip_cruiser(ghost_sp, ghost_col, ghost_facing)
-			"destroyer":       _blip_destroyer(ghost_sp, ghost_col, ghost_facing)
-			"frigate":         _blip_frigate(ghost_sp, ghost_col, ghost_facing, false)
-			"FIGHTER", "HEAVY_FIGHTER", "BOMBER":
-				_blip_wing(ghost_sp, ghost_facing, lk_type, ghost_col)
-			_:                 _blip_cruiser(ghost_sp, ghost_col, ghost_facing)
+		# A contact that is not one of the known ghost shapes reads as a cruiser.
+		ShipVisuals.draw_ship(self, int(lk.get("faction", 0)),
+			lk_type if _GHOST_HULL_TYPES.has(lk_type) else "cruiser", 1,
+			ghost_sp, ghost_facing, ghost_col)
 		# §06 F7 — dashed-diamond tracking bracket around ghost
 		var bracket: Array = [
 			Vector2(0, -32), Vector2(32, 0), Vector2(0, 32), Vector2(-32, 0)
@@ -2849,7 +2893,7 @@ func _draw_hud() -> void:
 		var pt: TUnit = _units[_primary_id]
 		var pt_name: String = WarStateManager.sectors[_mission.target_sector_idx].sector_name \
 			if _mission else "TARGET"
-		var ut := pt.unit_type.to_upper() if pt.unit_type != "" else "TARGET"
+		var ut: String = _hull_label(pt) if pt.unit_type != "" else "TARGET"
 		var t_label := "%s · \"%s\"" % [ut, pt_name.to_upper()]
 		draw_string(font, Vector2(target_x, 16), t_label,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DANGER)
@@ -3225,11 +3269,18 @@ func _draw_mp_player_row(font: Font, entry: Dictionary, y: float,
 		stripe = C_FRIENDLY if is_me else C_ALLY
 	draw_rect(Rect2(MP_PANEL_X + 4, y, 3, MP_ROW_H - 6), stripe)
 
+	# Faction tag, then the name. The tag stays dim: colour means side (the
+	# stripe), never faction (specs/factions.md §2).
+	var fac_tag: String = NetManager.entry_faction_tag(entry)
+	draw_string(font, Vector2(MP_PANEL_X + 13, y + 10), fac_tag,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
+	var name_x: float = MP_PANEL_X + 19.0 \
+		+ font.get_string_size(fac_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
 	var name_col: Color = C_DIM if dead else C_TEXT
 	var pname: String = String(entry["name"])
 	if is_me:
 		pname += "  (YOU)"
-	draw_string(font, Vector2(MP_PANEL_X + 13, y + 10), pname,
+	draw_string(font, Vector2(name_x, y + 10), pname,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, name_col)
 
 	if dead:
@@ -3518,7 +3569,8 @@ func _draw_hangar_panel(font: Font) -> void:
 		# Sprite cell — wing blip drawn nose-up (facing = -PI/2)
 		var sprite_center := Vector2(px + 22.0, ry + 20.0)
 		var sprite_col := C_DIM if unit.docked else C_ACCENT
-		_blip_wing(sprite_center, -PI * 0.5, unit.unit_type, sprite_col)
+		ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sprite_center,
+			-PI * 0.5, sprite_col)
 
 		# Bay code + type label (e.g. "B3 Fighter MkII")
 		var wdata: WingData = _wing_data_for(unit)
@@ -5769,6 +5821,7 @@ func _spawn_carrier() -> void:
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = _local_team
+	_stamp_faction(u, GameManager.faction)
 	u.owner_peer_id = GameManager.local_peer_id   # player carrier — controlling peer (0 in SP)
 	u.ai_controlled = false                       # human-commanded, whichever side
 	u.unit_type = "carrier"
@@ -5786,12 +5839,14 @@ func _spawn_carrier() -> void:
 	u.defense = float(c_stats.get("defense", 0.10))
 	u.attack_range = 160.0
 	u.detect_range = 200.0
+	_apply_carrier_faction_stats(u)
 	u.initial_hull = u.hull
 	# One PD-curtain charge per mission. Reset implicitly — fresh TUnit per
 	# spawn means no save/load coupling needed.
 	u.pd_bubble_charges = 1
 	_populate_weapons(u)
 	_units[u.id] = u
+	_faction_spawned(u)
 	_carrier_id = u.id
 	_carrier_ids[u.owner_peer_id] = u.id
 
@@ -5914,6 +5969,7 @@ func _spawn_match_carrier(pid: int, team: int, ps: PlayerState) -> TUnit:
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = team
+	_stamp_faction(u, int(ps.faction))
 	u.owner_peer_id = pid
 	u.ai_controlled = false
 	u.unit_type = "carrier"
@@ -5929,10 +5985,12 @@ func _spawn_match_carrier(pid: int, team: int, ps: PlayerState) -> TUnit:
 	u.defense = float(c_stats.get("defense", 0.10))
 	u.attack_range = 160.0
 	u.detect_range = 200.0
+	_apply_carrier_faction_stats(u)
 	u.initial_hull = u.hull
 	u.pd_bubble_charges = 1
 	_populate_weapons(u)
 	_units[u.id] = u
+	_faction_spawned(u)
 	_carrier_ids[pid] = u.id
 	return u
 
@@ -5956,7 +6014,7 @@ func _spawn_match_wings(pid: int, team: int, ps: PlayerState, carrier: TUnit) ->
 		if not wdata.is_operational():
 			continue
 		var type_key: String = WingData.WingType.keys()[wdata.wing_type]
-		var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
+		var stats: Array = _wing_stats(type_key, wdata.faction)
 		for ci in maxi(1, wdata.craft_count):
 			# _spawn_player_craft reads side / ownership straight off the parent
 			# carrier, so nothing needs stamping afterwards.
@@ -6216,7 +6274,7 @@ func _spawn_wings() -> void:
 		if not wdata.is_operational():
 			continue
 		var type_key: String = WingData.WingType.keys()[wdata.wing_type]
-		var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
+		var stats: Array = _wing_stats(type_key, wdata.faction)
 
 		# Mint one TUnit per surviving craft on the wing roster (small-craft
 		# wings fly as flights of N; capitals are single hulls). Per-craft
@@ -6241,6 +6299,9 @@ func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 	# Side / ownership come from the parent carrier, so one spawn path serves the
 	# local fleet, a teammate's and a PvP opponent's identically (Agent #5).
 	u.team = carrier.team
+	# A wing flies its own faction's hull (stamped on WingData when it was built
+	# or bought) — the armory slots on the WingData index this hardpoint list.
+	_stamp_faction(u, wdata.faction)
 	u.owner_peer_id = carrier.owner_peer_id
 	u.ai_controlled = false
 	u.parent_id = carrier.id
@@ -6286,7 +6347,7 @@ func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 	# ability twice per sortie. Followers init to 0; charges stay with the
 	# original leader (and are gone with it if it dies).
 	_init_ability_charges(u, type_key)
-	var ord: Array = Weapons.WING_ORDNANCE.get(type_key, [0, 0, 0])
+	var ord: Array = FactionHulls.ordnance(u.faction, type_key)
 	u.missiles   = ord[0]; u.max_missiles   = ord[0]
 	u.ammo       = ord[1]; u.max_ammo       = ord[1]
 	u.torpedoes  = ord[2]; u.max_torpedoes  = ord[2]
@@ -6296,6 +6357,7 @@ func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 		_apply_capital_perks(u, wdata)
 	else:
 		_apply_wing_perks(u)
+	_faction_spawned(u)
 	return u
 
 
@@ -6474,10 +6536,12 @@ func _make_aggressive(u: TUnit) -> void:
 
 
 func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
-	var stats: Array = ENEMY_STATS.get(type, ENEMY_STATS["frigate"])
+	var side_f: int = _side_faction(1)
+	var stats: Array = _npc_stats(type, side_f)
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = 1
+	_stamp_faction(u, side_f)
 	u.unit_type = type
 	u.position = pos
 	u.facing = PI
@@ -6503,6 +6567,7 @@ func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit
 	if longest_weapon_range > u.attack_range:
 		u.attack_range = longest_weapon_range
 	_units[u.id] = u
+	_faction_spawned(u)
 	# Carrier-class enemies populate their hangar with docked small-craft wings.
 	if ENEMY_HANGAR_COMPOSITION.has(type):
 		_spawn_enemy_hangar(u, rng)
@@ -6527,7 +6592,11 @@ func _spawn_enemy_hangar(parent: TUnit, rng: RandomNumberGenerator) -> void:
 	var roster: Array = ENEMY_HANGAR_COMPOSITION.get(parent.unit_type, [])
 	var slot := 0
 	for entry in roster:
-		var type_key: String = entry[0]
+		# A faction that lacks the airframe launches its substitute, or nothing
+		# (FactionHulls.SUBSTITUTES). A skipped entry mints no wing and draws no rng.
+		var type_key: String = FactionHulls.substitute_role(parent.faction, String(entry[0]))
+		if type_key == "":
+			continue
 		var count: int       = int(entry[1])
 		for _i in count:
 			# Each roster entry mints one wing — a flight of 5 small craft
@@ -6543,9 +6612,9 @@ func _spawn_enemy_hangar(parent: TUnit, rng: RandomNumberGenerator) -> void:
 # wing_idx, parent_id, and tier-scaled perks.
 func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		rng: RandomNumberGenerator) -> TUnit:
-	var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
+	var stats: Array = _wing_stats(type_key, parent.faction)
 	var craft_n: int = 5   # all enemy small-craft wings fly as flights of 5
-	var ord: Array = Weapons.WING_ORDNANCE.get(type_key, [0, 0, 0])
+	var ord: Array = FactionHulls.ordnance(parent.faction, type_key)
 	var max_craft_f: float = float(maxi(craft_n, 1))
 	var formation_id: int = _enemy_next_wing_idx
 	_enemy_next_wing_idx -= 1
@@ -6557,6 +6626,7 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 	perk_template.is_wing   = true
 	perk_template.team      = 1
 	perk_template.unit_type = type_key
+	_stamp_faction(perk_template, parent.faction)
 	_populate_weapons(perk_template)
 	_apply_enemy_wing_perks(perk_template, rng)
 
@@ -6565,6 +6635,7 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		var u := TUnit.new()
 		u.id = _next_id; _next_id += 1
 		u.team = 1
+		_stamp_faction(u, parent.faction)
 		u.unit_type = type_key
 		u.is_wing = true
 		u.wing_idx = formation_id
@@ -6624,6 +6695,7 @@ func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 			u.turn_rate *= 1.25
 		_units[u.id] = u
 		_register_wing_craft(u)
+		_faction_spawned(u)
 		if ci == 0:
 			leader = u
 	return leader
@@ -7067,7 +7139,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 				hull_sum += c.hull
 			if hull_sum / float(crew.size()) <= PLAYER_WING_RTB_HULL:
 				_assign_order(wing, WingOrder.RECALL)
-				_notif("%s — DAMAGED, RTB" % wing.unit_type.to_upper(), 3.0)
+				_notif("%s — DAMAGED, RTB" % _hull_label(wing), 3.0)
 	match wing.order:
 		WingOrder.ESCORT:
 			var carrier: TUnit = _carrier_for(wing)
@@ -7218,7 +7290,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 				if wing.position.distance_to(carrier.position) < 40.0:
 					var damage := 1.0 - wing.hull
 					wing.docked      = true
-					wing.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+					wing.dock_timer  = _dock_time(wing, damage)
 					wing.dock_total  = wing.dock_timer
 					wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
 					_consume_carrier_ammo_on_dock(wing)
@@ -7823,7 +7895,7 @@ func _enemy_wing_rtb(wing: TUnit, delta: float) -> void:
 	if wing.position.distance_to(parent.position) < 40.0:
 		var damage := 1.0 - wing.hull
 		wing.docked      = true
-		wing.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+		wing.dock_timer  = _dock_time(wing, damage)
 		wing.dock_total  = wing.dock_timer
 		wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
 	else:
@@ -7864,7 +7936,7 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 		if follower.position.distance_to(carrier.position) < 40.0:
 			var damage := 1.0 - follower.hull
 			follower.docked      = true
-			follower.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+			follower.dock_timer  = _dock_time(follower, damage)
 			follower.dock_total  = follower.dock_timer
 			follower.repair_rate = damage / follower.dock_timer if follower.dock_timer > 0.0 else 0.0
 			_consume_carrier_ammo_on_dock(follower)
@@ -7879,7 +7951,7 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 		if follower.position.distance_to(parent.position) < 40.0:
 			var damage := 1.0 - follower.hull
 			follower.docked      = true
-			follower.dock_timer  = REARM_TIME + damage * REPAIR_TIME_SCALE
+			follower.dock_timer  = _dock_time(follower, damage)
 			follower.dock_total  = follower.dock_timer
 			follower.repair_rate = damage / follower.dock_timer if follower.dock_timer > 0.0 else 0.0
 		else:
@@ -8469,7 +8541,10 @@ func _in_arc(facing: float, from_pos: Vector2, target_pos: Vector2,
 
 
 func _weapon_can_fire(unit: TUnit, w: Dictionary) -> bool:
-	match String(w.get("ordnance", "none")):
+	var ord_kind: String = String(w.get("ordnance", "none"))
+	if unit.traits != null:   # HOOK shot_ordnance
+		ord_kind = unit.traits.shot_ordnance(self, unit, w, ord_kind)
+	match ord_kind:
 		"ammo":     return unit.ammo > 0
 		"missile":  return unit.missiles > 0
 		"torpedo":  return unit.torpedoes > 0
@@ -8573,6 +8648,8 @@ func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
 		attacker.cloak_decloak_until = _mission_time + CLOAK_DECLOAK_DURATION
 	# Drain ordnance counter (cannons declare "none" when uncapped, e.g. capitals)
 	var ord_kind: String = String(w.get("ordnance", "none"))
+	if attacker.traits != null:   # HOOK shot_ordnance
+		ord_kind = attacker.traits.shot_ordnance(self, attacker, w, ord_kind)
 	match ord_kind:
 		"ammo":    attacker.ammo = maxi(0, attacker.ammo - 1)
 		"missile": attacker.missiles = maxi(0, attacker.missiles - 1)
@@ -8586,9 +8663,12 @@ func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
 		var lead: TUnit = _wing_leader(attacker.wing_idx, attacker.team)
 		if lead != null and lead.order != WingOrder.RECALL:
 			_assign_order(lead, WingOrder.RECALL)
-			_notif("%s — WINCHESTER, RTB" % attacker.unit_type.to_upper(), 3.0)
+			_notif("%s — WINCHESTER, RTB" % _hull_label(attacker), 3.0)
 	# Branch on weapon kind
-	match String(w["kind"]):
+	var shot: String = String(w["kind"])
+	if attacker.traits != null:   # HOOK shot_kind ("" = the faction resolved it)
+		shot = attacker.traits.shot_kind(self, attacker, w, target, shot)
+	match shot:
 		"cannon":
 			_apply_cannon_damage(attacker, w, target)
 		"missile":
@@ -8644,6 +8724,9 @@ func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit, roll_key: int
 	# so every lockstep peer rolls the same value; preserves the variable-damage feel.
 	var roll: float = SimRand.randf_key(roll_key)
 	var att_roll: float = roll * attacker.attack_power * _skill_mult(attacker) * dmul * bias
+	if attacker.traits != null:   # HOOK outgoing_damage
+		return attacker.traits.outgoing_damage(self, attacker, w, defender,
+			att_roll * DAMAGE_SCALE)
 	return att_roll * DAMAGE_SCALE
 
 
@@ -8662,8 +8745,11 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 	# stat (= evasion) subtracts from base hit chance scaled by EVASION_SCALE,
 	# so small / agile targets are harder to hit and capitals are easy. VETERAN
 	# pilot perk lifts the base. Floor + ceiling preserve residual randomness.
+	var evasion: float = defender.defense
+	if attacker.traits != null:   # HOOK target_evasion
+		evasion = attacker.traits.target_evasion(self, attacker, w, defender, evasion)
 	var hit_chance: float = clampf(
-		CANNON_HIT_BASE + attacker.cannon_hit_bonus - defender.defense * EVASION_SCALE,
+		CANNON_HIT_BASE + attacker.cannon_hit_bonus - evasion * EVASION_SCALE,
 		CANNON_HIT_MIN, CANNON_HIT_MAX
 	)
 	# Deterministic per-shot rolls (multiplayer Phase 1, Agent #3). Key on already-
@@ -8707,7 +8793,10 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		_apply_damage(attacker, defender, dmg)
 
 
-func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
+# `kind` is the weapon kind that landed the hit ("cannon" / "missile" /
+# "torpedo") — read only by the incoming_damage faction hook.
+func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float,
+		kind: String = "cannon") -> void:
 	# HUNTER perk — +30% damage when the target is a capital ship.
 	if attacker.perk_hunter and _is_capital_target(defender):
 		dmg *= 1.30
@@ -8724,6 +8813,8 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 	if defender.is_npc_capital and not _relieve_relief_reached \
 			and _mission and _mission.mission_type == MissionData.MissionType.RELIEVE:
 		dmg *= RELIEVE_PRE_ARRIVAL_DR
+	if defender.traits != null:   # HOOK incoming_damage
+		dmg = defender.traits.incoming_damage(self, attacker, defender, dmg, kind)
 	defender.hull -= dmg
 	if dmg > 0.0:
 		defender.last_damaged_mission_time = _mission_time
@@ -8755,6 +8846,10 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 		defender.hull = 0.0
 		attacker.kills += 1
 		_spawn_explosion(defender)
+		if attacker.traits != null:   # HOOK on_kill
+			attacker.traits.on_kill(self, attacker, defender)
+		if defender.traits != null:   # HOOK on_death
+			defender.traits.on_death(self, defender, attacker)
 		# INTERCEPT: count probes killed forward (deep half of the map) — gates
 		# the tier-3 reinforcement bonus toward forward-deploying, not camping.
 		if defender.team == 1 and _mission \
@@ -8781,6 +8876,8 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float) -> void:
 						and child.hull > 0.0:
 					child.hull = 0.0
 					_spawn_explosion(child)
+					if child.traits != null:   # HOOK on_death
+						child.traits.on_death(self, child, attacker)
 		print("[Tactical] %s destroyed (team %d, primary=%s)" % [
 			defender.unit_type, defender.team,
 			str(defender.is_primary_target)
@@ -8819,7 +8916,7 @@ func _trigger_strike_escape(u: TUnit) -> void:
 	# Re-seed speed from ENEMY_STATS so a previously-anchored REPAIRING primary
 	# can move again. Posture-set fields like strike_jump_out are already
 	# initialised at spawn.
-	var stats: Array = ENEMY_STATS.get(u.unit_type, ENEMY_STATS["cruiser"])
+	var stats: Array = _npc_stats(u.unit_type, u.faction, "cruiser")
 	u.speed = float(stats[0])
 	u.speed_mul = STRIKE_WITHDRAW_SPEED_MUL
 	# Ensure the runner exit point sits dead ahead on the far edge regardless
@@ -9159,7 +9256,8 @@ func _apply_projectile_impact(p: Dictionary, defender: TUnit) -> void:
 		var fake := TUnit.new()
 		fake.attack_power = 1.0
 		fake.team = int(p["team"])
-		_apply_damage(fake, defender, _roll_damage_synthetic(p, defender, dmg_key))
+		_apply_damage(fake, defender, _roll_damage_synthetic(p, defender, dmg_key),
+			String(p["kind"]))
 		return
 	var attacker: TUnit = _units[attacker_id]
 	# Synthesize a weapon dict for the bias/dmul lookup
@@ -9167,10 +9265,11 @@ func _apply_projectile_impact(p: Dictionary, defender: TUnit) -> void:
 		"damage_mul": float(p["damage_mul"]),
 		"bias_capital": float(p["bias_capital"]),
 		"bias_fighter": float(p["bias_fighter"]),
+		"kind": String(p["kind"]),
 	}
 	var dmg := _roll_damage(attacker, fake_w, defender, dmg_key)
 	if dmg > 0.001:
-		_apply_damage(attacker, defender, dmg)
+		_apply_damage(attacker, defender, dmg, String(p["kind"]))
 
 
 func _roll_damage_synthetic(p: Dictionary, defender: TUnit, roll_key: int) -> float:
@@ -9305,10 +9404,92 @@ func _jump_in(pos: Vector2) -> void:
 	_jump_flashes.append({"pos": pos, "ttl": 0.10, "life": 0.10})
 
 
+# ---------------------------------------------------------------------------
+# Factions (specs/factions.md §4 "As built")
+# ---------------------------------------------------------------------------
+
+# Stamp a unit's faction and its hook handler. Call it before _populate_weapons:
+# the hardpoint list is resolved by (faction, hull).
+# Props (transports, depots, the station) set `faction` alone: they carry their
+# side's faction for looks and the state hash, but no trait hook runs for them.
+func _stamp_faction(u: TUnit, faction: int) -> void:
+	u.faction = faction
+	u.traits = FactionHulls.traits(faction)
+
+
+# The faction an NPC unit of `team` flies — its side's, from the war state.
+func _side_faction(team: int) -> int:
+	return WarStateManager.side_faction(team)
+
+
+# Federation WING_STATS line of a wing type, scaled for the faction.
+func _wing_stats(type_key: String, faction: int) -> Array:
+	return FactionHulls.wing_stats(faction, type_key,
+		WING_STATS.get(type_key, WING_STATS["FIGHTER"]))
+
+
+# Federation ENEMY_STATS line of an NPC hull, scaled for the faction.
+func _npc_stats(unit_type: String, faction: int, fallback: String = "frigate") -> Array:
+	return FactionHulls.npc_stats(faction, unit_type,
+		ENEMY_STATS.get(unit_type, ENEMY_STATS[fallback]))
+
+
+# A commander carrier's stats are Federation scalars set at the spawn site;
+# scale them for its faction.
+func _apply_carrier_faction_stats(u: TUnit) -> void:
+	if u.traits == null:
+		return
+	var f: int = u.faction
+	u.speed = FactionHulls.stat(f, "CARRIER", "speed", u.speed)
+	u.accel = FactionHulls.stat(f, "CARRIER", "accel", u.accel)
+	u.turn_rate = FactionHulls.stat(f, "CARRIER", "turn_rate", u.turn_rate)
+	u.attack_power = FactionHulls.stat(f, "CARRIER", "attack_power", u.attack_power)
+	u.defense = FactionHulls.stat(f, "CARRIER", "defense", u.defense)
+	u.attack_range = FactionHulls.stat(f, "CARRIER", "attack_range", u.attack_range)
+	u.detect_range = FactionHulls.stat(f, "CARRIER", "detect_range", u.detect_range)
+
+
+# HOOK on_spawn. Finish a faction unit's spawn — hull points and cloak-reveal
+# range from its hull definition, then the faction's on_spawn. Call it once the
+# unit is fully set up. A Federation unit (traits == null) returns at once.
+func _faction_spawned(u: TUnit) -> void:
+	if u.traits == null:
+		return
+	var role: String = FactionHulls.role_of(u.unit_type)
+	u.hull_damage_mul /= FactionHulls.hull_mul(u.faction, role)
+	u.cloak_reveal_range = FactionHulls.cloak_reveal_range(u.faction, role)
+	if u.cloak_reveal_range > 0.0:
+		_cloak_revealers += 1
+	if not _active_factions.has(u.faction):
+		_active_factions.append(u.faction)
+		_active_factions.sort()
+	u.traits.on_spawn(self, u)
+
+
+# HOOK dock_time. Seconds a craft stays docked to rearm and repair `damage`
+# (0..1 of hull). Its faction may change the time, and is told it docked.
+func _dock_time(u: TUnit, damage: float) -> float:
+	var seconds: float = REARM_TIME + damage * REPAIR_TIME_SCALE
+	if u.traits != null:
+		seconds = u.traits.dock_time(self, u, seconds)
+	return seconds
+
+
+# The hull's type name for a notification or the inspect panel. Federation
+# hulls keep the role key they always showed; other factions show their name.
+func _hull_label(u: TUnit) -> String:
+	if u.traits == null:
+		return u.unit_type.to_upper()
+	var role: String = FactionHulls.role_of(u.unit_type)
+	if role == "":
+		return u.unit_type.to_upper()
+	return Factions.hull_name(u.faction, role).to_upper()
+
+
 # Build a fresh weapons array from Weapons.WEAPONS_TABLE — duplicates the templates
 # so each unit gets its own cooldown state.
-func _make_weapons_for(table_key: String) -> Array:
-	var entries: Array = Weapons.WEAPONS_TABLE.get(table_key, [])
+func _make_weapons_for(table_key: String, faction: int = 0) -> Array:
+	var entries: Array = FactionHulls.weapons(faction, table_key)
 	var result: Array = []
 	for e: Dictionary in entries:
 		var w := e.duplicate()
@@ -9329,19 +9510,21 @@ func _populate_weapons(u: TUnit) -> void:
 	# rather than team. (Agent #5.)
 	var key: String = "PLAYER_CARRIER" if (u.is_carrier and not u.ai_controlled) \
 		else u.unit_type
-	u.weapons = _make_weapons_for(key)
+	u.weapons = _make_weapons_for(key, u.faction)
 	# Apply armory variant overrides for player wings only. Enemy wings use
 	# the same airframes but always fly the stock loadout.
 	var wv: WingData = _wing_data_for(u)
 	if wv != null:
 		_apply_weapon_variants(u, wv)
+	if u.traits != null:
+		u.traits.on_weapons(self, u)
 
 
 # Overlay variant multipliers on each hardpoint. weapon_choices[i] is the
 # variant id chosen for hardpoint i; falls back to the stock variant when
 # the slot is empty / the id no longer exists.
 func _apply_weapon_variants(u: TUnit, wd: WingData) -> void:
-	var slot_classes: Array = Weapons.WING_SLOT_CLASS.get(u.unit_type, [])
+	var slot_classes: Array = FactionHulls.slot_classes(u.faction, u.unit_type)
 	if slot_classes.is_empty():
 		return
 	var choices: Array = wd.weapon_choices
@@ -10971,16 +11154,22 @@ func _draw_unit(unit: TUnit) -> void:
 		# enemy transports (LOGISTIC_STRIKE convoy) render in the enemy palette.
 		# DECOY convoy transports read with a faint/hollow "wrong signature" so a
 		# player can deprioritise them at range instead of wasting a torpedo run.
-		_blip_transport(sp, C_TRANSPORT if unit.team == 0 else C_ENEMY, unit.is_decoy)
+		ShipVisuals.draw_ship(self, unit.faction, "transport", 1, sp, unit.facing,
+			C_TRANSPORT if unit.team == 0 else C_ENEMY, unit.hull,
+			"decoy" if unit.is_decoy else "")
 		return
 	if unit.is_station:
-		_blip_station(sp, col)
+		ShipVisuals.draw_ship(self, unit.faction, "station", 1, sp, unit.facing,
+			col, unit.hull)
 		return
 	if unit.is_escort_target:
-		_blip_transport(sp)   # same visual, friendly colour already correct
+		# same visual, friendly colour already correct
+		ShipVisuals.draw_ship(self, unit.faction, "transport", 1, sp, unit.facing,
+			C_TRANSPORT, unit.hull)
 		return
 	if unit.is_carrier:
-		_blip_player_carrier(sp, col, unit.hull, GameManager.carrier_class, unit.facing)
+		ShipVisuals.draw_ship(self, unit.faction, "CARRIER", GameManager.carrier_class,
+			sp, unit.facing, col, unit.hull)
 		# §11 floating callsign + hull readout above the carrier blip
 		var cls_lbl: String = ["ESCORT", "FLEET", "SUPER"][int(GameManager.carrier_class)]
 		var lbl := "CV · %s · HULL %d%%" % [cls_lbl, int(round(unit.hull * 100.0))]
@@ -10989,24 +11178,51 @@ func _draw_unit(unit: TUnit) -> void:
 			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.85))
 	elif unit.team == 1 or unit.is_npc_capital:
 		if unit.is_wing:
-			# Enemy small craft fly the same airframes as player wings — render
-			# with C_ENEMY palette via the existing _blip_wing dispatch.
-			_blip_wing(sp, unit.facing, unit.unit_type, col)
+			# Enemy small craft fly the same airframes as player wings — same
+			# hull key, drawn in the enemy palette.
+			ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sp,
+				unit.facing, col, unit.hull)
 		else:
-			match unit.unit_type:
-				"carrier":         _blip_enemy_carrier(sp, col, unit.facing)
-				"support_carrier": _blip_support_carrier(sp, col, unit.facing)
-				"cruiser":         _blip_cruiser(sp, col, unit.facing)
-				"destroyer":       _blip_destroyer(sp, col, unit.facing)
-				"frigate":         _blip_frigate(sp, col, unit.facing, unit.is_stealth)
-				_:                 _blip_cruiser(sp, col, unit.facing)
+			# An NPC hull with no shape of its own reads as a cruiser.
+			ShipVisuals.draw_ship(self, unit.faction,
+				unit.unit_type if _NPC_HULL_TYPES.has(unit.unit_type) else "cruiser",
+				1, sp, unit.facing, col, unit.hull,
+				"stealth" if unit.is_stealth else "")
 	else:
-		_blip_wing(sp, unit.facing, unit.unit_type, col)
+		ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sp,
+			unit.facing, col, unit.hull)
 
 	# Dead unit mark
 	if unit.hull <= 0.0:
 		draw_line(sp + Vector2(-7, -7), sp + Vector2(7,  7), C_DIM, 1.5)
 		draw_line(sp + Vector2( 7, -7), sp + Vector2(-7, 7), C_DIM, 1.5)
+
+
+# NPC hull unit types that have a blip of their own, and the contact types a
+# fog-of-war ghost can show.
+const _NPC_HULL_TYPES: Array = [
+	"carrier", "support_carrier", "cruiser", "destroyer", "frigate"]
+const _GHOST_HULL_TYPES: Array = [
+	"carrier", "support_carrier", "cruiser", "destroyer", "frigate",
+	"FIGHTER", "HEAVY_FIGHTER", "BOMBER"]
+
+
+# The procedural Federation blip for a hull — the last step of
+# ShipVisuals.draw_ship (scripts/render/ShipVisuals.gd), which is the one entry
+# point every ship is drawn through. Never call a _blip_* ship function from a
+# draw site; add or swap a look in ShipVisuals instead.
+func _draw_federation_ship(unit_type: String, carrier_class: int, pos: Vector2,
+		facing: float, col: Color, hull: float, variant: String) -> void:
+	match unit_type:
+		"CARRIER":         _blip_player_carrier(pos, col, hull, carrier_class, facing)
+		"transport":       _blip_transport(pos, col, variant == "decoy")
+		"station":         _blip_station(pos, col)
+		"carrier":         _blip_enemy_carrier(pos, col, facing)
+		"support_carrier": _blip_support_carrier(pos, col, facing)
+		"cruiser":         _blip_cruiser(pos, col, facing)
+		"destroyer":       _blip_destroyer(pos, col, facing)
+		"frigate":         _blip_frigate(pos, col, facing, variant == "stealth")
+		_:                 _blip_wing(pos, facing, unit_type, col)
 
 
 # Wing blip shapes
@@ -11577,7 +11793,7 @@ func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
 	var ty  := clampf(sp.y - 54.0, 4.0, 660.0)
 	var accent: Color = _side_color(unit)
 
-	var type_lbl: String = unit.unit_type.to_upper()
+	var type_lbl: String = _hull_label(unit)
 	var hull_pct := int(unit.hull * 100.0)
 	var role_lbl: String
 	match unit.unit_type:
@@ -11887,7 +12103,7 @@ func _draw_rosette(font: Font, wing: TUnit) -> void:
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 	draw_string(font, c + Vector2(-bay_size.x * 0.5, -2),
 		bay_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
-	var cls_lbl := wing.unit_type.to_upper()
+	var cls_lbl: String = _hull_label(wing)
 	var cls_size := font.get_string_size(cls_lbl,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
 	draw_string(font, c + Vector2(-cls_size.x * 0.5, 12),
@@ -12101,6 +12317,7 @@ func _call_resupply(pid: int = GameManager.local_peer_id) -> void:
 	var t := TUnit.new()
 	t.id = _next_id; _next_id += 1
 	t.team = owner_carrier.team if owner_carrier != null else 0
+	t.faction = owner_carrier.faction if owner_carrier != null else 0
 	t.owner_peer_id = pid
 	t.unit_type = "transport"
 	t.position = spawn_pos
@@ -12270,6 +12487,33 @@ func compute_state_hash() -> int:
 			int(round(u.insys_jump_remaining * 100.0)),
 			int(round(u.insys_jump_cooldown * 100.0)),
 		])
+		# Faction and per-unit trait state. Folded only when there is any, so an
+		# all-Federation game hashes exactly as it did before factions existed.
+		if u.faction != 0 or not u.fstate.is_empty():
+			h = SimRand.mix([h, u.faction, _fstate_hash(u.fstate)])
+	return h
+
+
+# Order-independent-by-construction fold of a unit's trait state: keys sorted,
+# floats quantized to 1/1000 like the rest of the state hash.
+func _fstate_hash(fstate: Dictionary) -> int:
+	if fstate.is_empty():
+		return 0
+	var keys: Array = fstate.keys()
+	keys.sort()
+	var h: int = keys.size()
+	for k in keys:
+		var v: Variant = fstate[k]
+		var q: int = 0
+		if v is bool:
+			q = 1 if v else 0
+		elif v is int:
+			q = v
+		elif v is float:
+			q = int(round(float(v) * 1000.0))
+		else:
+			q = String(str(v)).hash()
+		h = SimRand.mix([h, String(k).hash(), q])
 	return h
 
 
@@ -13370,7 +13614,7 @@ func _commander_carrier(pid: int) -> TUnit:
 func _spawn_wing_craft_for_loadout(wing_idx: int, wdata: WingData,
 		start_docked: bool, carrier: TUnit) -> void:
 	var type_key: String = WingData.WingType.keys()[wdata.wing_type]
-	var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
+	var stats: Array = _wing_stats(type_key, wdata.faction)
 	wdata.mission_iron_gut_used = false
 	var craft_n: int = maxi(1, wdata.craft_count)
 	for ci in craft_n:
@@ -14067,6 +14311,7 @@ func _spawn_defend() -> void:
 	var st := TUnit.new()
 	st.id = _next_id; _next_id += 1
 	st.team = 0
+	st.faction = _side_faction(0)
 	st.unit_type = "station"
 	st.is_station = true
 	st.position = center
@@ -14101,6 +14346,7 @@ func _spawn_defend() -> void:
 		var d := TUnit.new()
 		d.id = _next_id; _next_id += 1
 		d.team = 0
+		d.faction = _side_faction(0)
 		d.unit_type = "transport"
 		d.is_escort_target = true
 		d.position = dpos
@@ -14613,10 +14859,12 @@ func _spawn_relieve() -> void:
 func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
 	# Mirrors _new_enemy but team 0 with is_npc_capital = true. Same stat table
 	# (ENEMY_STATS) — capital ships of either side share the same tuning.
-	var stats: Array = ENEMY_STATS.get(type, ENEMY_STATS["frigate"])
+	var side_f: int = _side_faction(0)
+	var stats: Array = _npc_stats(type, side_f)
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
 	u.team = 0
+	_stamp_faction(u, side_f)
 	u.unit_type = type
 	u.is_npc_capital = true
 	u.position = pos
@@ -14641,6 +14889,7 @@ func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -
 	if longest_weapon_range > u.attack_range:
 		u.attack_range = longest_weapon_range
 	_units[u.id] = u
+	_faction_spawned(u)
 	return u
 
 
@@ -14665,6 +14914,7 @@ func _spawn_escort(is_resupply: bool) -> void:
 	var et := TUnit.new()
 	et.id = _next_id; _next_id += 1
 	et.team = 0
+	et.faction = _side_faction(0)
 	et.unit_type = "transport"
 	et.is_escort_target = true
 	et.position = start_pos
@@ -14729,6 +14979,7 @@ func _spawn_escort_resupply() -> void:
 		var t := TUnit.new()
 		t.id = _next_id; _next_id += 1
 		t.team = 0
+		t.faction = _side_faction(0)
 		t.unit_type = "transport"
 		t.is_escort_target = true
 		t.position = pos
@@ -14903,6 +15154,7 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 		var u := TUnit.new()
 		u.id = _next_id; _next_id += 1
 		u.team = 1
+		u.faction = _side_faction(1)
 		u.unit_type = "transport"
 		u.position = pos
 		u.destination = exit

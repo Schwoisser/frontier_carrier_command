@@ -3,6 +3,11 @@ extends "res://tests/TestBase.gd"
 # Multi-commander match-setup boot (M1). Asserts start_multi_commander_campaign
 # maps the shared seat array onto the PlayerState registry correctly, places each
 # commander on a side-appropriate sector, and is deterministic for a fixed seed.
+# Also the single-player setup screen's seat array (MatchSetup.build_seats) and
+# the factions it carries into the registry and the war state (specs/factions.md §3).
+
+const MatchSetup = preload("res://scripts/ui/MatchSetup.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
 
 const SEED := 12345
 const SECTORS := 18
@@ -17,6 +22,10 @@ func run() -> void:
 	_test_distinct_rosters()
 	_test_deterministic_placement()
 	_test_local_human_mirrors_flat_fields()
+	_test_setup_seats_carry_factions()
+	_test_setup_random_enemy_faction()
+	_test_seats_without_faction_are_federation()
+	WarStateManager.side_factions = [Factions.DEFAULT, Factions.DEFAULT]
 
 
 func _make_gm() -> Node:
@@ -114,4 +123,92 @@ func _test_local_human_mirrors_flat_fields() -> void:
 		gm.wings.size(), human.wings.size())
 	eq("WarStateManager occupied sector mirrors local human",
 		WarStateManager.current_sector_idx, gm.current_sector_idx)
+	gm.free()
+
+
+# ── Factions ────────────────────────────────────────────────────────────────
+
+# The setup screen's seats: the human's pick on the human and on friendly bots,
+# the enemy pick on every enemy bot — and the same ids on the registry, the
+# flat local field and the war state once the campaign boots.
+func _test_setup_seats_carry_factions() -> void:
+	var cat: int = Factions.Id.CAVE_CATS
+	var lyc: int = Factions.Id.LYCEUM
+	var seats: Array = MatchSetup.build_seats(1, 2, cat, lyc, SEED)
+	eq("1 human + 1 friendly bot + 2 enemy bots", seats.size(), 4)
+	eq("human seat is the local commander", int(seats[0]["peer_id"]), 0)
+	ok("human seat is not a bot", not bool(seats[0]["is_bot"]))
+	var sides_ok := true
+	var factions_ok := true
+	for seat: Dictionary in seats:
+		var want: int = cat if int(seat["side"]) == 0 else lyc
+		factions_ok = factions_ok and int(seat["faction"]) == want
+		sides_ok = sides_ok and int(seat["team"]) == int(seat["side"])
+	ok("friendly seats carry the player's faction, enemy seats the enemy's", factions_ok)
+	ok("every seat's team is its side", sides_ok)
+	eq("seat order: friendly seats first", [int(seats[1]["side"]), int(seats[2]["side"])], [0, 1])
+
+	var gm: Node = _make_gm()
+	gm.local_peer_id = 0
+	gm.start_multi_commander_campaign(SECTORS, SEED, seats)
+	var registry_ok := true
+	for seat: Dictionary in seats:
+		var ps: PlayerState = gm.player(int(seat["peer_id"]))
+		registry_ok = registry_ok and ps.faction == int(seat["faction"])
+	ok("every PlayerState carries its seat's faction", registry_ok)
+	eq("local commander's flat faction", gm.faction, cat)
+	eq("side factions are [player, enemy]", WarStateManager.side_factions, [cat, lyc])
+	gm.free()
+
+	# A mirror match is a legal explicit pick.
+	var mirror: Array = MatchSetup.build_seats(0, 1, lyc, lyc, SEED)
+	eq("explicit mirror match keeps the enemy on the picked faction",
+		int(mirror[1]["faction"]), lyc)
+	# A faction id nothing defines cannot reach a seat.
+	eq("an unknown player faction seats as Federation",
+		int(MatchSetup.build_seats(0, 1, 99, lyc, SEED)[0]["faction"]), Factions.DEFAULT)
+
+
+# Enemy on RANDOM: one faction for the whole enemy side, taken from the seed,
+# never the player's, and never the RANDOM sentinel itself.
+func _test_setup_random_enemy_faction() -> void:
+	for player: int in Factions.COUNT:
+		var seats: Array = MatchSetup.build_seats(0, 3, player, Factions.RANDOM, SEED)
+		var again: Array = MatchSetup.build_seats(0, 3, player, Factions.RANDOM, SEED)
+		var tag: String = Factions.tag(player)
+		eq("RANDOM enemy vs %s: same seed, same seats" % tag, again, seats)
+		var enemy: int = int(seats[1]["faction"])
+		ok("RANDOM enemy vs %s is a real faction" % tag, Factions.is_valid(enemy))
+		ok("RANDOM enemy vs %s is not the player's faction" % tag, enemy != player)
+		ok("RANDOM enemy vs %s: every enemy bot flies it" % tag,
+			int(seats[2]["faction"]) == enemy and int(seats[3]["faction"]) == enemy)
+		var seen: Dictionary = {}
+		for seed_val: int in range(1, 201):
+			seen[int(MatchSetup.build_seats(0, 1, player, Factions.RANDOM, seed_val)[1]["faction"])] = true
+		ok("RANDOM enemy vs %s is never the player's over 200 seeds" % tag,
+			not seen.has(player))
+		eq("RANDOM enemy vs %s covers the other three" % tag, seen.size(), Factions.COUNT - 1)
+
+	var gm: Node = _make_gm()
+	gm.local_peer_id = 0
+	var seats: Array = MatchSetup.build_seats(1, 1, Factions.Id.LITANY, Factions.RANDOM, SEED)
+	gm.start_multi_commander_campaign(SECTORS, SEED, seats)
+	eq("RANDOM enemy reaches side_factions as a real id",
+		WarStateManager.side_factions,
+		[Factions.Id.LITANY, Factions.seeded_pick(SEED, 1, Factions.Id.LITANY)])
+	gm.free()
+
+
+# A seat array from before factions existed boots an all-Federation campaign.
+func _test_seats_without_faction_are_federation() -> void:
+	var gm: Node = _make_gm()
+	gm.local_peer_id = 0
+	gm.start_multi_commander_campaign(SECTORS, SEED, _seats())
+	var all_fed := true
+	for ps in gm.commanders():
+		all_fed = all_fed and ps.faction == Factions.DEFAULT
+	ok("seats without a faction key: every commander is Federation", all_fed)
+	eq("seats without a faction key: local faction", gm.faction, Factions.DEFAULT)
+	eq("seats without a faction key: both sides Federation",
+		WarStateManager.side_factions, [Factions.DEFAULT, Factions.DEFAULT])
 	gm.free()

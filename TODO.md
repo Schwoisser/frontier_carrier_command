@@ -110,17 +110,25 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       hash logs now.
 
 - [ ] **Four factions (spec `specs/factions.md`).** Federation (today's fleet), Cave
-      Cats, Lyceum, Litany — each with its own hulls, traits and blips, playable in
-      SP and MP. Contract landed 2026-12-04 (`scripts/data/Factions.gd`,
-      `PlayerState.faction`, `WarStateManager.side_factions`). Packages F0a/F0b
-      (foundation, faction choice) → F1–F3 (one per new faction) → F4 (balance duel
-      tool, AbstractCombat weights).
+      Cats, Lyceum, Litany — each with its own hulls and traits, playable in SP and MP.
+      Done 2026-12-04: contract, F0a (sim foundation: `FactionHulls`, trait hooks,
+      `ShipVisuals` draw entry point, save v12) and F0b (faction pickers in the main
+      menu, match setup and lobby; host-only AI SIDE FACTION). The three non-Federation
+      packages are stubs that fly Federation hulls. Next: F1 Cave Cats, F2 Lyceum,
+      F3 Litany, then F4 (balance duel tool, AbstractCombat weights).
+- [ ] **Faction pickers never seen on screen.** Built headless. Check the main-menu
+      faction panels, the match-setup row and the lobby column for overlap. The lobby
+      connection row measured about 1412 px in a 1280 px window (already so before
+      factions), so its right-hand controls are probably cut off.
+- [ ] **Other commanders' carrier class is drawn as the local one.** `_draw_unit`
+      passes `GameManager.carrier_class` for every commander carrier (older than
+      factions; matters once carrier sprites differ by class).
 
 - [ ] **Sprite rework (spec `specs/sprite-assets.md`).** Ships move from procedural
       blips to PNG sprites under `assets/sprites/`. Asset list + art brief written
       2026-12-04 (35 ship sprites in group A, 21 variants / neutral hulls in B,
-      projectiles and effects in C). Nothing generated yet. Needs: the sprite renderer
-      behind the `(faction, role)` draw entry point, the game-drawn side marker, a
+      projectiles and effects in C). Nothing generated yet. Needs: the texture draw
+      step in `ShipVisuals.draw_ship` (key lookup and fallbacks exist), the game-drawn side marker, a
       data table for draw sizes, and a brief for group D (backgrounds, HUD, icons).
 
 ## Open design question

@@ -36,6 +36,7 @@ var faction: int = 0
 # is 0 and nothing changes.
 const PlayerStateScript = preload("res://scripts/net/PlayerState.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
+const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 
 var local_peer_id: int = 0
 var players: Dictionary = {}   # peer_id (int) -> PlayerState
@@ -345,7 +346,7 @@ func start_multi_commander_campaign(sector_count: int, seed_val: int, seats: Arr
 		# Each commander flies a distinct-but-deterministic starting roster. Salt
 		# the per-campaign seed with the (virtual) peer_id so every roster differs
 		# yet replays identically across clients.
-		ps.wings = _build_starting_wings(seed_val ^ pid)
+		ps.wings = _build_starting_wings(seed_val ^ pid, ps.faction)
 		_assign_default_loadout(ps)
 
 		# Deterministic starting-sector pick: anchor for the first commander on a
@@ -810,14 +811,37 @@ func print_roster() -> void:
 # ---------------------------------------------------------------------------
 
 func _generate_starting_wings(seed_val: int) -> void:
-	wings = _build_starting_wings(seed_val)
+	wings = _build_starting_wings(seed_val, faction)
 
 
 # Build a fresh starting wing roster seeded from seed_val and return it, without
 # touching the flat `wings` field. Factored out of _generate_starting_wings so
 # the multi-commander boot can mint a distinct roster per commander (salting the
 # seed with the commander's peer_id) into a PlayerState.
-func _build_starting_wings(seed_val: int) -> Array:
+# The fixed starting roster, as the faction can field it (specs/factions.md §2:
+# a missing role is a gap). Federation composition for an Escort Carrier's six
+# bays — 2× Fighter (1 bay each), 1× Heavy Fighter (2), 1× Bomber (2) — with
+# every role the faction lacks replaced by FactionHulls.substitute_role (a
+# faction with no bomber starts with a second heavy fighter), or dropped when
+# it has no substitute either. Shared by the campaign and the skirmish roster.
+const STARTING_LOADOUT: Array = [
+	WingData.WingType.FIGHTER,
+	WingData.WingType.FIGHTER,
+	WingData.WingType.HEAVY_FIGHTER,
+	WingData.WingType.BOMBER,
+]
+
+func starting_loadout(wing_faction: int) -> Array:
+	var out: Array = []
+	for wtype: int in STARTING_LOADOUT:
+		var role: String = FactionHulls.substitute_role(
+			wing_faction, String(WingData.WingType.keys()[wtype]))
+		if role != "":
+			out.append(int(WingData.WingType[role]))
+	return out
+
+
+func _build_starting_wings(seed_val: int, wing_faction: int = 0) -> Array:
 	var out: Array = []
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val ^ 0xDEADBEEF
@@ -825,21 +849,13 @@ func _build_starting_wings(seed_val: int) -> Array:
 	var used_callsigns: Dictionary = {}
 	var used_names: Dictionary = {}
 
-	# Default starting loadout for an Escort Carrier (6 bays):
-	#   2× Fighter (1 bay each) = 2 bays
-	#   1× Heavy Fighter (2 bays) = 2 bays
-	#   1× Bomber (2 bays) = 2 bays
-	var loadout := [
-		WingData.WingType.FIGHTER,
-		WingData.WingType.FIGHTER,
-		WingData.WingType.HEAVY_FIGHTER,
-		WingData.WingType.BOMBER,
-	]
+	var loadout: Array = starting_loadout(wing_faction)
 
 	var bay_cursor := 0
 	for wtype in loadout:
 		var w := WingData.new()
 		w.wing_type = wtype
+		w.faction   = wing_faction
 		w.bay_index = bay_cursor
 		bay_cursor += WingData.BAY_SLOTS[wtype]
 
@@ -891,24 +907,20 @@ func _assign_default_loadout(ps: PlayerState) -> void:
 # untouched) — only skirmish normalises.
 const SKIRMISH_PILOT_SKILL: int = 3
 
-func generate_skirmish_roster(seed_val: int, slot: int) -> Array:
+func generate_skirmish_roster(seed_val: int, slot: int, wing_faction: int = 0) -> Array:
 	var rng := RandomNumberGenerator.new()
 	# Distinct per slot so names differ; derived from the shared match seed so
 	# every client generates the identical roster for every slot.
 	rng.seed = seed_val ^ 0xDEADBEEF ^ (slot * 0x9E3779B9)
 	var used_callsigns: Dictionary = {}
 	var used_names: Dictionary = {}
-	var loadout := [
-		WingData.WingType.FIGHTER,
-		WingData.WingType.FIGHTER,
-		WingData.WingType.HEAVY_FIGHTER,
-		WingData.WingType.BOMBER,
-	]
+	var loadout: Array = starting_loadout(wing_faction)
 	var out: Array = []
 	var bay_cursor := 0
 	for wtype in loadout:
 		var w := WingData.new()
 		w.wing_type = wtype
+		w.faction   = wing_faction
 		w.bay_index = bay_cursor
 		bay_cursor += WingData.BAY_SLOTS[wtype]
 		var fixed: int = WingData.FIXED_CRAFT[wtype]
@@ -933,7 +945,8 @@ func init_skirmish_players(seed_val: int, roster: Array) -> void:
 		ps.team          = int(entry["team"])
 		ps.display_name  = String(entry["name"])
 		ps.reset_defaults()
-		ps.wings         = generate_skirmish_roster(seed_val, slot)
+		ps.faction       = int(entry.get("faction", 0))
+		ps.wings         = generate_skirmish_roster(seed_val, slot, ps.faction)
 		ps.owned_mods    = []
 		ps.owned_variants = {}
 		# Everything the player owns deploys — a skirmish has no pre-match

@@ -108,6 +108,15 @@ const PRODUCTION_ORDER: Array = [
 ]
 
 
+
+# Faction of a side's NPC fleets (garrisons, mission fleets, allied capitals,
+# enemy carriers and their hangar wings). Federation for anything out of range,
+# so an old save or a half-initialised test never crashes a spawn.
+func side_faction(side: int) -> int:
+	if side < 0 or side >= side_factions.size():
+		return 0
+	return int(side_factions[side])
+
 func start_campaign(size: int, seed_val: int) -> void:
 	campaign_size = size
 	campaign_seed = seed_val

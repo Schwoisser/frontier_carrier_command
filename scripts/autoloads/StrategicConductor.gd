@@ -172,6 +172,7 @@ func _spec_for(idx: int, here: Array):
 		cs.is_bot = bool(ps.is_bot)
 		cs.is_local_human = (not bool(ps.is_bot)) and int(ps.peer_id) == int(GameManager.local_peer_id)
 		cs.display_name = String(ps.display_name)
+		cs.faction = int(ps.faction)
 		cs.carrier_class = int(ps.carrier_class)
 		cs.carrier_hull_pct = float(ps.carrier_hull_pct)
 		cs.wings = ps.wings
@@ -194,6 +195,8 @@ func _spec_for(idx: int, here: Array):
 	ff.team = 0; ff.composition = s.friendly_fleet.duplicate(); ff.anchor = idx
 	var ef = BattleSpecScript.FleetSpec.new()
 	ef.team = 1; ef.composition = s.enemy_fleet.duplicate(); ef.anchor = idx
+	ff.faction = WarStateManager.side_faction(0)
+	ef.faction = WarStateManager.side_faction(1)
 	spec.npc_fleets = [ff, ef]
 	return spec
 

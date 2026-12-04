@@ -12,6 +12,11 @@ extends Control
 # reserved virtual range (NetManager.BOT_PEER_BASE + index) the MP lobby uses, so
 # the seat-array shape is identical across both entry paths.
 #
+# Factions (specs/factions.md §3): the human picks their own; friendly bots fly
+# it too (their side's first human). The enemy side has no human, so it gets its
+# own picker — a fixed faction, or RANDOM: a pick from the campaign seed that is
+# never the player's faction. Every seat carries the result in its `faction` key.
+#
 # UI chrome only — plain Control nodes (like LobbyScreen), not the tactical draw
 # layer. The radar palette is loosely mirrored; the node tree is built in code so
 # the .tscn stays a thin root-Control stub.
@@ -33,12 +38,23 @@ const SIZE_LABELS := ["SMALL (18)", "MEDIUM (35)", "LARGE (55)"]
 const MAX_BOTS_PER_SIDE := 7   # 1 human + up to 7 bots fits an 8-commander side
 
 const BotPeerBase := preload("res://scripts/net/NetManager.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
+const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
+
+# Enemy-faction picker entries, index-aligned with the OptionButton: RANDOM
+# first (the default), then the four factions in id order.
+const ENEMY_CHOICES: Array[int] = [Factions.RANDOM, Factions.Id.FEDERATION,
+	Factions.Id.CAVE_CATS, Factions.Id.LYCEUM, Factions.Id.LITANY]
 
 var _size_pick: OptionButton
 var _seed_edit: LineEdit
 var _friendly_lbl: Label
 var _enemy_lbl: Label
 var _summary_lbl: Label
+var _player_faction_pick: OptionButton
+var _enemy_faction_pick: OptionButton
+var _player_faction_info: Label
+var _enemy_faction_info: Label
 
 # Local human is always 1 friendly commander; these are the BOT counts per side.
 var _friendly_bots: int = 0
@@ -95,12 +111,25 @@ func _build_ui() -> void:
 	# ── Friendly side: 1 human + bots ──
 	root.add_child(_make_section("FRIENDLY SIDE  (YOUR SIDE)"))
 	_friendly_lbl = _make_label("")
-	root.add_child(_build_bot_stepper(_friendly_lbl, _on_friendly_step))
+	_player_faction_pick = _make_faction_pick(false)
+	root.add_child(_build_side_row("YOUR FACTION", _player_faction_pick,
+		_friendly_lbl, _on_friendly_step))
 
 	# ── Enemy side: bots only ──
 	root.add_child(_make_section("ENEMY SIDE"))
 	_enemy_lbl = _make_label("")
-	root.add_child(_build_bot_stepper(_enemy_lbl, _on_enemy_step))
+	_enemy_faction_pick = _make_faction_pick(true)
+	root.add_child(_build_side_row("ENEMY FACTION", _enemy_faction_pick,
+		_enemy_lbl, _on_enemy_step))
+
+	# ── Faction briefs: yours on the left, the enemy's on the right ──
+	var briefs := HBoxContainer.new()
+	briefs.add_theme_constant_override("separation", 16)
+	root.add_child(briefs)
+	_player_faction_info = _make_faction_info()
+	briefs.add_child(_wrap_panel(_player_faction_info))
+	_enemy_faction_info = _make_faction_info()
+	briefs.add_child(_wrap_panel(_enemy_faction_info))
 
 	# ── Summary ──
 	_summary_lbl = _make_label("")
@@ -123,11 +152,21 @@ func _build_ui() -> void:
 	actions.add_child(back_btn)
 
 
-func _build_bot_stepper(value_lbl: Label, step_cb: Callable) -> HBoxContainer:
+# One side's row: its faction picker, then the bot-count stepper.
+func _build_side_row(faction_caption: String, faction_pick: OptionButton,
+		value_lbl: Label, step_cb: Callable) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 
-	row.add_child(_make_label("BOTS"))
+	var caption := _make_label(faction_caption)
+	caption.custom_minimum_size = Vector2(130, 32)
+	row.add_child(caption)
+	row.add_child(faction_pick)
+
+	var bots_caption := _make_label("BOTS")
+	bots_caption.custom_minimum_size = Vector2(70, 32)
+	bots_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(bots_caption)
 
 	var minus := _make_button("−")
 	minus.custom_minimum_size = Vector2(40, 32)
@@ -177,6 +216,36 @@ func _make_button(text: String) -> Button:
 	return b
 
 
+# Faction picker. `with_random` puts RANDOM first (the enemy picker, whose
+# entries line up with ENEMY_CHOICES); without it the index IS the faction id.
+func _make_faction_pick(with_random: bool) -> OptionButton:
+	var pick := OptionButton.new()
+	if with_random:
+		pick.add_item(FactionBrief.RANDOM_NAME)
+	for id: int in Factions.COUNT:
+		pick.add_item(FactionBrief.title(id))
+	pick.selected = 0
+	pick.custom_minimum_size = Vector2(220, 32)
+	pick.item_selected.connect(func(_i: int) -> void: _refresh())
+	return pick
+
+
+func _make_faction_info() -> Label:
+	var l := Label.new()
+	l.add_theme_font_size_override("font_size", 12)
+	l.add_theme_color_override("font_color", C_TEXT)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(520, 224)
+	l.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	return l
+
+
+func _wrap_panel(content: Control) -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.add_child(content)
+	return panel
+
+
 # ── Handlers ───────────────────────────────────────────────────────────────────
 func _on_friendly_step(delta: int) -> void:
 	_friendly_bots = clampi(_friendly_bots + delta, 0, MAX_BOTS_PER_SIDE)
@@ -209,7 +278,8 @@ func _on_start() -> void:
 	GameManager.players.clear()
 	var sector_count: int = SIZES[_size_pick.selected]
 	var seed_val: int = _read_seed()
-	var seats := _build_seats()
+	var seats: Array = build_seats(_friendly_bots, _enemy_bots,
+		_player_faction(), _enemy_choice(), seed_val)
 	GameManager.start_multi_commander_campaign(sector_count, seed_val, seats)
 	get_node("/root/Main").go_to(GameManager.State.TACTICAL)
 
@@ -218,7 +288,17 @@ func _on_start() -> void:
 # Build the shared seat array: one local human friendly commander (peer_id 0),
 # then friendly bots, then enemy bots. Bot ids use the reserved virtual range so
 # the shape matches the MP lobby's _finalize_seats output.
-func _build_seats() -> Array:
+#
+# Factions follow the lobby's rule (NetManager.side_factions_of): friendly bots
+# fly the human's faction; the human-less enemy side flies `enemy_choice`, or on
+# Factions.RANDOM a pick from `seed_val` that is never the player's faction.
+# Static on its inputs so tests can build seats without the screen.
+static func build_seats(friendly_bots: int, enemy_bots: int, player_faction: int,
+		enemy_choice: int, seed_val: int) -> Array:
+	var friendly_faction: int = player_faction if Factions.is_valid(player_faction) \
+		else Factions.DEFAULT
+	var enemy_faction: int = Factions.resolve_choice(enemy_choice, seed_val, 1,
+		friendly_faction)
 	var out: Array = []
 	out.append({
 		"peer_id": 0,
@@ -226,33 +306,50 @@ func _build_seats() -> Array:
 		"team": 0,
 		"is_bot": false,
 		"name": "COMMANDER",
+		"faction": friendly_faction,
 	})
 	var bot_idx := 0
-	for _i in _friendly_bots:
-		out.append(_bot_seat(0, bot_idx))
+	for _i in friendly_bots:
+		out.append(_bot_seat(0, bot_idx, friendly_faction))
 		bot_idx += 1
-	for _i in _enemy_bots:
-		out.append(_bot_seat(1, bot_idx))
+	for _i in enemy_bots:
+		out.append(_bot_seat(1, bot_idx, enemy_faction))
 		bot_idx += 1
 	return out
 
 
-func _bot_seat(side: int, bot_idx: int) -> Dictionary:
+static func _bot_seat(side: int, bot_idx: int, faction: int) -> Dictionary:
 	return {
 		"peer_id": BotPeerBase.BOT_PEER_BASE + bot_idx,
 		"side": side,
 		"team": side,
 		"is_bot": true,
 		"name": "BOT %d" % (bot_idx + 1),
+		"faction": faction,
 	}
+
+
+func _player_faction() -> int:
+	return _player_faction_pick.selected
+
+
+func _enemy_choice() -> int:
+	return ENEMY_CHOICES[_enemy_faction_pick.selected]
 
 
 func _refresh() -> void:
 	_friendly_lbl.text = str(_friendly_bots)
 	_enemy_lbl.text = str(_enemy_bots)
 	var friendly_total := 1 + _friendly_bots
-	_summary_lbl.text = "%d FRIENDLY  vs  %d ENEMY   ·   1 HUMAN + %d BOTS" % [
-		friendly_total, _enemy_bots, _friendly_bots + _enemy_bots]
+	var enemy_choice: int = _enemy_choice()
+	var enemy_tag: String = FactionBrief.RANDOM_NAME if enemy_choice == Factions.RANDOM \
+		else Factions.tag(enemy_choice)
+	_summary_lbl.text = "%d FRIENDLY [%s]  vs  %d ENEMY [%s]   ·   1 HUMAN + %d BOTS" % [
+		friendly_total, Factions.tag(_player_faction()), _enemy_bots, enemy_tag,
+		_friendly_bots + _enemy_bots]
+	_player_faction_info.text = FactionBrief.text(_player_faction())
+	_enemy_faction_info.text = FactionBrief.random_text(_player_faction()) \
+		if enemy_choice == Factions.RANDOM else FactionBrief.text(enemy_choice)
 
 
 func _read_seed() -> int:

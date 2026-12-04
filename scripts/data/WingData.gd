@@ -1,6 +1,8 @@
 class_name WingData
 extends Resource
 
+const Factions = preload("res://scripts/data/Factions.gd")
+
 enum WingType { SCOUT, FIGHTER, HEAVY_FIGHTER, BOMBER, GUNSHIP, SHUTTLE, RECON, FRIGATE, DESTROYER, CRUISER }
 
 # Bay slots consumed by each wing type (capitals fly alongside the carrier and
@@ -46,6 +48,11 @@ const FIXED_CRAFT: Dictionary = {
 @export var craft_count: int = 5       # current operational craft
 @export var max_craft: int = 5         # airframe-fixed cap; matches FIXED_CRAFT[wing_type]
 @export var bay_index: int = 0         # which bay slot on the carrier (0-based)
+
+# Factions.Id of the hull (specs/factions.md §3). Stamped when the wing is
+# built or bought, from its commander's faction; persisted. It decides the
+# wing's name, numbers, weapons and traits — the role stays `wing_type`.
+@export var faction: int = 0
 
 # 0 = current, 1 = outdated, 2 = obsolete
 @export var model_variant: int = 0
@@ -109,19 +116,18 @@ func is_operational() -> bool:
 	return craft_count > 0 and pilot != null and pilot.is_available()
 
 
+# Roster role key of the airframe ("HEAVY_FIGHTER") — the key of WING_STATS,
+# Weapons.* and Factions rosters.
+func role_key() -> String:
+	return String(WingType.keys()[wing_type])
+
+
+# The hull's name as the player reads it: its faction's name for the role
+# ("Fighter" for the Federation, "Claw" for the Cave Cats).
 func type_label() -> String:
-	match wing_type:
-		WingType.SCOUT:         return "Scout"
-		WingType.FIGHTER:       return "Fighter"
-		WingType.HEAVY_FIGHTER: return "Heavy Fighter"
-		WingType.BOMBER:        return "Bomber"
-		WingType.GUNSHIP:       return "Gunship"
-		WingType.SHUTTLE:       return "Shuttle"
-		WingType.RECON:         return "Stealth Fighter"
-		WingType.FRIGATE:       return "Frigate"
-		WingType.DESTROYER:     return "Destroyer"
-		WingType.CRUISER:       return "Cruiser"
-	return "Unknown"
+	if wing_type == WingType.SHUTTLE:
+		return "Shuttle"   # no faction rosters a shuttle
+	return Factions.hull_name(faction, role_key())
 
 
 func model_label() -> String:

@@ -9,6 +9,8 @@ extends Node
 #  Auto-load: explicit only — MainMenu's LOAD GAME button calls load_game().
 # =============================================================================
 
+const Factions = preload("res://scripts/data/Factions.gd")
+
 const SAVE_PATH    := "user://save.json"
 # Active save file. Production keeps SAVE_PATH; the headless test runner points
 # this at a throwaway file so a test run never touches the player's campaign.
@@ -35,7 +37,13 @@ var save_path: String = SAVE_PATH
 # if both empty), plus WarStateManager.periodic_tick_elapsed (→ 0.0). All missing
 # in v1–v9 fall back to these defaults; current/target indices are clamped
 # against the loaded sector count.
-const SAVE_VERSION := 11
+# v11: multi-commander campaign — the "commanders" registry and local_peer_id.
+# Missing in v1–v10 → empty registry (legacy single-player off the flat fields).
+# v12: factions (specs/factions.md §3). Adds GameManager.faction ("game"),
+# WarStateManager.side_factions ("war"), and `faction` on every commander and
+# every wing. Missing in v1–v11 → 0 everywhere: an older save loads as the
+# Federation on both sides. An id the registry does not know also loads as 0.
+const SAVE_VERSION := 12
 
 
 func has_save() -> bool:
@@ -84,6 +92,7 @@ func save_game() -> void:
 	var data := {
 		"version": SAVE_VERSION,
 		"game": {
+			"faction":             GameManager.faction,   # v12
 			"carrier_class":       int(GameManager.carrier_class),
 			"carrier_hull_pct":    GameManager.carrier_hull_pct,
 			"missions_succeeded":  GameManager.missions_succeeded,
@@ -108,6 +117,7 @@ func save_game() -> void:
 			"war_tick_count": WarStateManager.war_tick_count,
 			"campaign_seed":  WarStateManager.campaign_seed,
 			"campaign_size":  WarStateManager.campaign_size,
+			"side_factions":  [WarStateManager.side_faction(0), WarStateManager.side_faction(1)],   # v12
 			"supply_credit":  WarStateManager.supply_credit,
 			"intel_reveal":   _ser_intel_reveal(WarStateManager.intel_reveal),
 			"periodic_tick_elapsed": WarStateManager.periodic_tick_elapsed,
@@ -154,7 +164,8 @@ func load_game() -> bool:
 	var data: Dictionary = parsed
 	var ver: int = int(data.get("version", 0))
 	if ver != SAVE_VERSION and ver != 1 and ver != 2 and ver != 3 and ver != 4 \
-			and ver != 5 and ver != 6 and ver != 8 and ver != 9 and ver != 10:
+			and ver != 5 and ver != 6 and ver != 8 and ver != 9 and ver != 10 \
+			and ver != 11:
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
 			ver, SAVE_VERSION])
 		return false
@@ -163,6 +174,7 @@ func load_game() -> bool:
 	var w: Dictionary = data.get("war",  {})
 
 	# ── Restore GameManager ───────────────────────────────────────────────
+	GameManager.faction            = _des_faction(g.get("faction", 0))   # v12; older → Federation
 	GameManager.carrier_class      = g.get("carrier_class",      0) as GameManager.CarrierClass
 	GameManager.carrier_hull_pct   = g.get("carrier_hull_pct",   1.0)
 	GameManager.missions_succeeded = g.get("missions_succeeded",  0)
@@ -195,6 +207,12 @@ func load_game() -> bool:
 	WarStateManager.war_tick_count = w.get("war_tick_count", 0)
 	WarStateManager.campaign_seed  = w.get("campaign_seed",  0)
 	WarStateManager.campaign_size  = w.get("campaign_size",  30)
+	# v12 — lenient default for v1–v11: both sides fly the Federation.
+	var side_f: Array = w.get("side_factions", []) as Array
+	WarStateManager.side_factions  = [
+		_des_faction(side_f[0] if side_f.size() > 0 else 0),
+		_des_faction(side_f[1] if side_f.size() > 1 else 0),
+	]
 	# v9 fields — lenient defaults for v1–v8.
 	WarStateManager.supply_credit  = float(w.get("supply_credit", 0.0))
 	WarStateManager.intel_reveal   = _des_intel_reveal(w.get("intel_reveal", {}))
@@ -324,6 +342,7 @@ func _ser_pilot(p: PilotData) -> Dictionary:
 func _ser_wing(w: WingData) -> Dictionary:
 	return {
 		"wing_type":      int(w.wing_type),
+		"faction":        w.faction,   # v12
 		"bay_index":      w.bay_index,
 		"craft_count":    w.craft_count,
 		"max_craft":      w.max_craft,
@@ -348,6 +367,7 @@ func _ser_player(ps: PlayerState) -> Dictionary:
 		"is_bot":                  ps.is_bot,
 		"commander_id":            ps.commander_id,
 		"display_name":            ps.display_name,
+		"faction":                 ps.faction,   # v12
 		"carrier_class":           ps.carrier_class,
 		"carrier_hull_pct":        ps.carrier_hull_pct,
 		"missions_succeeded":      ps.missions_succeeded,
@@ -409,9 +429,18 @@ func _des_pilot(d: Dictionary) -> PilotData:
 	return p
 
 
+# A saved faction id → a Factions.Id the registry knows (v12). Anything else —
+# a missing key on an older save, a hand-edited or newer-build id — is the
+# Federation, so a load can never produce a unit of an unknown faction.
+func _des_faction(v) -> int:
+	var id: int = int(v)
+	return id if Factions.is_valid(id) else Factions.DEFAULT
+
+
 func _des_wing(d: Dictionary) -> WingData:
 	var w := WingData.new()
 	w.wing_type      = int(d.get("wing_type",     1)) as WingData.WingType
+	w.faction        = _des_faction(d.get("faction", 0))   # v12; older → Federation
 	w.bay_index      = int(d.get("bay_index",     0))
 	w.craft_count    = int(d.get("craft_count",   0))
 	w.max_craft      = int(d.get("max_craft",     1))
@@ -443,6 +472,7 @@ func _des_player(d: Dictionary) -> PlayerState:
 	ps.is_bot                  = bool(d.get("is_bot", false))
 	ps.commander_id            = int(d.get("commander_id", ps.peer_id))
 	ps.display_name            = String(d.get("display_name", ""))
+	ps.faction                 = _des_faction(d.get("faction", 0))   # v12; older → Federation
 	ps.carrier_class           = int(d.get("carrier_class", 0))
 	ps.carrier_hull_pct        = float(d.get("carrier_hull_pct", 1.0))
 	ps.missions_succeeded      = int(d.get("missions_succeeded", 0))

@@ -4,6 +4,8 @@ const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
+const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 
 # Emitted when the player leaves this screen.  `launched == true` means the
 # LAUNCH button was pressed (commit the loadout); `false` means BACK (cancel).
@@ -363,7 +365,8 @@ func _draw_wing_list(font: Font) -> void:
 		var bx := row.position.x + 34.0
 		var icon_col := C_ACCENT if deployed else \
 			(C_WARN if reserve else (C_DIM if avail_txt else C_UNAVAIL))
-		_draw_wing_blip(bx, l1 - 4.0, w.wing_type, icon_col)
+		ShipVisuals.draw_ship(self, w.faction, _wing_type_key(w.wing_type), 1,
+			Vector2(bx, l1 - 4.0), -PI * 0.5, icon_col)
 		draw_string(font, Vector2(bx + 22, l1),
 			w.type_label().to_upper(),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt_col)
@@ -713,7 +716,8 @@ func _draw_upgrade_class_card(font: Font, x: float, y: float, w: float, h: float
 	draw_line(Vector2(x + 8, y + 52), Vector2(x + w - 8, y + 52), C_BORDER, 1.0)
 
 	# Carrier silhouette (centered in card)
-	_draw_loadout_carrier_blip(x + w * 0.5, y + 110.0, cls, col)
+	ShipVisuals.draw_ship(self, GameManager.faction, "CARRIER", cls,
+		Vector2(x + w * 0.5, y + 110.0), -PI * 0.5, col)
 
 	# Stats list
 	var sy := y + 168.0
@@ -925,21 +929,24 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 	var view_h:       float = panel_bottom - view_top
 	_shop_visible_rect = Rect2(rx, view_top, RIGHT_W, view_h)
 
-	var content_h: float = SHOP_ROW_H * float(WING_COSTS.size())
+	# The shop offers only the roles the local commander's faction rosters.
+	var shop_faction: int = GameManager.faction
+	var shop_types: Array = CampaignCmds.shop_wing_types(shop_faction)
+	var content_h: float = SHOP_ROW_H * float(shop_types.size())
 	# Snap max scroll to a row boundary so the bottom row lands flush at the
 	# bottom of the viewport when scrolled all the way down.
 	var visible_rows: int = int(floor(view_h / SHOP_ROW_H))
-	var hidden_rows:  int = maxi(0, WING_COSTS.size() - visible_rows)
+	var hidden_rows:  int = maxi(0, shop_types.size() - visible_rows)
 	_shop_max_scroll = float(hidden_rows) * SHOP_ROW_H
 	_shop_scroll = clampf(_shop_scroll, 0.0, _shop_max_scroll)
 
 	# One row per wing type, offset by scroll
 	var row_idx := 0
-	for wtype: int in WING_COSTS:
+	for wtype: int in shop_types:
 		var row_y: float = view_top + float(row_idx) * SHOP_ROW_H - _shop_scroll
 		row_idx += 1
 
-		var cost: int  = WING_COSTS[wtype]
+		var cost: int  = CampaignCmds.wing_cost(shop_faction, wtype)
 		var is_cap     := WingData.ESCORT_SLOTS.has(wtype)
 		var slots: int = WingData.ESCORT_SLOTS.get(wtype, 0) if is_cap \
 			else WingData.BAY_SLOTS.get(wtype, 1)
@@ -978,22 +985,12 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 
 		# Blip icon
 		var icon_col := C_ACCENT if can_buy else C_UNAVAIL
-		_draw_wing_blip(rx + 22, row_y + SHOP_ROW_H * 0.5 - 2, wtype, icon_col)
+		ShipVisuals.draw_ship(self, shop_faction, _wing_type_key(wtype), 1,
+			Vector2(rx + 22, row_y + SHOP_ROW_H * 0.5 - 2), -PI * 0.5, icon_col)
 
 		# Name + role
 		var txt_col := C_TEXT if can_buy else C_UNAVAIL
-		var wname := ""
-		match wtype:
-			WingData.WingType.SCOUT:         wname = "Scout"
-			WingData.WingType.FIGHTER:       wname = "Fighter"
-			WingData.WingType.HEAVY_FIGHTER: wname = "Heavy Fighter"
-			WingData.WingType.BOMBER:        wname = "Bomber"
-			WingData.WingType.GUNSHIP:       wname = "Gunship"
-			WingData.WingType.SHUTTLE:       wname = "Shuttle"
-			WingData.WingType.RECON:         wname = "Stealth Fighter"
-			WingData.WingType.FRIGATE:       wname = "Frigate"
-			WingData.WingType.DESTROYER:     wname = "Destroyer"
-			WingData.WingType.CRUISER:       wname = "Cruiser"
+		var wname: String = Factions.hull_name(shop_faction, _wing_type_key(wtype))
 		draw_string(font, Vector2(rx + 40, row_y + 18),
 			wname.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, txt_col)
 		draw_string(font, Vector2(rx + 40, row_y + 32),
@@ -1089,6 +1086,18 @@ func _draw_bottom_bar(font: Font) -> void:
 # ---------------------------------------------------------------------------
 # Wing blip icon (miniature, matches radar aesthetic)
 # ---------------------------------------------------------------------------
+
+# Federation (procedural) icon for ShipVisuals.draw_ship — the loadout screen's
+# half of the draw seam. `unit_type` is "CARRIER" or a wing type key; icons are
+# drawn nose-up at a fixed size, so `_facing` / `_hull` / `_variant` are unused.
+func _draw_federation_ship(unit_type: String, carrier_class: int, pos: Vector2,
+		_facing: float, col: Color, _hull: float, _variant: String) -> void:
+	if unit_type == "CARRIER":
+		_draw_loadout_carrier_blip(pos.x, pos.y, carrier_class, col)
+		return
+	var wtype: int = int(WingData.WingType.get(unit_type, WingData.WingType.FIGHTER))
+	_draw_wing_blip(pos.x, pos.y, wtype as WingData.WingType, col)
+
 
 func _draw_wing_blip(cx: float, cy: float, wtype: WingData.WingType,
 		col: Color) -> void:
@@ -1550,7 +1559,7 @@ func _armory_slot_classes() -> Array:
 	if _armory_wing_idx < 0 or _armory_wing_idx >= GameManager.wings.size():
 		return []
 	var w: WingData = GameManager.wings[_armory_wing_idx]
-	return Weapons.WING_SLOT_CLASS.get(_wing_type_key(w.wing_type), [])
+	return CampaignCmds.slot_classes(w)
 
 
 func _armory_slot_labels() -> Array:
@@ -1593,8 +1602,7 @@ func _open_armory(idx: int) -> void:
 	_armory_perk_scroll   = 0.0
 
 	# Snapshot — pad weapon_choices to slot count, fill missing with "".
-	var classes := Weapons.WING_SLOT_CLASS.get(
-		_wing_type_key(w.wing_type), []) as Array
+	var classes: Array = CampaignCmds.slot_classes(w)
 	var snap: Array = []
 	for i in classes.size():
 		var v_id := ""

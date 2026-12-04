@@ -4,10 +4,11 @@ extends Control
 #
 # Pre-match networked lobby: HOST / JOIN, match kind (CAMPAIGN — the shared
 # multi-commander campaign, default — or SKIRMISH, the one-map battle), mode
-# selector (1v1 / 2v2 / 4v4 / coop), campaign bot fill, co-op AI difficulty,
-# player-name + address + port fields, a live roster list (connected players +
-# team), and READY / START. Wires its controls to the NetManager autoload; on
-# match start NetManager hands off to the tactical view via Main.
+# selector (1v1 / 2v2 / 4v4 / coop), campaign bot fill, co-op AI difficulty, the
+# faction of a side with no human (host setting), player-name + address + port
+# fields, a live roster list (connected players + team + faction tag), the
+# local player's faction picker with its brief, and READY / START. Wires its controls to the NetManager autoload; on match start
+# NetManager hands off to the tactical view via Main.
 #
 # This is UI chrome, not the tactical draw layer — plain Control nodes are fine
 # (per the work-package note). The radar palette is loosely mirrored. The node
@@ -21,6 +22,9 @@ const C_TEXT   := Color(0.65, 0.88, 0.75)
 const C_DIM    := Color(0.35, 0.52, 0.43)
 const C_ACCENT := Color(0.22, 0.92, 0.48)
 const C_DANGER := Color(0.92, 0.22, 0.22)
+
+const Factions = preload("res://scripts/data/Factions.gd")
+const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
 
 const MODES := ["1v1", "2v2", "4v4", "coop"]
 # Co-op AI difficulty, host-only. Index matches NetManager.coop_difficulty and
@@ -41,6 +45,7 @@ var _bots_pick: OptionButton
 var _bots_label: Label
 var _diff_pick: OptionButton
 var _diff_label: Label
+var _ai_faction_pick: OptionButton
 var _host_btn: Button
 var _join_btn: Button
 var _leave_btn: Button
@@ -48,6 +53,8 @@ var _ready_btn: Button
 var _start_btn: Button
 var _status_lbl: Label
 var _roster_box: VBoxContainer
+var _faction_pick: OptionButton
+var _faction_info: Label
 
 var _local_ready: bool = false
 
@@ -146,6 +153,26 @@ func _build_ui() -> void:
 	_bots_pick.item_selected.connect(_on_bots_changed)
 	conn.add_child(_bots_pick)
 
+	# ── Host setting row: the faction of a side with no human ──
+	# Its own row, right under the bot stepper: the connection row is full. The
+	# host sets it; a joiner sees the host's value, greyed out. RANDOM first.
+	var ai_row := HBoxContainer.new()
+	ai_row.add_theme_constant_override("separation", 12)
+	root.add_child(ai_row)
+
+	ai_row.add_child(_make_label("AI SIDE FACTION"))
+	_ai_faction_pick = OptionButton.new()
+	_ai_faction_pick.add_item(FactionBrief.choice_title(Factions.RANDOM))
+	for id: int in Factions.COUNT:
+		_ai_faction_pick.add_item(FactionBrief.choice_title(id))
+	_ai_faction_pick.selected = _ai_index_of(Factions.RANDOM)
+	_ai_faction_pick.custom_minimum_size = Vector2(220, 32)
+	_ai_faction_pick.item_selected.connect(_on_ai_faction_changed)
+	ai_row.add_child(_ai_faction_pick)
+	var ai_note := _make_label(FactionBrief.AI_SIDE_NOTE)
+	ai_note.add_theme_color_override("font_color", C_DIM)
+	ai_row.add_child(ai_note)
+
 	# ── Action row: HOST / JOIN / LEAVE ──
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 12)
@@ -172,17 +199,57 @@ func _build_ui() -> void:
 	_status_lbl.add_theme_color_override("font_color", C_DIM)
 	root.add_child(_status_lbl)
 
-	# ── Roster panel ──
+	# ── Roster (left) + the local player's faction (right) ──
+	var mid := HBoxContainer.new()
+	mid.add_theme_constant_override("separation", 16)
+	root.add_child(mid)
+
+	var roster_col := VBoxContainer.new()
+	roster_col.add_theme_constant_override("separation", 14)
+	mid.add_child(roster_col)
+
 	var roster_hdr := _make_label("CONNECTED PLAYERS")
 	roster_hdr.add_theme_color_override("font_color", C_ACCENT)
-	root.add_child(roster_hdr)
+	roster_hdr.custom_minimum_size = Vector2(0, 32)
+	roster_col.add_child(roster_hdr)
 
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(560, 240)
-	root.add_child(panel)
+	roster_col.add_child(panel)
 	_roster_box = VBoxContainer.new()
 	_roster_box.add_theme_constant_override("separation", 6)
 	panel.add_child(_roster_box)
+
+	# Every player picks their own faction, before or after connecting, until
+	# the match starts. The pick is synced on the roster like the ready flag.
+	var faction_col := VBoxContainer.new()
+	faction_col.add_theme_constant_override("separation", 14)
+	mid.add_child(faction_col)
+
+	var faction_row := HBoxContainer.new()
+	faction_row.add_theme_constant_override("separation", 12)
+	faction_col.add_child(faction_row)
+	var faction_hdr := _make_label("YOUR FACTION")
+	faction_hdr.add_theme_color_override("font_color", C_ACCENT)
+	faction_row.add_child(faction_hdr)
+	_faction_pick = OptionButton.new()
+	for id: int in Factions.COUNT:
+		_faction_pick.add_item(FactionBrief.title(id))
+	_faction_pick.selected = Factions.DEFAULT
+	_faction_pick.custom_minimum_size = Vector2(220, 32)
+	_faction_pick.item_selected.connect(_on_faction_changed)
+	faction_row.add_child(_faction_pick)
+
+	var faction_panel := PanelContainer.new()
+	faction_panel.custom_minimum_size = Vector2(520, 240)
+	faction_col.add_child(faction_panel)
+	_faction_info = Label.new()
+	_faction_info.add_theme_font_size_override("font_size", 12)
+	_faction_info.add_theme_color_override("font_color", C_TEXT)
+	_faction_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_faction_info.custom_minimum_size = Vector2(500, 0)
+	_faction_info.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	faction_panel.add_child(_faction_info)
 
 	# ── Ready / Start row ──
 	var ready_row := HBoxContainer.new()
@@ -233,15 +300,20 @@ func _wire_net() -> void:
 func _on_host() -> void:
 	var port := _read_port()
 	NetManager.coop_difficulty = _diff_pick.selected
+	# Recorded first: host_game mints the host's roster entry with it.
+	NetManager.set_faction(_faction_pick.selected)
 	NetManager.host_game(port, MODES[_mode_pick.selected], _name_edit.text,
 		KINDS[_kind_pick.selected])
 	NetManager.set_bots_per_team(_bots_pick.selected)
+	NetManager.set_ai_side_faction(_ai_choice_of(_ai_faction_pick.selected))
 	SoundManager.ui_click()
 	_refresh()
 
 
 func _on_join() -> void:
 	var port := _read_port()
+	# Recorded first: sent to the host as soon as the connection is up.
+	NetManager.set_faction(_faction_pick.selected)
 	NetManager.join_game(_addr_edit.text.strip_edges(), port, _name_edit.text)
 	SoundManager.ui_click()
 	_refresh()
@@ -280,6 +352,31 @@ func _on_kind_changed(idx: int) -> void:
 func _on_bots_changed(idx: int) -> void:
 	if NetManager.is_active() and NetManager.is_host():
 		NetManager.set_bots_per_team(idx)
+	_refresh()
+
+
+# Host-only while hosting (synced to clients with the roster); before hosting it
+# just records the choice _on_host will send.
+func _on_ai_faction_changed(idx: int) -> void:
+	if NetManager.is_active() and NetManager.is_host():
+		NetManager.set_ai_side_faction(_ai_choice_of(idx))
+	_refresh()
+
+
+# The AI SIDE FACTION picker lists RANDOM first, then the factions in id order.
+func _ai_choice_of(idx: int) -> int:
+	return Factions.RANDOM if idx <= 0 else idx - 1
+
+
+func _ai_index_of(choice: int) -> int:
+	return choice + 1 if Factions.is_valid(choice) else 0
+
+
+# Any player, any time before the match starts. Offline it only records the
+# pick; in a lobby the host writes it into the roster and every client sees it.
+func _on_faction_changed(idx: int) -> void:
+	NetManager.set_faction(idx)
+	SoundManager.ui_click()
 	_refresh()
 
 
@@ -322,14 +419,16 @@ func _refresh() -> void:
 	_host_btn.disabled = active
 	_join_btn.disabled = active
 	_mode_pick.disabled = active or not host
-	# Kind and bot fill are host dials that stay settable until the match starts;
-	# a client's pickers mirror the host's synced values.
+	# Kind, bot fill and the AI side faction are host dials that stay settable
+	# until the match starts; a client's pickers mirror the host's synced values.
 	if active and not host:
 		var k: int = KINDS.find(NetManager.match_kind)
 		if k >= 0:
 			_kind_pick.selected = k
 		_bots_pick.selected = clampi(NetManager.bots_per_team, 0, MAX_BOTS_PER_SIDE)
+		_ai_faction_pick.selected = _ai_index_of(NetManager.ai_side_faction)
 	_kind_pick.disabled = active and not host
+	_ai_faction_pick.disabled = active and not host
 	var is_campaign: bool = KINDS[_kind_pick.selected] == NetManager.KIND_CAMPAIGN
 	_bots_pick.disabled = not is_campaign or (active and not host)
 	_bots_label.add_theme_color_override("font_color",
@@ -348,6 +447,7 @@ func _refresh() -> void:
 	_ready_btn.disabled = not active
 	_start_btn.disabled = not (active and host)
 	_ready_btn.text = "UNREADY" if _local_ready else "READY"
+	_faction_info.text = FactionBrief.text(_faction_pick.selected)
 
 	if active:
 		if host:
@@ -391,8 +491,8 @@ func _rebuild_roster() -> void:
 		var team_tag: String = "TEAM %d" % team
 		if NetManager.is_coop():
 			team_tag = "ALLIED"
-		var row := _make_label("  %s  %s  %s  %s%s" % [
-			ready_tag, team_tag, nm,
+		var row := _make_label("  %s  %s  %s  %s  %s%s" % [
+			ready_tag, team_tag, NetManager.entry_faction_tag(p), nm,
 			("(HOST)" if pid == 1 else "PEER %d" % pid), self_tag])
 		row.add_theme_color_override("font_color", C_ACCENT if is_self else C_TEXT)
 		_roster_box.add_child(row)
@@ -402,10 +502,16 @@ func _rebuild_roster() -> void:
 			NetManager.bots_per_team)
 		bot_row.add_theme_color_override("font_color", C_DIM)
 		_roster_box.add_child(bot_row)
+		var bot_faction_row := _make_label(
+			"           faction: their side's first player's, else the AI side faction (%s)" %
+			FactionBrief.choice_tag(NetManager.ai_side_faction))
+		bot_faction_row.add_theme_color_override("font_color", C_DIM)
+		_roster_box.add_child(bot_faction_row)
 
 	if NetManager.is_coop():
-		var ai_row := _make_label("  [ AI ]   HOSTILE  %s FLEET" % DIFFICULTIES[
-			clampi(NetManager.coop_difficulty, 0, 2)])
+		var ai_row := _make_label("  [ AI ]   HOSTILE  %s FLEET  ·  faction %s" % [
+			DIFFICULTIES[clampi(NetManager.coop_difficulty, 0, 2)],
+			FactionBrief.choice_tag(NetManager.ai_side_faction)])
 		ai_row.add_theme_color_override("font_color", C_DANGER)
 		_roster_box.add_child(ai_row)
 

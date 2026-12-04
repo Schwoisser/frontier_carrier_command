@@ -27,6 +27,7 @@ extends RefCounted
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
 const Weapons = preload("res://scripts/data/Weapons.gd")
+const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 
 # ── Shop prices (moved from LoadoutScreen so the apply path and the UI share
 # one table; LoadoutScreen re-exports WING_COSTS) ──────────────
@@ -264,12 +265,38 @@ static func set_wing_slot(target: Object, wing_idx: int, slot: int) -> bool:
 # SHOP — wings, frame mods, refits
 # ---------------------------------------------------------------------------
 
-# Buy a fresh wing of `wtype`: deduct the price, mint it on the next free bay /
-# escort index with a new pilot (or captain), auto-deploy if it fits.
-static func buy_wing(target: Object, wtype: int, pilot_key: int) -> bool:
+# Wing types a faction's shop offers, in WING_COSTS order: the purchasable
+# types whose role the faction rosters (specs/factions.md §2 — a missing role
+# is a gap). The Federation gets every WING_COSTS key.
+static func shop_wing_types(faction: int) -> Array:
+	var out: Array = []
+	for wtype: int in WING_COSTS:
+		if FactionHulls.has_role(faction, wing_type_key(wtype)):
+			out.append(wtype)
+	return out
+
+
+# Shop price of a `wtype` wing for a faction: the Federation price in
+# WING_COSTS scaled by the hull's cost multiplier. -1 when the faction cannot
+# buy it (not a shop item, or a role it does not roster).
+static func wing_cost(faction: int, wtype: int) -> int:
 	if not WING_COSTS.has(wtype):
+		return -1
+	var role: String = wing_type_key(wtype)
+	if not FactionHulls.has_role(faction, role):
+		return -1
+	return FactionHulls.cost(faction, role, int(WING_COSTS[wtype]))
+
+
+# Buy a fresh wing of `wtype`: deduct the price, mint it on the next free bay /
+# escort index with a new pilot (or captain), auto-deploy if it fits. The wing
+# flies the buyer's faction, and a role that faction lacks cannot be bought —
+# this is the gate for every purchase path (the shop UI and any bot).
+static func buy_wing(target: Object, wtype: int, pilot_key: int) -> bool:
+	var buyer_faction: int = int(target.faction)
+	var cost: int = wing_cost(buyer_faction, wtype)
+	if cost < 0:
 		return false
-	var cost: int = WING_COSTS[wtype]
 	var is_cap: bool = WingData.ESCORT_SLOTS.has(wtype)
 	var slots: int = WingData.ESCORT_SLOTS.get(wtype, 0) if is_cap \
 		else WingData.BAY_SLOTS.get(wtype, 1)
@@ -299,6 +326,7 @@ static func buy_wing(target: Object, wtype: int, pilot_key: int) -> bool:
 
 	var w := WingData.new()
 	w.wing_type   = wtype as WingData.WingType
+	w.faction     = buyer_faction
 	w.bay_index   = idx_cursor
 	var fixed: int = WingData.FIXED_CRAFT.get(wtype, 5)
 	w.craft_count = fixed
@@ -336,7 +364,8 @@ static func refit_cost(w: WingData, kind: String) -> int:
 	match kind:
 		REFIT_REFILL:
 			if w.craft_count < w.max_craft:
-				return COST_REFILL_PER_CRAFT * (w.max_craft - w.craft_count)
+				return FactionHulls.cost(w.faction, w.role_key(), COST_REFILL_PER_CRAFT) \
+					* (w.max_craft - w.craft_count)
 		REFIT_MODEL:
 			if w.model_variant > 0:
 				return COST_MODEL_OUT_TO_CUR if w.model_variant == 1 \
@@ -400,7 +429,7 @@ static func wing_type_key(wt: int) -> String:
 
 
 static func slot_classes(w: WingData) -> Array:
-	return Weapons.WING_SLOT_CLASS.get(wing_type_key(w.wing_type), [])
+	return FactionHulls.slot_classes(w.faction, wing_type_key(w.wing_type))
 
 
 static func stock_variant_id(slot_class: String) -> String:

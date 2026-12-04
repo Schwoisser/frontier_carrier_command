@@ -1,5 +1,8 @@
 extends Node2D
 
+const Factions = preload("res://scripts/data/Factions.gd")
+const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
+
 # ---------------------------------------------------------------------------
 # Layout constants — mirrors `Frontier Carrier Command UI.html`
 # ---------------------------------------------------------------------------
@@ -47,6 +50,29 @@ enum BtnId { NEW_SMALL, NEW_MEDIUM, NEW_LARGE, LOAD_GAME, SKIRMISH, MULTIPLAYER,
 
 const BTN_COUNT := 7
 
+# Faction panels — flank the button column: the player's on the left, the
+# enemy's on the right. They apply to the three NEW GAME buttons; the SKIRMISH
+# and MULTIPLAYER screens carry their own pickers. Each panel is a header band,
+# a selector row (arrow box, NAME [TAG], arrow box), then the faction's blurb, strengths and weaknesses.
+const FAC_W       := 320.0
+const FAC_H       := 390.0     # stops above the footer line
+const FAC_Y       := BTN_TOP_Y
+const FAC_LEFT_X  := 60.0
+const FAC_RIGHT_X := SCREEN_W - 60.0 - FAC_W
+const FAC_PAD     := 12.0
+const FAC_BAND_H  := 18.0
+const FAC_ROW_Y   := 28.0      # selector row top, from the panel top
+const FAC_ROW_H   := 26.0
+const FAC_BODY_Y  := 66.0      # body text top, from the panel top
+const FAC_INDENT  := 12.0      # list text indent past its + / − mark
+
+# Enemy picker order. RANDOM (the default) is resolved from the campaign seed
+# when the campaign starts, among the factions the player did not pick.
+const ENEMY_CHOICES: Array[int] = [Factions.RANDOM, Factions.Id.FEDERATION,
+	Factions.Id.CAVE_CATS, Factions.Id.LYCEUM, Factions.Id.LITANY]
+
+enum FacHit { PLAYER_PREV, PLAYER_NEXT, ENEMY_PREV, ENEMY_NEXT }
+
 # ---------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------
@@ -56,6 +82,13 @@ var _confirm_until: int = -1      # msec; armed-for which BtnId (-1 = not armed)
 var _confirm_btn: int = -1        # which NEW_* button armed the confirm
 var _load_failed_until: int = 0   # msec
 var _sweep_angle: float = 0.0
+
+var _player_faction: int = Factions.DEFAULT
+var _enemy_choice_idx: int = 0    # index into ENEMY_CHOICES (0 = RANDOM)
+# Click targets, indexed by FacHit. The name between a panel's arrows also
+# steps forward, so the NEXT rects cover it.
+var _fac_rects: Array[Rect2] = [Rect2(), Rect2(), Rect2(), Rect2()]
+var _fac_hover: int = -1          # FacHit under the cursor, -1 = none
 
 
 func _ready() -> void:
@@ -85,6 +118,7 @@ func _draw() -> void:
 	_draw_corner_brackets()
 	_draw_title(font)
 	_draw_buttons(font)
+	_draw_faction_panels(font)
 	_draw_footer(font)
 	_draw_load_failed(font)
 
@@ -307,6 +341,122 @@ func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
 		idx_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, idx_col)
 
 
+# ---------------------------------------------------------------------------
+# Faction panels
+# ---------------------------------------------------------------------------
+func _draw_faction_panels(font: Font) -> void:
+	_draw_faction_panel(font, FAC_LEFT_X, "YOUR FACTION", "F",
+		_player_faction, false, FacHit.PLAYER_PREV)
+	_draw_faction_panel(font, FAC_RIGHT_X, "ENEMY FACTION", "E",
+		_enemy_choice(), true, FacHit.ENEMY_PREV)
+
+
+# One panel. `choice` is a Factions.Id or Factions.RANDOM. `hostile` tints the
+# chrome red: colour says which SIDE the panel is about, never which faction.
+# `prev_hit` is the FacHit of this panel's left arrow; the right arrow's is the
+# one after it.
+func _draw_faction_panel(font: Font, x: float, heading: String, key: String,
+		choice: int, hostile: bool, prev_hit: int) -> void:
+	var edge: Color = C_DANGER_BDR if hostile else C_HEADER
+	var mark: Color = C_DANGER if hostile else C_ACCENT
+	var hot: Color = C_DANGER_TEXT if hostile else C_ACCENT_HOT
+	var is_random: bool = choice == Factions.RANDOM
+
+	var rect := Rect2(x, FAC_Y, FAC_W, FAC_H)
+	draw_rect(rect, Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.92))
+	draw_rect(rect, edge, false, 1.0)
+
+	# Header band — stripe + heading (left), hotkey (right).
+	draw_rect(Rect2(x, FAC_Y, FAC_W, FAC_BAND_H), C_PANEL_HI)
+	draw_rect(Rect2(x, FAC_Y, BTN_STRIPE, FAC_BAND_H), mark)
+	draw_string(font, Vector2(x + FAC_PAD, FAC_Y + 13.0), heading,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, mark)
+	var key_lbl := "[%s] NEXT" % key
+	var key_w := font.get_string_size(key_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	draw_string(font, Vector2(x + FAC_W - FAC_PAD - key_w, FAC_Y + 13.0), key_lbl,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
+
+	# Selector row — left arrow box, centred NAME [TAG], right arrow box.
+	var row_y := FAC_Y + FAC_ROW_Y
+	var prev_rect := Rect2(x + FAC_PAD, row_y, FAC_ROW_H, FAC_ROW_H)
+	var next_rect := Rect2(x + FAC_W - FAC_PAD - FAC_ROW_H, row_y, FAC_ROW_H, FAC_ROW_H)
+	_fac_rects[prev_hit] = prev_rect
+	_fac_rects[prev_hit + 1] = Rect2(prev_rect.end.x, row_y,
+		next_rect.end.x - prev_rect.end.x, FAC_ROW_H)
+	_draw_faction_arrow(prev_rect, -1.0, _fac_hover == prev_hit, edge, mark, hot)
+	_draw_faction_arrow(next_rect, 1.0, _fac_hover == prev_hit + 1, edge, mark, hot)
+
+	var fname: String = FactionBrief.RANDOM_NAME if is_random \
+		else Factions.display_name(choice).to_upper()
+	var ftag: String = "" if is_random else "[%s]" % Factions.tag(choice)
+	var name_w := font.get_string_size(fname, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	var tag_w := 0.0 if ftag.is_empty() \
+		else font.get_string_size(ftag, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 8.0
+	var name_x := x + (FAC_W - name_w - tag_w) * 0.5
+	var name_base := row_y + FAC_ROW_H * 0.5 + 15.0 * 0.36
+	draw_string(font, Vector2(name_x, name_base), fname,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 15, hot)
+	if not ftag.is_empty():
+		draw_string(font, Vector2(name_x + name_w + 8.0, name_base), ftag,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+
+	# Body — blurb, then the two lists (or the candidate pool on RANDOM).
+	var tx := x + FAC_PAD
+	var tw := FAC_W - FAC_PAD * 2.0
+	var y := FAC_Y + FAC_BODY_Y
+	if is_random:
+		y = _draw_wrapped(font, tx, y, tw, FactionBrief.RANDOM_BLURB, 11, C_TEXT) + 10.0
+		var pool: Array = []
+		for id: int in FactionBrief.random_pool(_player_faction):
+			pool.append(FactionBrief.title(id))
+		_draw_faction_list(font, tx, y, tw, "CANDIDATES", "?", pool, mark, C_TEXT)
+		return
+	var d: Dictionary = Factions.def(choice)
+	y = _draw_wrapped(font, tx, y, tw, String(d["blurb"]), 11, C_TEXT) + 10.0
+	y = _draw_faction_list(font, tx, y, tw, "STRENGTHS", "+",
+		d["strengths"] as Array, mark, C_TEXT) + 8.0
+	_draw_faction_list(font, tx, y, tw, "WEAKNESSES", "−",
+		d["weaknesses"] as Array, C_DIM, C_DIM)
+
+
+# Arrow box of a selector row: a drawn triangle (no glyph), pointing left for
+# `dir` -1 and right for +1.
+func _draw_faction_arrow(rect: Rect2, dir: float, hover: bool,
+		edge: Color, mark: Color, hot: Color) -> void:
+	draw_rect(rect, Color(mark.r, mark.g, mark.b, 0.16) if hover else C_BG)
+	draw_rect(rect, mark if hover else edge, false, 1.0)
+	var c := rect.get_center()
+	draw_colored_polygon(PackedVector2Array([
+		c + Vector2(4.0 * dir, 0.0),
+		c + Vector2(-3.0 * dir, -5.0),
+		c + Vector2(-3.0 * dir, 5.0),
+	]), hot if hover else mark)
+
+
+# A small-caps section label and its marked, word-wrapped items. `top` is the
+# top edge; returns the y just below the last item.
+func _draw_faction_list(font: Font, x: float, top: float, width: float,
+		label: String, item_mark: String, items: Array,
+		label_col: Color, text_col: Color) -> float:
+	draw_string(font, Vector2(x, top + 9.0), label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, label_col)
+	var y := top + 15.0
+	for item: String in items:
+		draw_string(font, Vector2(x, y + font.get_ascent(11)), item_mark,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 11, label_col)
+		y = _draw_wrapped(font, x + FAC_INDENT, y, width - FAC_INDENT, item, 11, text_col) + 2.0
+	return y
+
+
+# Word-wrapped text with its top edge at `top`; returns the y just below it.
+func _draw_wrapped(font: Font, x: float, top: float, width: float,
+		text: String, size: int, col: Color) -> float:
+	draw_multiline_string(font, Vector2(x, top + font.get_ascent(size)), text,
+		HORIZONTAL_ALIGNMENT_LEFT, width, size, -1, col)
+	return top + font.get_multiline_string_size(text,
+		HORIZONTAL_ALIGNMENT_LEFT, width, size).y
+
+
 func _draw_footer(font: Font) -> void:
 	var fy := SCREEN_H - 26.0
 	# Build-tag (left) and save-status (right) with fixed 60px safe margins so a
@@ -354,12 +504,18 @@ func _input(event: InputEvent) -> void:
 			if _btn_rects[i].has_point(event.position):
 				_hover_idx = i
 				break
-		if _hover_idx != prev:
+		var prev_fac := _fac_hover
+		_fac_hover = _faction_hit(event.position)
+		if _hover_idx != prev or _fac_hover != prev_fac:
 			queue_redraw()
 		return
 
 	if event is InputEventMouseButton and event.pressed \
 			and event.button_index == MOUSE_BUTTON_LEFT:
+		var fac_hit := _faction_hit(event.position)
+		if fac_hit >= 0:
+			_step_faction(fac_hit)
+			return
 		for i in BTN_COUNT:
 			if _btn_rects[i].has_point(event.position):
 				_activate(i)
@@ -381,6 +537,13 @@ func _input(event: InputEvent) -> void:
 			KEY_5: _activate(BtnId.SKIRMISH)
 			KEY_6: _activate(BtnId.MULTIPLAYER)
 			KEY_7: _activate(BtnId.EXIT)
+			# Faction pickers: F / E step forward, with Shift backward.
+			KEY_F:
+				_step_faction(FacHit.PLAYER_PREV if event.shift_pressed
+					else FacHit.PLAYER_NEXT)
+			KEY_E:
+				_step_faction(FacHit.ENEMY_PREV if event.shift_pressed
+					else FacHit.ENEMY_NEXT)
 
 
 func _activate(idx: int) -> void:
@@ -417,7 +580,12 @@ func _on_new_game(idx: int, size: int) -> void:
 	_confirm_btn = -1
 	SoundManager.ui_click()
 	SaveManager.delete_save()
-	GameManager.new_campaign(size, randi())
+	# The campaign seed is this screen's one entropy draw; a RANDOM enemy is then
+	# a pure function of it (and never the player's own faction).
+	var seed_val: int = randi()
+	var enemy_faction: int = Factions.resolve_choice(_enemy_choice(), seed_val, 1,
+		_player_faction)
+	GameManager.new_campaign(size, seed_val, _player_faction, enemy_faction)
 	# Persistent-hub flow: boot straight into the tactical view (HQ sector).
 	get_node("/root/Main").go_to(GameManager.State.TACTICAL)
 
@@ -447,6 +615,37 @@ func _on_multiplayer() -> void:
 	# JOIN via NetManager and, on match start, loads the same TacticalView scene.
 	SoundManager.ui_click()
 	get_node("/root/Main").go_to(GameManager.State.LOBBY)
+
+
+# ---------------------------------------------------------------------------
+# Faction pickers
+# ---------------------------------------------------------------------------
+func _enemy_choice() -> int:
+	return ENEMY_CHOICES[_enemy_choice_idx]
+
+
+# FacHit under a screen point, -1 for none.
+func _faction_hit(pos: Vector2) -> int:
+	for i in _fac_rects.size():
+		if _fac_rects[i].has_point(pos):
+			return i
+	return -1
+
+
+func _step_faction(hit: int) -> void:
+	match hit:
+		FacHit.PLAYER_PREV:
+			_player_faction = wrapi(_player_faction - 1, 0, Factions.COUNT)
+		FacHit.PLAYER_NEXT:
+			_player_faction = wrapi(_player_faction + 1, 0, Factions.COUNT)
+		FacHit.ENEMY_PREV:
+			_enemy_choice_idx = wrapi(_enemy_choice_idx - 1, 0, ENEMY_CHOICES.size())
+		FacHit.ENEMY_NEXT:
+			_enemy_choice_idx = wrapi(_enemy_choice_idx + 1, 0, ENEMY_CHOICES.size())
+		_:
+			return
+	SoundManager.ui_click()
+	queue_redraw()
 
 
 func _confirm_armed() -> bool:

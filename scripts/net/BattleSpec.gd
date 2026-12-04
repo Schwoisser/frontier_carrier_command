@@ -26,6 +26,7 @@ class CommanderSpec extends RefCounted:
 	var is_bot: bool = false
 	var is_local_human: bool = false
 	var display_name: String = ""
+	var faction: int = 0            # Factions.Id — this commander's carrier and wings fly it
 	var carrier_class: int = 0
 	var carrier_hull_pct: float = 1.0
 	var wings: Array = []                  # Array[WingData] — this commander's roster
@@ -44,5 +45,6 @@ class CommanderSpec extends RefCounted:
 # Mirrors the SectorData fleet dict shape so tactical spawn can reuse fleet builders.
 class FleetSpec extends RefCounted:
 	var team: int = 1
+	var faction: int = 0                   # Factions.Id — WarStateManager.side_factions[team]
 	var composition: Dictionary = {}       # {frigates, destroyers, cruisers, support_carriers, carriers}
 	var anchor: int = -1                   # sector idx the fleet is anchored to (for spawn geometry)

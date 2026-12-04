@@ -26,6 +26,7 @@ signal quit_to_menu()                       # SAVE & MENU — persist, then exit
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const UIChrome     = preload("res://scripts/ui/UIChrome.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+const Factions     = preload("res://scripts/data/Factions.gd")
 
 # ---------------------------------------------------------------------------
 # Layout constants (mirrors BaseScreen)
@@ -128,6 +129,7 @@ func _draw() -> void:
 	var stat_h := 96.0
 	UIChrome.draw_panel_chrome(self, px, y, pw, stat_h)
 	UIChrome.draw_kv_band(self, px, y, pw, "CARRIER STATUS", C_ACCENT)
+	_draw_side_factions(font, px + pw - 8.0, y + 12.0)
 	var sy := y + 22.0
 	var class_labels := ["ESCORT CARRIER", "FLEET CARRIER", "SUPERCARRIER"]
 	UIChrome.draw_stat_line(self, font, px, sy, pw, "CLASS",
@@ -397,6 +399,30 @@ func _move_size_col(size_class: int, side_col: Color) -> Color:
 	return Color(side_col.r, side_col.g, side_col.b, 0.55)
 
 
+# The war's two side factions, "FED vs CAT", right-aligned to `right_x` on the
+# baseline `base_y`: the local commander's side first in the friendly accent,
+# the opposing side in the hostile one. Colour is the side, the tag the faction.
+func _draw_side_factions(font: Font, right_x: float, base_y: float) -> void:
+	var sides: Array = WarStateManager.side_factions
+	if sides.size() < 2:
+		return
+	var mine: int = clampi(CampaignCmds.side_of(GameManager.local_peer_id), 0, 1)
+	var parts: Array = [
+		[Factions.tag(int(sides[mine])), C_ACCENT],
+		["  vs  ", C_DIM],
+		[Factions.tag(int(sides[1 - mine])), C_DANGER],
+	]
+	var total := 0.0
+	for part: Array in parts:
+		total += font.get_string_size(String(part[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	var x := right_x - total
+	for part: Array in parts:
+		var txt: String = String(part[0])
+		var col: Color = part[1]
+		draw_string(font, Vector2(x, base_y), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col)
+		x += font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+
+
 # ── COMMANDERS panel (M5) ───────────────────────────────────────────────────
 # One row per commander (human/bot, both sides): side tag, sector, and the
 # commander's designated mission. Sectors holding ≥2 commanders earn a JOINT
@@ -431,7 +457,7 @@ func _draw_commanders_panel(y: float, font: Font) -> float:
 		var nm: String = str(c.get("name", ""))
 		if nm.is_empty():
 			nm = "BOT" if is_bot else "CMDR"
-		var who := "%s %s" % [glyph, nm]
+		var who := "%s %s %s" % [glyph, Factions.tag(int(c.get("faction", Factions.DEFAULT))), nm]
 		if is_local:
 			who += " (YOU)"
 		var name_col: Color = C_PRIMARY if is_local else side_col
@@ -455,7 +481,7 @@ func _draw_commanders_panel(y: float, font: Font) -> float:
 # Defensive commander reader — mirrors WarMapDisplay._read_commanders. Uses the
 # M0 registry (GameManager.commanders()) when available, else synthesizes the
 # single local human commander from the flat fields. Each entry:
-# {sector, side, is_bot, is_local, name, designation}.
+# {sector, side, is_bot, is_local, name, designation, faction}.
 func _read_commanders() -> Array:
 	if GameManager.has_method("commanders"):
 		var raw: Array = GameManager.commanders()
@@ -468,6 +494,7 @@ func _read_commanders() -> Array:
 				"is_local": int(_cmd_field(ps, "peer_id", -1)) == GameManager.local_peer_id,
 				"name": str(_cmd_field(ps, "display_name", "")),
 				"designation": int(_cmd_field(ps, "designated_mission_type", 0)),
+				"faction": int(_cmd_field(ps, "faction", Factions.DEFAULT)),
 			})
 		return out
 	return [{
@@ -477,6 +504,7 @@ func _read_commanders() -> Array:
 		"is_local": true,
 		"name": "CMDR",
 		"designation": GameManager.designated_mission_type,
+		"faction": GameManager.faction,
 	}]
 
 

@@ -28,13 +28,17 @@ extends Node
 # LAN / direct-IP for v1 (specs/multiplayer-plan.md §8) — no relay / NAT punch.
 
 # ── Signals (the surface LockstepEngine + UI consume) ───────────────────────
-# players is an Array of Dictionaries: {peer_id:int, team:int, name:String}.
+# players is an Array of Dictionaries: {peer_id:int, team:int, name:String,
+# faction:int}. `faction` is a Factions.Id; read it with entry_faction(), which
+# treats a missing key as the Federation.
 signal match_started(seed: int, players: Array)
 signal match_ended()
 signal peer_dropped(peer_id: int)
 signal lobby_changed()
 
 # ── Constants ────────────────────────────────────────────────────────────────
+const Factions = preload("res://scripts/data/Factions.gd")
+
 const DEFAULT_PORT := 7755
 const MAX_CLIENTS := 8
 
@@ -76,16 +80,25 @@ var match_kind: String = ""
 # Campaign bot fill per side, chosen by the host. _finalize_seats tops each side
 # up to this many bots (two-team modes cap it at the mode's per_team capacity).
 var bots_per_team: int = 0
+# Faction of a side with NO human player: the bot commanders and NPC fleets of a
+# campaign side every human is playing against, the co-op AI team. Chosen by
+# the host in the lobby; Factions.RANDOM (the default) leaves it to the match
+# seed. Synced with the roster and carried in the start handshake, so every
+# client resolves the same faction. No effect on a side that has a human.
+var ai_side_faction: int = Factions.RANDOM
 # The campaign's commander seats: humans first in roster order, then bot fill.
 # Built on the host by _finalize_seats and carried VERBATIM in the start
 # handshake, so every client boots start_multi_commander_campaign from identical
-# input. Shape: {peer_id, side, team, is_bot, name}.
+# input. Shape: {peer_id, side, team, is_bot, name, faction}.
 var seats: Array = []
-var players: Array = []         # authoritative on host: {peer_id, team, name} dicts
+var players: Array = []         # authoritative on host: {peer_id, team, name, faction} dicts
 
 var _active: bool = false
 var _is_host: bool = false
 var _local_name: String = ""
+# The local player's faction pick (Factions.Id). Kept here so a pick made before
+# hosting / joining is carried into the roster entry once there is one.
+var _local_faction: int = Factions.DEFAULT
 var _ready_set: Dictionary = {} # peer_id -> bool (host-side ready ledger)
 
 
@@ -125,6 +138,26 @@ func team_of(peer_id: int) -> int:
 
 func player_count() -> int:
 	return players.size()
+
+
+# Faction (Factions.Id) of a roster entry. An entry without the key — or with an
+# id no faction has — reads as the Federation.
+static func entry_faction(entry: Dictionary) -> int:
+	var f: int = int(entry.get("faction", Factions.DEFAULT))
+	return f if Factions.is_valid(f) else Factions.DEFAULT
+
+
+# Three-letter faction tag of a roster entry, for rosters and HUD rows.
+static func entry_faction_tag(entry: Dictionary) -> String:
+	return Factions.tag(entry_faction(entry))
+
+
+# Faction of a peer in the roster; the Federation if the peer is unknown.
+func faction_of(peer_id: int) -> int:
+	for p: Dictionary in players:
+		if int(p["peer_id"]) == peer_id:
+			return entry_faction(p)
+	return Factions.DEFAULT
 
 
 # Round-trip time to a peer in milliseconds, or -1 when unknown.
@@ -215,7 +248,8 @@ func host_game(port: int, mode: String, player_name: String,
 	local_peer_id = multiplayer.get_unique_id()  # 1 for the server
 
 	# Seed the host roster with itself. Teams are finalized at start_match.
-	players = [{"peer_id": local_peer_id, "team": 0, "name": _local_name}]
+	players = [{"peer_id": local_peer_id, "team": 0, "name": _local_name,
+		"faction": _local_faction}]
 	_ready_set = {local_peer_id: false}
 	lobby_changed.emit()
 
@@ -252,6 +286,7 @@ func leave() -> void:
 	match_seed = 0
 	seats = []
 	bots_per_team = 0
+	ai_side_faction = Factions.RANDOM
 	if was_active:
 		match_ended.emit()
 	lobby_changed.emit()
@@ -267,7 +302,8 @@ func _on_peer_connected(id: int) -> void:
 	# A client joined — register it (team assigned provisionally; finalized at
 	# start_match) and push the updated roster to everyone.
 	if team_of(id) == -1:
-		players.append({"peer_id": id, "team": 0, "name": "PLAYER %d" % id})
+		players.append({"peer_id": id, "team": 0, "name": "PLAYER %d" % id,
+			"faction": Factions.DEFAULT})
 		_ready_set[id] = false
 	_broadcast_roster()
 	lobby_changed.emit()
@@ -290,6 +326,10 @@ func _on_connected_to_server() -> void:
 	local_peer_id = multiplayer.get_unique_id()
 	# Tell the host our chosen name; the host folds it into the roster.
 	_register_name.rpc_id(1, _local_name)
+	# ...and the faction picked before joining, if it is not the default the host
+	# minted the entry with.
+	if _local_faction != Factions.DEFAULT:
+		_set_faction_rpc.rpc_id(1, _local_faction)
 	lobby_changed.emit()
 
 
@@ -321,18 +361,20 @@ func _register_name(name: String) -> void:
 # Host → all clients: full authoritative roster + ready ledger.
 @rpc("authority", "call_remote", "reliable")
 func _sync_roster(roster: Array, ready_ledger: Dictionary, mode: String,
-		kind: String, bots: int) -> void:
+		kind: String, bots: int, ai_faction: int) -> void:
 	players = roster
 	_ready_set = ready_ledger
 	match_mode = mode
 	match_kind = kind
 	bots_per_team = bots
+	ai_side_faction = _clean_ai_choice(ai_faction)
 	lobby_changed.emit()
 
 
 func _broadcast_roster() -> void:
 	# call_remote: clients receive it; host already holds the authoritative copy.
-	_sync_roster.rpc(players, _ready_set, match_mode, match_kind, bots_per_team)
+	_sync_roster.rpc(players, _ready_set, match_mode, match_kind, bots_per_team,
+		ai_side_faction)
 
 
 func _remove_player(id: int) -> void:
@@ -368,6 +410,53 @@ func _set_ready_rpc(value: bool) -> void:
 	lobby_changed.emit()
 
 
+# ── Faction pick ─────────────────────────────────────────────────────────────
+# Same shape as the ready flag: any peer sets its OWN faction, the host writes it
+# into that peer's roster entry and rebroadcasts. Callable before hosting /
+# joining, where it only records the pick for the roster entry to come. The
+# roster carries it in both match kinds; a campaign copies it into the seats.
+
+func set_faction(id: int) -> void:
+	if not Factions.is_valid(id):
+		return
+	_local_faction = id
+	if not _active:
+		return
+	if _is_host:
+		if _apply_faction(local_peer_id, id):
+			_broadcast_roster()
+			lobby_changed.emit()
+	elif local_peer_id != 0:
+		_set_faction_rpc.rpc_id(1, id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _set_faction_rpc(id: int) -> void:
+	if not _is_host:
+		return
+	if _apply_faction(multiplayer.get_remote_sender_id(), id):
+		_broadcast_roster()
+		lobby_changed.emit()
+
+
+# Host-side write of one peer's faction into its roster entry. Returns true when
+# the roster changed. An id no faction has, or a peer not in the roster, is
+# ignored, and so is any pick after the match seed is drawn: the roster is sim
+# input from then on, and a late pick would change it on the host alone. The
+# ready ledger is left alone: nothing else in the lobby un-readies a player
+# (there is no team change to mirror).
+func _apply_faction(peer_id: int, id: int) -> bool:
+	if not Factions.is_valid(id) or match_seed != 0:
+		return false
+	for p: Dictionary in players:
+		if int(p["peer_id"]) == peer_id:
+			if entry_faction(p) == id:
+				return false
+			p["faction"] = id
+			return true
+	return false
+
+
 # ── Match start (host-only) ──────────────────────────────────────────────────
 # Host picks the seed (the ONE sanctioned entropy source), finalizes team
 # assignment per mode, RPCs all peers to begin, emits match_started locally, and
@@ -382,7 +471,8 @@ func start_match() -> void:
 	_finalize_teams()
 	seats = _finalize_seats() if match_kind == KIND_CAMPAIGN else []
 	# Broadcast begin to clients, then begin locally.
-	_begin_match.rpc(match_seed, players, coop_difficulty, match_kind, seats)
+	_begin_match.rpc(match_seed, players, coop_difficulty, match_kind, seats,
+		ai_side_faction)
 	_begin_local(match_seed, players)
 
 
@@ -405,15 +495,45 @@ func set_match_kind(kind: String) -> void:
 	lobby_changed.emit()
 
 
+# Host-only lobby setting: the faction of a side with no human (a faction id,
+# or Factions.RANDOM for the seeded pick). Rebroadcast so every lobby shows it.
+# There is no client → host request for it: a joiner's call stops here.
+func set_ai_side_faction(choice: int) -> void:
+	if _apply_ai_side_faction(choice):
+		_broadcast_roster()
+		lobby_changed.emit()
+
+
+# The write behind set_ai_side_faction. Returns true when the setting changed.
+# Refused off the host, for a value that is neither a faction nor RANDOM, and
+# once the match seed is drawn: from then on it is sim input, and the clients
+# already hold the value the match started with.
+func _apply_ai_side_faction(choice: int) -> bool:
+	if not _is_host or match_seed != 0:
+		return false
+	if choice != Factions.RANDOM and not Factions.is_valid(choice):
+		return false
+	if choice == ai_side_faction:
+		return false
+	ai_side_faction = choice
+	return true
+
+
+# A received ai_side_faction: a faction id as is, anything else RANDOM.
+static func _clean_ai_choice(choice: int) -> int:
+	return choice if Factions.is_valid(choice) else Factions.RANDOM
+
+
 # Host → clients: the finalized seed + roster (+ campaign seats); begin the match.
 @rpc("authority", "call_remote", "reliable")
 func _begin_match(seed: int, roster: Array, difficulty: int, kind: String,
-		seat_arr: Array) -> void:
+		seat_arr: Array, ai_faction: int) -> void:
 	match_seed = seed
 	players = roster
 	coop_difficulty = difficulty
 	match_kind = kind
 	seats = seat_arr
+	ai_side_faction = _clean_ai_choice(ai_faction)
 	_begin_local(seed, roster)
 
 
@@ -442,6 +562,12 @@ func boot_match_state(seed: int, roster: Array) -> void:
 		# BattleSpecs list commanders in that order.
 		GameManager.players.clear()
 		GameManager.start_multi_commander_campaign(MATCH_MAP_SIZE, seed, seats)
+		# start_multi_commander_campaign takes each side's NPC faction from its
+		# first seat, which is side_factions_of for every seated side. A side
+		# with no seat at all (co-op with no bots) has none to read, so the pair
+		# is pinned here and the campaign and the skirmish follow one rule.
+		var camp_f: Array[int] = side_factions_of(roster, seed, ai_side_faction)
+		WarStateManager.side_factions = [camp_f[0], camp_f[1]]
 		return
 
 	# Skirmish. All peers build the IDENTICAL sector map from the shared match
@@ -453,7 +579,11 @@ func boot_match_state(seed: int, roster: Array) -> void:
 	# registry bridge below because new_campaign resets GameManager's flat
 	# (local-player) fields but leaves local_peer_id and the players registry
 	# untouched.
-	GameManager.new_campaign(MATCH_MAP_SIZE, seed)
+	# The two sides' NPC factions come from the roster, the seed and the host's
+	# ai_side_faction (all three synced by the start handshake), in absolute
+	# side order (never "mine / theirs"), so every client agrees.
+	var side_f: Array[int] = side_factions_of(roster, seed, ai_side_faction)
+	GameManager.new_campaign(MATCH_MAP_SIZE, seed, side_f[0], side_f[1])
 
 	# Bridge into GameManager's per-peer registry (Agent #4) and mint one
 	# deterministic skirmish fleet per player (Agent #5). Every client builds
@@ -515,15 +645,23 @@ func _finalize_teams() -> void:
 # humans-only (the bots are the enemy); two-team modes cap the fill at the mode's
 # per_team capacity. The host builds this once and ships it verbatim, so clients
 # never re-derive it. Static on its inputs so tests can call it directly.
+#
+# Factions: a human seat carries its roster entry's faction; a bot seat carries
+# its side's faction from side_factions_of (the side's first human's, else
+# `ai_choice`, the host's ai_side_faction, resolved against `seed_val`, the
+# match seed).
 func _finalize_seats() -> Array:
-	return build_seats(players, match_mode, bots_per_team)
+	return build_seats(players, match_mode, bots_per_team, match_seed,
+		ai_side_faction)
 
 
-static func build_seats(roster: Array, mode: String, bots: int) -> Array:
+static func build_seats(roster: Array, mode: String, bots: int,
+		seed_val: int = 0, ai_choice: int = Factions.RANDOM) -> Array:
 	var out: Array = []
 	var cfg: Dictionary = MODE_TEAMS.get(mode, MODE_TEAMS["1v1"])
 	var per_team: int = int(cfg["per_team"])
 	var human_on_team := {0: 0, 1: 0}
+	var side_f: Array[int] = side_factions_of(roster, seed_val, ai_choice)
 	for p: Dictionary in roster:
 		var team: int = clampi(int(p["team"]), 0, 1)
 		out.append({
@@ -532,6 +670,7 @@ static func build_seats(roster: Array, mode: String, bots: int) -> Array:
 			"team": team,
 			"is_bot": false,
 			"name": String(p["name"]),
+			"faction": entry_faction(p),
 		})
 		human_on_team[team] = int(human_on_team[team]) + 1
 	var bot_idx := 0
@@ -548,8 +687,30 @@ static func build_seats(roster: Array, mode: String, bots: int) -> Array:
 				"team": team,
 				"is_bot": true,
 				"name": "BOT %d" % (bot_idx + 1),
+				"faction": side_f[team],
 			})
 			bot_idx += 1
+	return out
+
+
+# The faction of each side, [side 0, side 1], for everything on that side no
+# human picked for: bot commanders, NPC fleets, the co-op AI team. A side takes
+# its FIRST human's faction (roster order). A side with no human takes
+# `ai_choice`, the host's ai_side_faction: a faction id is used as given (the
+# opposing side's own faction included: a mirror match is a legal choice), and
+# Factions.RANDOM becomes a seeded pick that is never the opposing side's
+# faction. Inputs are the synced roster (finalized teams), the match seed and
+# the synced host setting only, so every client gets the same pair.
+static func side_factions_of(roster: Array, seed_val: int,
+		ai_choice: int = Factions.RANDOM) -> Array[int]:
+	var out: Array[int] = [-1, -1]
+	for p: Dictionary in roster:
+		var team: int = clampi(int(p["team"]), 0, 1)
+		if out[team] < 0:
+			out[team] = entry_faction(p)
+	for side: int in [0, 1]:
+		if out[side] < 0:
+			out[side] = Factions.resolve_choice(ai_choice, seed_val, side, out[1 - side])
 	return out
 
 
