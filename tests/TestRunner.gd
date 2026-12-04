@@ -9,7 +9,13 @@ extends Node
 # =============================================================================
 
 
+const TEST_SAVE_PATH := "user://test_save.json"
+
+
 func _ready() -> void:
+	# Redirect every save/load/delete in the run to a throwaway file so the
+	# player's real campaign save (SaveManager.SAVE_PATH) is never touched.
+	SaveManager.save_path = TEST_SAVE_PATH
 	var suites: Array = [
 		load("res://tests/unit/TestSectorData.gd").new(),
 		load("res://tests/unit/TestPilotData.gd").new(),
@@ -65,4 +71,5 @@ func _ready() -> void:
 		print("%d SUITE(S) FAILED" % total_fail)
 	print("==========================================================\n")
 
+	SaveManager.delete_save()
 	get_tree().quit(1 if total_fail > 0 else 0)

@@ -106,10 +106,12 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
 
 ## Known issues / cleanup
 
-- [ ] **Battle-end tests write the real save.** `TestCampaignBattle`'s battle-end
-      cases reach `SaveManager.save_game()`, which writes `user://save.json` — a
-      test run can overwrite a live campaign save. Point SaveManager at a test path
-      under the runner.
+- [x] ~~**Battle-end tests write the real save.**~~ Resolved: `SaveManager.save_path`
+      (defaults to `SAVE_PATH` = `user://save.json`) is the path every save / load /
+      delete uses; `tests/TestRunner.gd` points it at `user://test_save.json` for the
+      whole run and deletes that file at the end. The manual tools (`MpSmoke`,
+      `MpMatchTest`) don't redirect it — they don't call the save paths today, but a
+      future tool that resolves a battle or jumps sectors should set it too.
 
 - [x] ~~**Pre-existing test failure:** `TestCampaignProduction._test_migration_only_frigates`.~~
       Resolved: it was a **stale test** asserting pre-capital-flow behavior, not a code

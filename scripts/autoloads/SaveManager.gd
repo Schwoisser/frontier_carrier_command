@@ -3,13 +3,16 @@ extends Node
 # =============================================================================
 #  SaveManager — serialises / deserialises all persistent game state to JSON.
 #
-#  Save file: user://save.json
+#  Save file: user://save.json (SAVE_PATH; overridable via save_path for tests)
 #  Auto-save: persistent-hub milestones — jump (tick_war_for_jump), drydock
 #             repair, shop purchase, and mission resolution (apply_mission_outcome).
 #  Auto-load: explicit only — MainMenu's LOAD GAME button calls load_game().
 # =============================================================================
 
 const SAVE_PATH    := "user://save.json"
+# Active save file. Production keeps SAVE_PATH; the headless test runner points
+# this at a throwaway file so a test run never touches the player's campaign.
+var save_path: String = SAVE_PATH
 # v3: adds support_carriers to enemy_fleet / friendly_fleet. v1/v2 saves are
 # read by defaulting the missing key to 0 — the deserialiser only copies
 # keys that exist in the saved dict, so SectorData's default 0 stands.
@@ -36,12 +39,12 @@ const SAVE_VERSION := 11
 
 
 func has_save() -> bool:
-	return FileAccess.file_exists(SAVE_PATH)
+	return FileAccess.file_exists(save_path)
 
 
 func delete_save() -> void:
-	if FileAccess.file_exists(SAVE_PATH):
-		DirAccess.remove_absolute(SAVE_PATH)
+	if FileAccess.file_exists(save_path):
+		DirAccess.remove_absolute(save_path)
 		print("[Save] Save file deleted.")
 
 
@@ -106,9 +109,9 @@ func save_game() -> void:
 		"local_peer_id": GameManager.local_peer_id,
 	}
 
-	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	var file := FileAccess.open(save_path, FileAccess.WRITE)
 	if file == null:
-		push_error("[Save] Cannot open save file for writing: " + SAVE_PATH)
+		push_error("[Save] Cannot open save file for writing: " + save_path)
 		return
 	file.store_string(JSON.stringify(data, "\t"))
 	file.close()
@@ -124,10 +127,10 @@ func save_game() -> void:
 # ---------------------------------------------------------------------------
 
 func load_game() -> bool:
-	if not FileAccess.file_exists(SAVE_PATH):
+	if not FileAccess.file_exists(save_path):
 		return false
 
-	var file := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	var file := FileAccess.open(save_path, FileAccess.READ)
 	if file == null:
 		push_error("[Save] Cannot open save file for reading.")
 		return false

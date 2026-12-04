@@ -318,7 +318,7 @@ func _draw_footer(font: Font) -> void:
 	var status: String
 	var status_col := C_DIM
 	if SaveManager.has_save():
-		var mtime := FileAccess.get_modified_time(SaveManager.SAVE_PATH)
+		var mtime := FileAccess.get_modified_time(SaveManager.save_path)
 		var dt := Time.get_datetime_dict_from_unix_time(mtime)
 		status = "LAST SAVE  %04d·%02d·%02d  ·  %02d:%02d" % [
 			dt.year, dt.month, dt.day, dt.hour, dt.minute
