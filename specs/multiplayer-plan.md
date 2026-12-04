@@ -5,6 +5,7 @@ Section 6's table carries a per-package status; §10's open decisions are now cl
 and recorded inline. The sections below are kept as the design record — where the
 implementation diverged from the original plan, the divergence is called out in place
 rather than edited away.
+**v2 (2026-12-04):** multiplayer becomes the shared multi-commander campaign — see §11. Sections 1–10 are the v1 (skirmish) record.
 **Goal:** Add same-battle real-time multiplayer to the tactical layer — 1v1, 2v2, 4v4, and co-op vs AI — where each human commands their own carrier + wings in one shared tactical map. Replace the time-acceleration control with a carrier in-system jump ability.
 
 ---
@@ -118,7 +119,7 @@ Today `GameManager` is a singleton holding *the* player (one carrier, one fuel p
 - **N carriers.** `_carrier_ids` maps peer → carrier unit id; `_carrier_id` stays the *local* carrier so every HUD / camera / overlay call site is untouched. `_carrier_for(u)` resolves a unit's **own** carrier — without it a teammate's bomber escorts, relaunches off, and docks on your deck.
 - **Fog of war per team** (`_update_visibility`): visibility is computed **per side**, not per client — `_visible_enemy_ids` is "what team 0 sees of team 1" and `_visible_friendly_ids` is the mirror. Both already existed and are identical on every client, which is what makes them safe for the *sim* to read (targeting) as well as the view. A team-1 client renders through `_vis_set_for(_local_team)`, not by touching `_visible_enemy_ids` directly. Co-op shared vision needed no work: every friendly sensor feeds the same per-side set by construction.
 - **Win/lose:** team elimination (all of a team's carriers destroyed) or HQ capture if the strategic layer is in scope (out of scope for v1 — see §8).
-- **The strategic war model stays single-faction for v1.** `WarStateManager`'s friendly-vs-enemy sector model does **not** support N human factions without a rewrite. v1 multiplayer is a *tactical-battle* match (skirmish on one tactical map), not a shared persistent campaign. Strategic multiplayer is explicitly deferred.
+- **The strategic war model stays single-faction for v1.** `WarStateManager`'s friendly-vs-enemy sector model does **not** support N human factions without a rewrite. v1 multiplayer is a *tactical-battle* match (skirmish on one tactical map), not a shared persistent campaign. Strategic multiplayer is explicitly deferred. *(Superseded for v2 — §11.)*
 
 ---
 
@@ -169,7 +170,7 @@ At each step: run the determinism harness (§3) and a 2-client local smoke test.
 
 **In:** tactical-battle skirmish multiplayer (1v1/2v2/4v4/coop-vs-AI) on a single tactical map; deterministic lockstep; jump ability; team/ownership; lobby.
 
-**Out (deferred):** shared *persistent strategic campaign* multiplayer (the N-faction `WarStateManager` rewrite); save/load of multiplayer matches; matchmaking/dedicated servers (LAN/direct-IP first); spectators; reconnect-into-running-match (resync handles desync, not late join).
+**Out (deferred):** shared *persistent strategic campaign* multiplayer — **now decided for v2, see §11** (no N-faction rewrite needed: the two-sided multi-commander campaign carries it); save/load of multiplayer matches; matchmaking/dedicated servers (LAN/direct-IP first); spectators; reconnect-into-running-match (resync handles desync, not late join).
 
 ---
 
@@ -227,3 +228,140 @@ All five are now **closed**. Recorded here as the decision log:
 - **Transport** — LAN / direct-IP ENet, as recommended. No relay / NAT punch.
 - **Jump cooldown / range** — `CARRIER_INSYS_JUMP_COOLDOWN = 60 s`, `CARRIER_INSYS_JUMP_RANGE = 7000 px`. A click past the ring is **clamped onto it**, not rejected — an ability that silently eats an order is worse than one that does the sensible nearby thing.
 - **Friendly fire** — **OFF**, in both co-op and PvP. Targeting only ever picks the opposing side (`_find_target_for_weapon` resolves `target_team` as the attacker's opposite), so this is the existing behaviour rather than an added rule. Revisit only with a deliberate design reason; turning it on means auditing every auto-fire trigger.
+
+---
+
+## 11. v2 — campaign multiplayer (decided 2026-12-04)
+
+**Decision.** A multiplayer match is the **shared multi-commander campaign** (humans + bot
+commanders on two sides, travelling the war map, real-time strategic clock), not a one-off
+skirmish. This reverses the v1 scope boundary in §8 and the "strategic war model stays
+single-faction" bullet in §5. The two-sided `WarStateManager` is kept: the multi-commander
+campaign already runs N commanders per side on it, so no N-faction rewrite is needed.
+
+### 11.1 Humans in different sectors: every client simulates every live sector
+
+Each strategic sector is its own tactical map, so two humans can be fighting in different
+places at once. **Chosen: every client runs every *live* sector in lockstep and renders only
+the one holding its own carrier.**
+
+- A sector is **live** while at least one human commander's carrier is in it. Live sectors run
+  the full tactical sim.
+- Every other sector keeps today's campaign behaviour: bots there resolve off-screen through
+  `StrategicConductor` / `AbstractCombat`, which is already deterministic.
+- The number of live sectors is therefore at most the number of humans (≤ 8).
+
+**Rejected alternatives:**
+
+| Option | Why not |
+|---|---|
+| Keep humans together (shared route / follow-the-leader / one battle at a time, as Total War co-op does) | Total War can do it because its campaign is turn-based. Ours runs on a real-time clock, and tying fleets together stops it being a campaign. |
+| Host simulates sectors with a single human; clients receive streamed state | A second netcode model next to lockstep: state streaming at 30 Hz, a host round trip on every command, a mid-battle handoff whenever a second human enters or leaves, and the replay/state-hash checks no longer cover those sectors. Planetary Annihilation is server-authoritative, but for the *whole* game on a purpose-built engine. No precedent mixes the two per sector. |
+
+**Precedent:** lockstep with the whole world on every client is the standard RTS model
+(StarCraft, Age of Empires, Supreme Commander), and Sins of a Solar Empire runs many star
+systems in real time on every client. This is the closest analog to what we are building.
+
+### 11.2 Sim structure: one tactical-sim host per live sector
+
+Today `TacticalView` is one node holding one sector (`_units`, projectiles, fog sets, mission
+state), and travel swaps it in place (`_unload_sector` → `_load_sector`). v2 needs K of these
+at once.
+
+- **First cut: one `TacticalView` instance per live sector.** Only the local player's instance
+  is visible and takes input; the others run headless (hidden, no input, no camera). This is
+  how the test suites already drive the sim (mounted with `set_process(false)`, stepped via
+  `sim_step_once`), so stepping an instance from outside is proven.
+- **Later, if profiling or the local-only leaks demand it:** extract the sim state out of
+  `TacticalView` into a per-sector sim object and keep a single view.
+- **Hidden instances must not produce local feedback.** Notifications, sounds, camera moves and
+  overlays in a hidden instance must stay silent. Most of these are already gated on
+  `u.id == _carrier_id` / `_is_local_unit`; audit the rest.
+- **Unit ids are per instance.** Anything that crosses sectors (state hash, kill ledgers,
+  `BattleResult`) keys on `(sector_idx, unit id)`.
+
+### 11.3 Tick order (one lockstep tick)
+
+A single driver, not `TacticalView._sim_step`, owns the global order so every client agrees:
+
+1. Apply this tick's confirmed commands, routed to the instance that owns the unit, or to the
+   strategic layer for strategic commands.
+2. Step each live sector instance once, in **ascending `sector_idx`**.
+3. If `tick % StrategicConductor.STRATEGIC_TICK_INTERVAL == 0`, advance one strategic round.
+   This happens **once per tick**. Today the call lives inside `TacticalView._sim_step` behind
+   `not _mp_active()`; it moves to the driver.
+4. Process sector transitions queued this tick (§11.4) in a fixed order.
+
+The state hash (§1 desync guard) becomes `StrategicConductor.compute_strategic_hash()` folded
+with each live instance's `compute_state_hash`, in sector order.
+
+### 11.4 Sector transitions are lockstep commands
+
+This is why v1 suppressed travel in a match: `_begin_jump` unloads and reloads the sector on
+one client only (§8b). In v2 every transition goes through the command path and runs on
+every client on the same tick.
+
+- **Travel jump.** A new `CommandData` kind, `TRAVEL_JUMP(carrier, dest_sector)`, replaces the
+  local `_begin_jump` path in a match.
+- **Human enters a sector.**
+  - If the sector isn't live: create its instance, spawn the sector from its deterministic
+    seed plus the current war state, and add every commander already there (bots included),
+    via `BattleSpec`.
+  - If the sector is already live: add the arriving carrier and wings to the running instance
+    without touching what's there. This is the mid-session-arrival path.
+- **Bot commander enters a live sector.** It joins that instance the same way. A bot moving
+  between non-live sectors stays abstract.
+- **Human leaves a sector.** Remove the carrier and its owned units, and write hull, wings and
+  pilots back to its `PlayerState`. If no human is left, the sector stops being live: settle it
+  into the war state through `BattleResult`, hand any unresolved fight to `AbstractCombat`,
+  and free the instance. This also closes the single-player TODO "battle teardown when the
+  human leaves a co-located sector".
+- **Arrival spawn positions** come only from synced state (jump point, sector seed, SimRandom
+  keyed on tick and owner id), never from a client-local roll.
+
+### 11.5 Campaign surfaces in a match (revisiting §8b's table)
+
+| Surface | v2 rule |
+|---|---|
+| Travel jump points | On — through `TRAVEL_JUMP` (§11.4). |
+| STRATEGIC overlay | On, but **non-pausing** in a match. Mission designation becomes a command. |
+| Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command. Repair costs war ticks, which is a shared resource, so it must be synced. |
+| Space pause | Stays inert in a match: one player pausing would freeze everyone. |
+| Resupply transport | Per carrier, not one shared `_transport_id`. |
+| Kill streaming | `_flush_pending_kills` is driven from a `_process` timer (see the comment in `_load_sector`). It must move onto the sim tick, because in v2 it mutates shared war state. |
+
+### 11.6 Performance budget
+
+At 4v4 scale one tactical sector costs about 14 ms per sim tick (see the `perf(mp)` commits),
+against a 33 ms tick at `SIM_DT = 1/30`. The worst case is several humans in several busy
+sectors at once.
+
+- **Measure first.** Add a profiling run with 2 and 4 live sectors.
+- **If it doesn't fit,** there are deterministic levers: stagger expensive subsystems across
+  sectors (e.g. visibility every other tick per sector), or cap live sectors.
+- **Never base LOD on "which sector I am looking at".** That is client-local and desyncs.
+
+### 11.7 Work packages (order)
+
+1. **Driver + multi-instance host.** Step K `TacticalView` instances in sector order and move
+   the strategic round to the driver. Single-player keeps K = 1, so behaviour is unchanged.
+   Guard with the existing determinism harness extended to two instances.
+2. **Transitions as commands** (§11.4): `TRAVEL_JUMP`, enter/leave, mid-session arrival,
+   teardown into `BattleResult`.
+3. **Campaign surfaces as commands** (§11.5).
+4. **Lobby → campaign boot.** Seats from the lobby feed
+   `GameManager.start_multi_commander_campaign(sector_count, seed, seats)`, with bots filling
+   empty slots. Lift the `not _mp_active()` gates on the strategic clock and bot commanders.
+5. **State hash over strategic + all live sectors; profiling run.** Then `mp_match_test.sh`
+   extended to a campaign run where peers split into different sectors.
+
+### 11.8 Open decisions
+
+- **Skirmish mode.** Keep the v1 single-battle skirmish as a lobby mode next to campaign, or
+  replace it?
+- **Save/load of a campaign match.** Host-side save is the natural fit. In or out of the first
+  cut?
+- **Late join / reconnect.** Still out (§8)? A campaign match is long, so a dropped peer ending
+  the whole match hurts more than in a skirmish.
+- **Desync resync** (`LockstepEngine._request_resync`) is still a stub. Longer matches make a
+  real host-snapshot resync more valuable.
