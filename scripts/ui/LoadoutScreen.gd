@@ -74,10 +74,7 @@ const ROW_PAD     := 4.0
 # the command apply path.
 const WING_COSTS: Dictionary = CampaignCmds.WING_COSTS
 
-# Minimum carrier class required to buy (0=any, 1=Fleet+, 2=Super only)
-const WING_MIN_CLASS: Dictionary = {
-	WingData.WingType.CRUISER: 1,   # Fleet Carrier or better
-}
+const WING_MIN_CLASS: Dictionary = CampaignCmds.WING_MIN_CLASS
 
 const WING_ROLE: Dictionary = {
 	WingData.WingType.SCOUT:         "Sensor scout · reveals stealth",

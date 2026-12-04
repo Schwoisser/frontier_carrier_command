@@ -95,8 +95,10 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       WP2 transitions as commands, then WP4 lobby boot. Close the hazards in spec §11.9
       first (per-commander missions, owner-relative `_carrier_id` logic, mission
       resolution as a command).
-- [ ] **Shop wing-buy skips the class gate.** The draw shows a wing unbuyable below
-      `WING_MIN_CLASS`, but clicking still buys it (now in `CampaignCommands`).
+- [x] ~~**Shop wing-buy skips the class gate.**~~ Not reachable: the only gated wing
+      (CRUISER, 3 escort slots) can't fit an Escort carrier (2 slots), so bay room
+      refuses it first. `buy_wing` now checks `WING_MIN_CLASS` anyway (one rule shared
+      with the shop row), in case slot counts change.
 - [ ] **`mp_match_test.sh` end-of-run race.** Diffs whole hash logs; a 1-tick
       difference in stop tick reads as FAILED. Compare the common prefix.
 

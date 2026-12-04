@@ -42,6 +42,12 @@ const WING_COSTS: Dictionary = {
 	WingData.WingType.CRUISER:      2000,
 }
 
+# Minimum carrier class required to buy (0=any, 1=Fleet+, 2=Super only).
+# Enforced by buy_wing; LoadoutScreen re-exports it for the shop row display.
+const WING_MIN_CLASS: Dictionary = {
+	WingData.WingType.CRUISER: 1,   # Fleet Carrier or better
+}
+
 # Refit costs (point spend per wing)
 const COST_REFILL_PER_CRAFT := 60     # per missing craft when refilling a wing
 const COST_MODEL_OBS_TO_OUT := 120    # obsolete → outdated
@@ -264,6 +270,8 @@ static func buy_wing(target: Object, wtype: int, pilot_key: int) -> bool:
 	var slots: int = WingData.ESCORT_SLOTS.get(wtype, 0) if is_cap \
 		else WingData.BAY_SLOTS.get(wtype, 1)
 	if int(target.score) < cost:
+		return false
+	if int(target.carrier_class) < int(WING_MIN_CLASS.get(wtype, 0)):
 		return false
 	if is_cap:
 		if escort_count(target) - escorts_used(target) < slots:
