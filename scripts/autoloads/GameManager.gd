@@ -17,6 +17,9 @@ var state: State = State.MENU
 # ---------------------------------------------------------------------------
 enum CarrierClass { ESCORT, FLEET, SUPER }
 var carrier_class: CarrierClass = CarrierClass.ESCORT
+# The local commander's faction (Factions.Id). Mirrors PlayerState.faction for
+# the local peer; chosen at campaign start and fixed for the campaign.
+var faction: int = 0
 
 # ---------------------------------------------------------------------------
 # Per-player state registry (multiplayer Phase 1 — Agent #4)
@@ -148,6 +151,7 @@ func player(pid: int = local_peer_id) -> PlayerState:
 # point at, so single-player behaviour is unchanged.
 func push_local_to_state(pid: int = local_peer_id) -> void:
 	var ps: PlayerState = player(pid)
+	ps.faction               = faction
 	ps.carrier_class         = int(carrier_class)
 	ps.carrier_hull_pct      = carrier_hull_pct
 	ps.missions_succeeded    = missions_succeeded
@@ -175,6 +179,7 @@ func push_local_to_state(pid: int = local_peer_id) -> void:
 # read them.
 func pull_state_to_local(pid: int = local_peer_id) -> void:
 	var ps: PlayerState = player(pid)
+	faction               = ps.faction
 	carrier_class         = ps.carrier_class as CarrierClass
 	carrier_hull_pct      = ps.carrier_hull_pct
 	missions_succeeded    = ps.missions_succeeded
@@ -233,8 +238,12 @@ func enemy_commanders() -> Array:
 # Campaign init
 # ---------------------------------------------------------------------------
 
-func new_campaign(sector_count: int, seed_val: int) -> void:
+# `player_faction` / `enemy_faction` are Factions.Id values (specs/factions.md).
+# The defaults keep the pre-faction behaviour: both sides fly Federation hulls.
+func new_campaign(sector_count: int, seed_val: int, player_faction: int = 0, enemy_faction: int = 0) -> void:
 	WarStateManager.start_campaign(sector_count, seed_val)
+	WarStateManager.side_factions = [player_faction, enemy_faction]
+	faction = player_faction
 	_reset_local_to_fresh_campaign(seed_val)
 	# Persistent-hub flow: carrier starts in the HQ sector.
 	current_sector_idx = WarStateManager.hq_index()
@@ -277,7 +286,10 @@ func _reset_local_to_fresh_campaign(seed_val: int) -> void:
 # Unified SP/MP entry. `seats` is the shared seat array produced by both the SP
 # match-setup screen and the MP lobby/NetManager — an Array of Dictionaries:
 #
-#   { peer_id: int, side: int, team: int, is_bot: bool, name: String }
+#   { peer_id: int, side: int, team: int, is_bot: bool, name: String, faction: int }
+#
+# `faction` is a Factions.Id (optional, default 0 = Federation). Each side's NPC
+# fleets fly the faction of the FIRST seat on that side (seat order is synced).
 #
 # Two sides only: side 0 == friendly (team 0), side 1 == enemy (team 1). One
 # seat is the local human (peer_id == GameManager.local_peer_id, is_bot false).
@@ -291,6 +303,17 @@ func _reset_local_to_fresh_campaign(seed_val: int) -> void:
 # side goes to the highest-strategic_value same-side sector within 2 hops.
 func start_multi_commander_campaign(sector_count: int, seed_val: int, seats: Array) -> void:
 	WarStateManager.start_campaign(sector_count, seed_val)
+	# Factions first: the local roster below is built for the local faction.
+	var side_seen := {}
+	faction = 0
+	for seat: Dictionary in seats:
+		var s_side: int = int(seat.get("side", 0))
+		var s_faction: int = int(seat.get("faction", 0))
+		if not side_seen.has(s_side):
+			side_seen[s_side] = true
+			WarStateManager.side_factions[s_side] = s_faction
+		if int(seat.get("peer_id", 0)) == local_peer_id and not bool(seat.get("is_bot", false)):
+			faction = s_faction
 	_reset_local_to_fresh_campaign(seed_val)
 	WarStateManager.periodic_tick_elapsed = 0.0
 	state = State.TACTICAL
@@ -317,6 +340,7 @@ func start_multi_commander_campaign(sector_count: int, seed_val: int, seats: Arr
 		ps.is_bot        = is_bot
 		ps.commander_id  = pid
 		ps.display_name  = nm
+		ps.faction       = int(seat.get("faction", 0))
 
 		# Each commander flies a distinct-but-deterministic starting roster. Salt
 		# the per-campaign seed with the (virtual) peer_id so every roster differs

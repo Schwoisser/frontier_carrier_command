@@ -29,6 +29,7 @@ var display_name: String = ""
 # barrier — every client computes the same commands; abstract off-screen missions
 # resolve via AbstractCombat. Humans leave is_bot false.
 var side: int = 0             # 0 == FRIENDLY side, 1 == ENEMY side (SectorControl semantics)
+var faction: int = 0          # Factions.Id — synced; set from the seat (specs/factions.md)
 var is_bot: bool = false      # bot commander (driven by BotCommander / TacticalBotController) vs human
 var commander_id: int = 0     # stable id for SimRandom keying; mirrors peer_id (virtual for bots)
 
@@ -78,6 +79,7 @@ var jump_cooldown: float = 0.0            # seconds until the ability is ready a
 # Convenience: reset to a fresh-campaign baseline. Agent #4 wires this to
 # GameManager.new_campaign / lobby loadout assignment.
 func reset_defaults() -> void:
+	faction = 0
 	carrier_class = 0
 	carrier_hull_pct = 1.0
 	missions_succeeded = 0

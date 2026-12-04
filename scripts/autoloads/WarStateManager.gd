@@ -14,6 +14,9 @@ var sectors: Array = []          # Array[SectorData]
 var supply_tier: int = 4         # 1–4, derived from sectors held
 var war_tick_count: int = 0
 var campaign_seed: int = 0
+# Factions.Id per side [friendly, enemy] — which faction each side's NPC fleets
+# fly. Synced (set at campaign boot from the seats). specs/factions.md §3.
+var side_factions: Array = [0, 0]
 var campaign_size: int = 30      # number of sectors
 
 # Carrier's current sector — mirror of GameManager.current_sector_idx, set on
@@ -109,6 +112,7 @@ func start_campaign(size: int, seed_val: int) -> void:
 	campaign_size = size
 	campaign_seed = seed_val
 	sectors = SectorMapGenerator.generate(size, seed_val)
+	side_factions = [0, 0]
 	war_tick_count = 0   # a fresh campaign always starts at tick 0 (determinism: bot/SimRandom keys fold on it)
 	supply_credit = 0.0
 	intel_reveal.clear()
