@@ -750,8 +750,9 @@ var _local_carrier_lost: bool = false
 # hands a BattleSpec to begin_battle(). The battle reuses the multiplayer
 # N-carrier machinery above (_spawn_match_carrier / _spawn_match_wings,
 # _carrier_ids, per-peer wing offsets) with the spec's commander list standing in
-# for NetManager's roster. It is NOT a networked match — _mp_active() stays
-# false, so campaign furniture (travel JPs, base, strategic map) is untouched.
+# for NetManager's roster. Single-player and a networked CAMPAIGN match use it
+# alike; only a SKIRMISH (_mp_skirmish) spawns from NetManager's roster instead,
+# and only a skirmish drops the campaign furniture (travel JPs, base, strategic map).
 # Null / false in every other flow. Runtime-only; not persisted.
 var _battle_roster = null   # BattleSpec — untyped for cold-boot class-cache safety
 var _battle_active := false
@@ -847,6 +848,7 @@ const _SALT_DEFEND_WAVE: int   = 0x4457_4156      # "DWAV" — DEFEND wave origi
 const _SALT_MISSION_BUILD: int = 0x4D42_4C44      # "MBLD" — mission-builder RNG seeds
 const _SALT_ENEMY_LAUNCH: int  = 0x454C_4348      # "ELCH" — enemy hangar launch scatter
 const _SALT_STEALTH_PICK: int  = 0x5350_4943      # "SPIC" — stealth-encounter JP pick
+const _SALT_BASE_DOCK: int     = 0x4244_4F4B      # "BDOK" — base-dock replacement pilots
 
 # Monotonic projectile id, advanced once per spawned missile/torpedo. Spawn order
 # is itself a deterministic function of sim state (the _update_weapons walk over
@@ -1349,13 +1351,15 @@ var _strategic_hover := false
 # ---------------------------------------------------------------------------
 # Friendly base, shop & drydock (Part 6). The current sector spawns a base
 # station whenever it has_friendly_base(); the carrier docks by parking within
-# DOCK_RADIUS of _base_pos. Docking heals wings for free (replenish_wings_only,
-# once per dock via the _docked_at_base edge flag); the carrier HULL is repaired
+# DOCK_RADIUS of _base_pos. Docking heals wings for free (replenish_roster_at_base,
+# once per dock per commander via the _docked_at_base edge flags); the carrier HULL is repaired
 # only via the DRYDOCK action, which costs war ticks (decision #7). SHOP and
 # DRYDOCK context buttons enable only while docked.
 var _base_pos: Vector2 = Vector2.ZERO
 const DOCK_RADIUS := 90.0
-var _docked_at_base := false        # edge flag: true while parked at base this dock
+# Per-commander dock edge flags: pid -> true while that commander's carrier is
+# parked at the base this dock (one free wing replenish per dock, per commander).
+var _docked_at_base: Dictionary = {}
 var _btn_shop    := Rect2()
 var _shop_hover  := false
 var _btn_drydock := Rect2()
@@ -1640,6 +1644,7 @@ func _ready() -> void:
 	if not NetManager.match_ended.is_connected(_on_net_match_ended):
 		NetManager.match_ended.connect(_on_net_match_ended)
 	_spawn_all()
+	_boot_campaign_instances()
 	# Center camera on carrier
 	if _carrier_id in _units:
 		cam_pos = _units[_carrier_id].position
@@ -1859,25 +1864,32 @@ func _sim_step() -> void:
 			_encounter_timer = 180.0
 			# Deterministic frame roll (Agent #3) — keyed on the sim tick (+ salt)
 			# so the encounter fires on the same tick for every lockstep peer.
-			if SimRand.chance(SimRand.mix([_sim_tick, _SALT_STEALTH_ENC]), 0.03):
+			# The sector index keeps two live instances (§11.2) from rolling the
+			# same encounter on the same tick (§11.9 hazard 5).
+			if SimRand.chance(SimRand.mix([_sim_tick, _SALT_STEALTH_ENC,
+					_current_sector_idx]), 0.03):
 				_maybe_stealth_encounter()
 
 	# Notification timer
 	if _notif_ttl > 0.0:
 		_notif_ttl -= delta
 
-	# Friendly-base dock (Part 6) — when the carrier first parks at a friendly
-	# base, replenish WINGS for free (refill craft / replace KIA pilots / model
-	# maintenance). The carrier HULL is NOT healed here — drydock-only repair, at
-	# the cost of war ticks (decision #7). Edge-flagged with _docked_at_base so it
-	# fires once per dock and rearms when the carrier leaves the dock zone.
-	var at_base_now := _carrier_at_friendly_base()
-	if at_base_now and not _docked_at_base:
-		_docked_at_base = true
-		GameManager.replenish_wings_only()
-		_notif("WINGS REPLENISHED — DOCK AT DRYDOCK TO REPAIR HULL", 3.0)
-	elif not at_base_now and _docked_at_base:
-		_docked_at_base = false
+	# Friendly-base dock (Part 6) — when a human commander's carrier first parks
+	# at a friendly base, replenish THAT commander's WINGS for free (refill
+	# craft / replace KIA pilots / model maintenance). The carrier HULL is NOT
+	# healed here — drydock-only repair, at the cost of war ticks (decision #7).
+	# Edge-flagged per commander so it fires once per dock and rearms when the
+	# carrier leaves the dock zone. Every commander on this map, ascending id,
+	# keyed off its own carrier (§11.9 hazard 7) — never the viewer's.
+	if _base_pos != Vector2.ZERO or not _docked_at_base.is_empty():
+		for dpid: int in _instance_human_ids():
+			var at_base_now: bool = _commander_at_friendly_base(dpid)
+			var was_docked: bool = bool(_docked_at_base.get(dpid, false))
+			if at_base_now and not was_docked:
+				_docked_at_base[dpid] = true
+				_replenish_commander_at_base(dpid)
+			elif not at_base_now and was_docked:
+				_docked_at_base.erase(dpid)
 
 	# Resupply dock check — each commander's transport docks with THAT
 	# commander's carrier (§11.9 hazard 3), in ascending owner order.
@@ -2928,7 +2940,7 @@ func _draw_hud() -> void:
 	else:
 		var jp_hint: String = "LOW FUEL" if (jump_neighbor >= 0 and low_fuel) \
 			else "MOVE TO JUMP POINT"
-		if _mp_active():
+		if _mp_skirmish():
 			jp_hint = "SKIRMISH — ONE MAP"
 		_draw_button_disabled(font, _btn_jump, "JUMP", jp_hint)
 
@@ -4607,10 +4619,10 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 	# (no scene swap); the player then flies there via travel jump points. Always
 	# enabled.
 	if _btn_strategic.has_point(screen_pos):
-		# Overlays force-pause the sim, which in a match stops this peer driving
-		# the barrier and freezes every other client. The strategic map is a
-		# campaign surface with nothing to show in a skirmish anyway.
-		if not _mp_active():
+		# The strategic map is a campaign surface with nothing to show in a
+		# skirmish. In a campaign match it opens like single-player but does not
+		# pause the sim (_overlay_pauses_sim).
+		if not _mp_skirmish():
 			_open_strategic_overlay()
 		queue_redraw()
 		return
@@ -4723,8 +4735,8 @@ func _spawn_all() -> void:
 	# colours and the HUD all read it, and the local carrier's own team comes
 	# from it. Single-player (and any team-0 peer) stays 0. (Agent #5.)
 	_local_team = _resolve_local_team()
-	if _mp_active():
-		# Multiplayer: spawn EVERY player's fleet in ROSTER ORDER — the same
+	if _mp_skirmish():
+		# Multiplayer skirmish: spawn EVERY player's fleet in ROSTER ORDER — the same
 		# order on every client. This is load-bearing, not tidiness: unit ids are
 		# handed out by spawn order, and commands address units by id. Spawning
 		# "mine first, then the others" (the obvious shape) gives the host and the
@@ -4747,13 +4759,12 @@ func _spawn_all() -> void:
 # enemy / objective spawn. Called on first boot (via _spawn_all) and on every
 # sector reload (via _load_sector) — never spawns the persistent carrier / wings.
 func _spawn_sector_contents() -> void:
-	# Campaign-only furniture. A networked match is a single tactical battle on
-	# one map (spec §8): there is nowhere to travel to, no friendly base to dock
-	# at, and no ambient stealth encounter to seed. Sector travel is a
-	# TRAVEL_JUMP command now (§11.4), but a skirmish has no strategic layer to
-	# travel on until work package 4 lifts the match gates, so the travel jump
-	# points must not exist in the first place.
-	if not _mp_active():
+	# Campaign-only furniture. A networked SKIRMISH is a single tactical battle
+	# on one map (spec §8): there is nowhere to travel to, no friendly base to
+	# dock at, and no ambient stealth encounter to seed, so the travel jump
+	# points must not exist in the first place. A networked CAMPAIGN match keeps
+	# all of it, exactly like single-player (§11.7 WP4).
+	if not _mp_skirmish():
 		_setup_jump_points()
 		_setup_travel_jps()
 		_spawn_friendly_base()
@@ -4765,8 +4776,9 @@ func _spawn_sector_contents() -> void:
 	# play is a tactical skirmish, not a shared persistent campaign). The
 	# campaign's ambient war garrison is suppressed entirely; in co-op the AI
 	# fleet is built instead, and in PvP the only hulls on the map are the
-	# players'. (Agent #5 / #7.)
-	if _mp_active():
+	# players'. (Agent #5 / #7.) A campaign match falls through to the ambient
+	# garrison + mission spawn below, like single-player.
+	if _mp_skirmish():
 		if NetManager.is_coop():
 			_spawn_coop_ai_fleet()
 		return
@@ -5741,9 +5753,9 @@ func _wing_data_for(u: TUnit) -> WingData:
 # wing_idx offset for a peer, so two players' roster indices never collide in
 # _wing_index. Slot order comes from the (identical-on-every-client) roster.
 func _peer_wing_offset(peer_id: int) -> int:
-	if _battle_roster != null and not _mp_active():
+	if _battle_roster != null and not _mp_skirmish():
 		return maxi(0, _battle_owner_ids().find(peer_id)) * PEER_WING_STRIDE
-	if not _mp_active():
+	if not _mp_skirmish():
 		return 0
 	var slot: int = NetManager.peer_ids().find(peer_id)
 	return maxi(0, slot) * PEER_WING_STRIDE
@@ -5791,12 +5803,12 @@ func _spawn_carrier() -> void:
 # Which side is the local player on? NetManager's roster is authoritative; in
 # single-player (or before a match starts) this is 0 and nothing changes.
 func _resolve_local_team() -> int:
-	if _battle_roster != null and not _mp_active():
+	if _battle_roster != null and not _mp_skirmish():
 		for cs in _battle_roster.commanders:
 			if bool(cs.is_local_human):
 				return int(cs.team)
 		return 0
-	if not _mp_active():
+	if not _mp_skirmish():
 		return 0
 	var t: int = NetManager.team_of(NetManager.local_peer_id)
 	return t if t >= 0 else 0
@@ -5810,16 +5822,49 @@ func _mp_active() -> bool:
 	return NetManager.is_active()
 
 
+# Networked CAMPAIGN match, root instance only (§11.2 / §11.7 WP4): every
+# client simulates every live sector, so at boot each OTHER sector holding a
+# human commander gets a hidden instance, in ascending sector order, seeded from
+# the same build_sector_spec the root booted from (_maybe_begin_co_located_battle).
+# Which sector is the root differs per client (it is the local commander's);
+# the set of live instances, and how each one booted, does not.
+func _boot_campaign_instances() -> void:
+	if _host_sector_idx >= 0 or not _mp_active() or _mp_skirmish():
+		return
+	var live: Array[int] = []
+	for ps in GameManager.commanders():
+		if bool(ps.is_bot):
+			continue
+		var sidx: int = int(ps.current_sector_idx)
+		if sidx < 0 or sidx == _current_sector_idx or live.has(sidx):
+			continue
+		live.append(sidx)
+	live.sort()
+	var drv = _get_driver()
+	for sidx: int in live:
+		drv.spawn_instance(sidx, StrategicConductor.build_sector_spec(sidx))
+
+
+# A networked SKIRMISH (spec §8): one map, NetManager's roster, no strategic
+# layer. Every campaign surface (travel, strategic clock, overlays, friendly
+# base, co-location, bot commanders, resupply) is gated on this, not on
+# _mp_active(), so a networked CAMPAIGN match (§11) runs them like
+# single-player. _mp_active() stays the gate for what any match must do
+# differently: non-pausing overlays, no Space pause, the MP HUD panel.
+func _mp_skirmish() -> bool:
+	return NetManager.is_active() and not NetManager.is_campaign()
+
+
 # Peers on `team`, in roster order. Single-player returns the lone local peer so
 # the anchor maths below has one uniform code path.
 func _peers_on_team(team: int) -> Array:
-	if _battle_roster != null and not _mp_active():
+	if _battle_roster != null and not _mp_skirmish():
 		var mates: Array = []
 		for cs in _battle_roster.commanders:
 			if int(cs.team) == team:
 				mates.append(int(cs.owner_id))
 		return mates
-	if not _mp_active():
+	if not _mp_skirmish():
 		return [GameManager.local_peer_id] if team == 0 else []
 	var out: Array = []
 	for p in NetManager.players:
@@ -5851,7 +5896,7 @@ func _carrier_spawn_anchor(team: int, peer_id: int) -> Vector2:
 # seed, so nothing crosses the wire. Guarded against re-mint so a sector reload
 # keeps the same hulls.
 func _spawn_match_fleets() -> void:
-	if not _mp_active():
+	if not _mp_skirmish():
 		return
 	for p in NetManager.players:
 		var pid := int(p["peer_id"])
@@ -6009,14 +6054,20 @@ func _spec_side_live(spec, team: int) -> bool:
 
 
 # Ask the StrategicConductor whether the current sector is a co-located battle
-# (>=2 commanders here, >=1 human). Inert in a networked match (a skirmish has no
-# strategic layer) and whenever a roster is already set (explicit begin_battle).
+# (>=2 commanders here, >=1 human). Inert in a skirmish (no strategic layer) and
+# whenever a roster is already set (explicit begin_battle).
+#
+# A networked CAMPAIGN match takes the sector spec instead (every commander here,
+# a lone human too): the instance this client looks at must boot exactly like
+# the same sector's hidden instance on every other client — those are spawned
+# from build_sector_spec — or their unit ids and state hashes diverge on tick 0.
 func _maybe_begin_co_located_battle() -> void:
-	if _battle_roster != null or _mp_active():
+	if _battle_roster != null or _mp_skirmish():
 		return
 	if not StrategicConductor.has_method("build_battle_spec"):
 		return
-	var spec = StrategicConductor.build_battle_spec(_current_sector_idx)
+	var spec = StrategicConductor.build_sector_spec(_current_sector_idx) \
+		if _mp_active() else StrategicConductor.build_battle_spec(_current_sector_idx)
 	if spec != null:
 		begin_battle(spec)
 
@@ -6030,9 +6081,9 @@ func _maybe_begin_co_located_battle() -> void:
 # Arrivals join a running battle; with no battle running, a new one starts only
 # when both sides would field a live commander carrier (an ally passing through
 # alone does not trigger a one-sided instant "victory"). Pure function of the
-# synchronized commander registry + sim state. Inert in a networked match.
+# synchronized commander registry + sim state. Inert in a skirmish.
 func _sync_co_located_battle() -> void:
-	if _mp_active():
+	if _mp_skirmish():
 		return
 	# This instance's OWN sector (not GameManager's, which is the local player's),
 	# so each live sector instance the driver syncs picks up its own arrivals.
@@ -10047,7 +10098,9 @@ func _check_mission() -> void:
 	# mission the fight is over the moment one side has no carrier left. Runs
 	# before the carrier-destroyed branch so a dead local carrier in a 2v2
 	# reports "YOUR TEAM WAS ELIMINATED" only once the WHOLE side is gone.
-	if _mp_active():
+	# Skirmish only: a campaign match has missions and co-located battles, and
+	# resolves them through the same per-owner branches as single-player.
+	if _mp_skirmish():
 		_check_team_elimination()
 		# Elimination is the ONLY verdict in a match, so return unconditionally
 		# — never fall through to the per-mission branches below. Falling
@@ -11997,18 +12050,38 @@ func _can_call_resupply(pid: int = GameManager.local_peer_id) -> bool:
 	# never fired in an ambient friendly sector.)
 	if _resupply_runs.has(pid):
 		return false
-	# Campaign-only: resupply draws on the strategic war state (a friendly
-	# adjacent sector) and its spawn key (sector, tick) would give two players
-	# calling on the same tick the same lane. v1 skirmish has no supply layer
-	# (spec §8).
-	if _mp_active():
+	# Campaign-only: resupply draws on the strategic war state (a sector held
+	# by the caller's side, or adjacent to one). v1 skirmish has no supply layer
+	# (spec §8). The spawn key folds in the caller (_resupply_key), so two
+	# commanders calling on the same tick get distinct lanes.
+	if _mp_skirmish():
 		return false
 	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
 		return false
+	var held: int = _side_control(CampaignCmds.side_of(pid))
 	var here: SectorData = WarStateManager.sectors[_current_sector_idx]
-	if here.control == SectorData.SectorControl.FRIENDLY:
+	if here.control == held:
 		return true
-	return here.has_friendly_adjacent(WarStateManager.sectors)
+	for adj: int in here.adjacent_indices:
+		if (WarStateManager.sectors[adj] as SectorData).control == held:
+			return true
+	return false
+
+
+# The SectorControl value that means "held by strategic side `side`" (0 the
+# friendly side, 1 the enemy side).
+func _side_control(side: int) -> int:
+	return SectorData.SectorControl.ENEMY if side == 1 \
+		else SectorData.SectorControl.FRIENDLY
+
+
+# SimRandom key for commander `pid`'s resupply spawn on this tick. The caller
+# is folded in only for a real peer id, so single-player (pid 0) keeps its
+# historical key — and its historical lanes.
+func _resupply_key(pid: int) -> int:
+	if pid == 0:
+		return SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick])
+	return SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick, pid])
 
 
 # Spawn commander `pid`'s supply transport (§11.9 hazard 3): stamped with the
@@ -12019,7 +12092,7 @@ func _call_resupply(pid: int = GameManager.local_peer_id) -> void:
 	# Deterministic (Agent #5): the transport's entry lane was a bare
 	# randf_range. CALL_RESUPPLY is a networked command, so the spawn must be a
 	# pure function of already-synchronized state — the sim tick it executes on.
-	var rs_key: int = SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick])
+	var rs_key: int = _resupply_key(pid)
 	var spawn_pos := Vector2(40.0,
 		SimRand.randf_range_key(rs_key, WORLD_H * 0.25, WORLD_H * 0.75))
 
@@ -12045,10 +12118,11 @@ func _call_resupply(pid: int = GameManager.local_peer_id) -> void:
 	_jump_in(spawn_pos)
 	print("[Tactical] Resupply transport inbound.")
 
-	_maybe_spawn_interceptor(spawn_pos, t.id)
+	_maybe_spawn_interceptor(spawn_pos, t.id, pid)
 
 
-func _maybe_spawn_interceptor(spawn_pos: Vector2, transport_id: int) -> void:
+func _maybe_spawn_interceptor(spawn_pos: Vector2, transport_id: int,
+		pid: int = 0) -> void:
 	if _mission == null:
 		return
 	var target: SectorData = WarStateManager.sectors[_mission.target_sector_idx]
@@ -12061,7 +12135,8 @@ func _maybe_spawn_interceptor(spawn_pos: Vector2, transport_id: int) -> void:
 	# 0.55 spawn chance — the original was `if randf() > 0.55: return`, i.e. it
 	# CONTINUED 55% of the time. Keep the probability on the continue side when
 	# inverting the guard. (docs/tactical-ui.md § Resupply states 55%.)
-	var ic_key: int = SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick, 1])
+	var ic_key: int = SimRand.mix([_resupply_key(pid), 1]) if pid != 0 \
+		else SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick, 1])
 	if not SimRand.chance(ic_key, 0.55):
 		return
 
@@ -12215,15 +12290,20 @@ func _apply_command(cmd) -> void:
 	# local commander, its PlayerState for anyone else — never implicitly on
 	# "the local player".
 	if CampaignCmds.handles(cmd.kind):
-		CampaignCmds.apply(cmd, cmd.peer_id, _sim_tick)
+		# DESIGNATE is a strategic-map pick, valid anywhere; every other
+		# campaign surface is a base service.
+		if cmd.kind == K.DESIGNATE_MISSION or _base_service_allowed(cmd.peer_id):
+			CampaignCmds.apply(cmd, cmd.peer_id, _sim_tick)
 		queue_redraw()
 		return
 	if cmd.kind == K.LOADOUT_COMMIT:
-		_reconcile_wings_to_loadout(cmd.peer_id)
+		if _base_service_allowed(cmd.peer_id):
+			_reconcile_wings_to_loadout(cmd.peer_id)
 		queue_redraw()
 		return
 	if cmd.kind == K.DRYDOCK_REPAIR:
-		_commit_drydock(cmd.peer_id, cmd.f0)
+		if _base_service_allowed(cmd.peer_id):
+			_commit_drydock(cmd.peer_id, cmd.f0)
 		queue_redraw()
 		return
 
@@ -13143,8 +13223,10 @@ func _open_strategic_overlay() -> void:
 # the auto-save points (jump / drydock / shop / resolution) but here it's an
 # explicit player-driven checkpoint before leaving the session.
 func _on_strategic_quit_to_menu() -> void:
-	SaveManager.save_game()
+	SaveManager.save_game()   # no-op in a networked match
 	close_overlay()
+	if _mp_active():
+		NetManager.leave()
 	get_node("/root/Main").go_to(GameManager.State.MENU)
 
 
@@ -13348,10 +13430,11 @@ func _commit_drydock(pid: int, target_hull: float) -> void:
 	if carrier != null:
 		carrier.hull = target_hull
 	WarStateManager.advance_war(ticks, "drydock")
-	SaveManager.save_game()
-	# Local feedback only — every client applies every peer's repair.
+	# Local feedback and the autosave only — every client applies every peer's
+	# repair. (SaveManager itself writes nothing in a networked match.)
 	if pid != GameManager.local_peer_id:
 		return
+	SaveManager.save_game()
 	_notif("HULL REPAIRED %.0f%% — WAR +%d TICK%s" % [
 		target_hull * 100.0, ticks, ("" if ticks == 1 else "S")], 3.5)
 	if SoundManager:
@@ -15053,7 +15136,7 @@ func _all_type_dead(type: String) -> bool:
 # false. Called from _spawn_sector_contents on every sector load.
 func _spawn_friendly_base() -> void:
 	_base_pos = Vector2.ZERO
-	_docked_at_base = false
+	_docked_at_base.clear()
 	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
 		return
 	var sec: SectorData = WarStateManager.sectors[_current_sector_idx]
@@ -15070,12 +15153,52 @@ func _spawn_friendly_base() -> void:
 # _carrier_id anchors on a bot's carrier, whose docking must not replenish the
 # local roster (§11.9 hazard 3).
 func _carrier_at_friendly_base() -> bool:
+	return _commander_at_friendly_base(GameManager.local_peer_id)
+
+
+# True when commander `pid`'s own carrier is parked within DOCK_RADIUS of the
+# friendly base. The sim-side form of the gate: the dock replenish and the
+# base-service commands (§11.9 hazard 7) evaluate it for the commander that
+# issued them, so it reads only synchronized state. The base belongs to the
+# friendly side (SectorData.has_friendly_base), so an enemy-side commander
+# never docks at it.
+func _commander_at_friendly_base(pid: int) -> bool:
 	if _base_pos == Vector2.ZERO:
 		return false
-	var c: TUnit = _carrier_of(GameManager.local_peer_id)
+	if CampaignCmds.side_of(pid) != 0:
+		return false
+	var c: TUnit = _carrier_of(pid)
 	if c == null or c.hull <= 0.0:
 		return false
 	return c.position.distance_to(_base_pos) <= DOCK_RADIUS
+
+
+# Free base-dock wing replenish for commander `pid` (its own roster — the flat
+# GameManager fields for the local commander, its PlayerState for anyone else).
+# Replacement pilots draw from a SimRandom key over synchronized state (match /
+# campaign seed, sim tick, commander), so every lockstep client mints the same
+# pilot. The notification is local feedback for the local commander only.
+func _replenish_commander_at_base(pid: int) -> void:
+	var target: Object = CampaignCmds.commander(pid)
+	if target == null:
+		return
+	var key: int = SimRand.mix([_SALT_BASE_DOCK, NetManager.match_seed,
+		WarStateManager.campaign_seed, _current_sector_idx, _sim_tick, pid])
+	GameManager.replenish_roster_at_base(target.wings, key)
+	CampaignCmds.sync_local(target)
+	if pid == GameManager.local_peer_id:
+		_notif("WINGS REPLENISHED — DOCK AT DRYDOCK TO REPAIR HULL", 3.0)
+
+
+# Base-service commands (shop, loadout, armory, upgrade, drydock) re-check, on
+# the tick they execute, that the issuing commander's carrier is docked at the
+# friendly base (§11.9 hazard 7). The UI gate is client-local and a command
+# lands a few ticks after the click, so in a networked match the sim decides.
+# Single-player keeps the UI gate alone (the command applies on the click).
+func _base_service_allowed(pid: int) -> bool:
+	if not _mp_active():
+		return true
+	return _commander_at_friendly_base(pid)
 
 
 # Travel/navigation gate (Part 8). Jumping between sectors is allowed while a
@@ -15083,11 +15206,10 @@ func _carrier_at_friendly_base() -> bool:
 # pure navigation, no failure, no debrief). The brief success/failure banner
 # window ("success" / "failure", before the debrief overlay opens) blocks travel.
 func _can_navigate() -> bool:
-	# Inter-sector travel is campaign-only. It now runs as a TRAVEL_JUMP command
-	# (§11.4), but a networked match has no strategic layer to travel on until
-	# work package 4 lifts the match gates. _travel_jps is already empty in a
-	# match (see _spawn_sector_contents); this is the explicit second gate.
-	if _mp_active():
+	# Inter-sector travel is campaign-only (a TRAVEL_JUMP command, §11.4). A
+	# skirmish has no strategic layer to travel on; _travel_jps is already empty
+	# there (see _spawn_sector_contents) and this is the explicit second gate.
+	if _mp_skirmish():
 		return false
 	return _mission_state == "active" or _mission_state == "resolved"
 

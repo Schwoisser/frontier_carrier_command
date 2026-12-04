@@ -58,6 +58,15 @@ func save_game() -> void:
 	if GameManager.players.has(GameManager.local_peer_id):
 		GameManager.push_local_to_state(GameManager.local_peer_id)
 
+	# Networked match: nobody writes the campaign save (§11.9 hazard 7). Every
+	# autosave point (jump, drydock, mission outcome, battle result) runs on the
+	# sim tick on every client, and the single save slot belongs to the
+	# single-player campaign — a match must not clobber it. Host save / resume of
+	# a campaign match is a later work package (WP4b). The mirror above still
+	# runs: callers rely on it to keep the local PlayerState current.
+	if NetManager.is_active():
+		return
+
 	var wings_data: Array = []
 	for w in GameManager.wings:
 		wings_data.append(_ser_wing(w))

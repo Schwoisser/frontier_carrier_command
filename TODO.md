@@ -33,6 +33,11 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
 - [ ] **MP match, live with humans.** Headless N-process runs pass
       (`tests/tools/mp_match_test.sh` 1v1 / 2v2 / coop → LOCKSTEP OK, 2026-12-04);
       never played in-app across machines.
+- [ ] **Campaign MP match, live (WP4a).** Headless: `mp_match_test.sh campaign 2` and
+      `TestCampaignMatch`. On two machines check that the lobby KIND/BOTS sync to the
+      joiner, both humans' sectors run, travel between sectors, base-dock refill, SHOP /
+      DRYDOCK / STRATEGIC don't pause the match, no `save.json` is written, and strategic
+      rounds stay in sync (no DESYNC across a 20 s round).
 - [ ] **Real-time strategic clock pacing.** `StrategicConductor.STRATEGIC_TICK_INTERVAL`
       (=600 sim ticks ≈ 20 s) drives bot movement + war production. Tune for feel.
       Also confirm the new "war breathes in real time even in single-player"
@@ -88,25 +93,28 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       `apply_enemy_reinforcement` in when enemy bots get tactical mission-reward
       resolution. (Test: TestWarStateManager 51/51.)
 
-- [ ] **Campaign MP, WP2 + WP4 (spec §11.7).** WP1 (`SectorSimDriver`, multi-instance
-      host) and WP3 (`CampaignCommands`, 9 new command kinds) landed 2026-12-04, WP2
-      (`TRAVEL_JUMP`, `CommandData.sector_idx`, enter/leave per §11.4) the same day.
-      Next: WP4 lobby boot. Close the hazards in spec §11.9
-      first (per-commander missions, owner-relative `_carrier_id` logic, mission
-      resolution as a command).
+- [ ] **Campaign MP, WP4b + WP5 (spec §11.7).** WP1–WP3 and WP4a (lobby → campaign
+      boot, CAMPAIGN/SKIRMISH kind, bot fill, campaign gates lifted, §11.9 hazards 6–8
+      closed) landed 2026-12-04. Next: WP4b host save / resume (no client saves in a
+      match until then), then WP5 profiling with 2 and 4 live sectors.
+- [ ] **Side-1 humans have no base.** Only side 0 has a friendly base, so an enemy-side
+      human in a campaign match gets no SHOP / DRYDOCK / repair / free refill. Needs an
+      enemy-side base (spec §11.9 item 7).
+- [ ] **Combat SimRandom keys correlate across sectors** (spec §11.9 item 5). Not a
+      desync. Fold the sector in when a single-player sequence change is acceptable.
 - [x] ~~**Shop wing-buy skips the class gate.**~~ Not reachable: the only gated wing
       (CRUISER, 3 escort slots) can't fit an Escort carrier (2 slots), so bay room
       refuses it first. `buy_wing` now checks `WING_MIN_CLASS` anyway (one rule shared
       with the shop row), in case slot counts change.
-- [ ] **`mp_match_test.sh` end-of-run race.** Diffs whole hash logs; a 1-tick
-      difference in stop tick reads as FAILED. Compare the common prefix.
+- [x] ~~**`mp_match_test.sh` end-of-run race.**~~ Compares the common prefix of the
+      hash logs now.
 
 ## Open design question
 
 - [x] ~~**What is a multiplayer match?**~~ **Decided 2026-12-04: MP works like the
       campaign** — the shared multi-commander campaign with bot fill, not a one-off
-      skirmish. Today's code still treats MP as a skirmish (`specs/multiplayer-plan.md`
-      §8; the strategic clock and bot commanders are gated on `not _mp_active()`).
+      skirmish. Built in WP4a: the lobby defaults to CAMPAIGN; SKIRMISH keeps the v1
+      single-map match.
       Spec: `specs/multiplayer-plan.md` §11 (work packages in §11.7).
 
 - [x] ~~**Multiple humans in DIFFERENT sectors under one lockstep sim.**~~ Decided

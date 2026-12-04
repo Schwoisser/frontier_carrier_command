@@ -418,9 +418,18 @@ func replenish_wings_only() -> void:
 	# regardless of supply tier — a friendly base is a full resupply. Pilot
 	# replacement stays supply-gated inside _replenish_wings (so KIA pilots can
 	# still cost the paid shop slot when supply is thin).
-	_replenish_wings(1.0)
-	_tick_wound_timers()
-	_maybe_degrade_models()
+	replenish_roster_at_base(wings)
+
+
+# Base-dock replenishment for ANY commander's roster (the local flat `wings` or a
+# PlayerState's). `seed_key` != 0 seeds replacement pilots from SimRandom instead
+# of entropy — the tactical dock check runs on the sim tick on every lockstep
+# client, so a replacement pilot's name / callsign / skill must be identical
+# everywhere (pilot skill is gameplay state). 0 keeps the old entropy draw.
+func replenish_roster_at_base(roster: Array, seed_key: int = 0) -> void:
+	_replenish_wings(1.0, roster, seed_key)
+	_tick_wound_timers(roster)
+	_maybe_degrade_models(roster)
 
 
 # Persistent-hub: advance the carrier's location by one jump. Settles any
@@ -955,46 +964,51 @@ func _new_captain(rng: RandomNumberGenerator, used_names: Dictionary,
 # Private — base maintenance
 # ---------------------------------------------------------------------------
 
-func _replenish_wings(craft_rate: float = -1.0) -> void:
+func _replenish_wings(craft_rate: float = -1.0, roster: Array = wings,
+		seed_key: int = 0) -> void:
 	# craft_rate < 0 → use the supply-tier replacement rate. Base docking passes
 	# 1.0 for a full free craft refill. Pilot
 	# replacement always uses the supply-tier rate so KIA pilots stay a real loss
 	# at low supply even when craft refill is free.
 	var pilot_rate := _replacement_rate()
 	var rate := craft_rate if craft_rate >= 0.0 else pilot_rate
-	for w in wings:
+	for i in roster.size():
+		var w: WingData = roster[i]
 		w.replenish(rate)
 		# Assign a fresh pilot if slot is empty and we have supply
 		if w.pilot == null and pilot_rate > 0.3:
 			var used_names: Dictionary = {}
 			var used_callsigns: Dictionary = {}
-			for ow in wings:
+			for ow: WingData in roster:
 				if ow.pilot:
 					used_names[ow.pilot.pilot_name] = true
 					used_callsigns[ow.pilot.callsign] = true
 			var rng := RandomNumberGenerator.new()
-			rng.randomize()
+			if seed_key != 0:
+				rng.seed = SimRand.mix([seed_key, i])
+			else:
+				rng.randomize()
 			w.pilot = _new_pilot(rng, used_names, used_callsigns)
 			print("[GameMgr] Replacement pilot assigned to %s wing: %s '%s'" % [
 				w.type_label(), w.pilot.pilot_name, w.pilot.callsign
 			])
 
 
-func _tick_wound_timers() -> void:
-	for w in wings:
+func _tick_wound_timers(roster: Array = wings) -> void:
+	for w: WingData in roster:
 		if w.pilot:
 			w.pilot.tick_wound()
 
 
-func _maybe_degrade_models() -> void:
+func _maybe_degrade_models(roster: Array = wings) -> void:
 	# If supply tier drops to 1 or 2, older wings degrade their model variant
 	var tier := WarStateManager.supply_tier
 	if tier <= 1:
-		for w in wings:
+		for w: WingData in roster:
 			if w.model_variant < 2:
 				w.model_variant += 1
 	elif tier <= 2:
-		for w in wings:
+		for w: WingData in roster:
 			if w.model_variant < 1:
 				w.model_variant = 1
 

@@ -2,7 +2,9 @@ extends Control
 
 # ── Multiplayer lobby screen (Phase 1 — Agent #1) ────────────────────────────
 #
-# Pre-match networked lobby: HOST / JOIN, mode selector (1v1 / 2v2 / 4v4 / coop),
+# Pre-match networked lobby: HOST / JOIN, match kind (CAMPAIGN — the shared
+# multi-commander campaign, default — or SKIRMISH, the one-map battle), mode
+# selector (1v1 / 2v2 / 4v4 / coop), campaign bot fill, co-op AI difficulty,
 # player-name + address + port fields, a live roster list (connected players +
 # team), and READY / START. Wires its controls to the NetManager autoload; on
 # match start NetManager hands off to the tactical view via Main.
@@ -24,11 +26,19 @@ const MODES := ["1v1", "2v2", "4v4", "coop"]
 # Co-op AI difficulty, host-only. Index matches NetManager.coop_difficulty and
 # TacticalView.COOP_DIFFICULTY_TIER / _SIZE (Agent #7/#8).
 const DIFFICULTIES := ["RECRUIT", "VETERAN", "ELITE"]
+# Match kind, index-aligned with the picker. CAMPAIGN first = the default.
+const KINDS := [NetManager.KIND_CAMPAIGN, NetManager.KIND_SKIRMISH]
+const KIND_LABELS := ["CAMPAIGN", "SKIRMISH"]
+# Campaign bot commanders per side (NetManager.bots_per_team).
+const MAX_BOTS_PER_SIDE := 4
 
 var _name_edit: LineEdit
 var _addr_edit: LineEdit
 var _port_edit: LineEdit
+var _kind_pick: OptionButton
 var _mode_pick: OptionButton
+var _bots_pick: OptionButton
+var _bots_label: Label
 var _diff_pick: OptionButton
 var _diff_label: Label
 var _host_btn: Button
@@ -71,7 +81,7 @@ func _build_ui() -> void:
 	root.add_theme_constant_override("separation", 14)
 	add_child(root)
 
-	root.add_child(_make_title("// MULTIPLAYER LOBBY  ·  TACTICAL SKIRMISH"))
+	root.add_child(_make_title("// MULTIPLAYER LOBBY"))
 
 	# ── Connection row: name, address, port, mode ──
 	var conn := HBoxContainer.new()
@@ -96,6 +106,15 @@ func _build_ui() -> void:
 	_port_edit.custom_minimum_size = Vector2(90, 32)
 	conn.add_child(_port_edit)
 
+	conn.add_child(_make_label("KIND"))
+	_kind_pick = OptionButton.new()
+	for k in KIND_LABELS:
+		_kind_pick.add_item(k)
+	_kind_pick.selected = 0   # CAMPAIGN
+	_kind_pick.custom_minimum_size = Vector2(130, 32)
+	_kind_pick.item_selected.connect(_on_kind_changed)
+	conn.add_child(_kind_pick)
+
 	conn.add_child(_make_label("MODE"))
 	_mode_pick = OptionButton.new()
 	for m in MODES:
@@ -115,6 +134,17 @@ func _build_ui() -> void:
 	_diff_pick.custom_minimum_size = Vector2(120, 32)
 	_diff_pick.item_selected.connect(_on_difficulty_changed)
 	conn.add_child(_diff_pick)
+
+	# Bot commanders per side — campaign only (greys out in skirmish).
+	_bots_label = _make_label("BOTS/SIDE")
+	conn.add_child(_bots_label)
+	_bots_pick = OptionButton.new()
+	for n in MAX_BOTS_PER_SIDE + 1:
+		_bots_pick.add_item(str(n))
+	_bots_pick.selected = 1
+	_bots_pick.custom_minimum_size = Vector2(70, 32)
+	_bots_pick.item_selected.connect(_on_bots_changed)
+	conn.add_child(_bots_pick)
 
 	# ── Action row: HOST / JOIN / LEAVE ──
 	var actions := HBoxContainer.new()
@@ -203,7 +233,9 @@ func _wire_net() -> void:
 func _on_host() -> void:
 	var port := _read_port()
 	NetManager.coop_difficulty = _diff_pick.selected
-	NetManager.host_game(port, MODES[_mode_pick.selected], _name_edit.text)
+	NetManager.host_game(port, MODES[_mode_pick.selected], _name_edit.text,
+		KINDS[_kind_pick.selected])
+	NetManager.set_bots_per_team(_bots_pick.selected)
 	SoundManager.ui_click()
 	_refresh()
 
@@ -234,6 +266,20 @@ func _on_back() -> void:
 func _on_difficulty_changed(idx: int) -> void:
 	if NetManager.is_host() or not NetManager.is_active():
 		NetManager.coop_difficulty = idx
+	_refresh()
+
+
+# Host-only while hosting (synced to clients with the roster); before hosting it
+# just records the choice host_game will use.
+func _on_kind_changed(idx: int) -> void:
+	if NetManager.is_active() and NetManager.is_host():
+		NetManager.set_match_kind(KINDS[idx])
+	_refresh()
+
+
+func _on_bots_changed(idx: int) -> void:
+	if NetManager.is_active() and NetManager.is_host():
+		NetManager.set_bots_per_team(idx)
 	_refresh()
 
 
@@ -276,10 +322,22 @@ func _refresh() -> void:
 	_host_btn.disabled = active
 	_join_btn.disabled = active
 	_mode_pick.disabled = active or not host
-	# Difficulty is a host-side, co-op-only dial; it stays settable until the
-	# match starts so the host can retune after players join.
+	# Kind and bot fill are host dials that stay settable until the match starts;
+	# a client's pickers mirror the host's synced values.
+	if active and not host:
+		var k: int = KINDS.find(NetManager.match_kind)
+		if k >= 0:
+			_kind_pick.selected = k
+		_bots_pick.selected = clampi(NetManager.bots_per_team, 0, MAX_BOTS_PER_SIDE)
+	_kind_pick.disabled = active and not host
+	var is_campaign: bool = KINDS[_kind_pick.selected] == NetManager.KIND_CAMPAIGN
+	_bots_pick.disabled = not is_campaign or (active and not host)
+	_bots_label.add_theme_color_override("font_color",
+		C_TEXT if is_campaign else C_DIM)
+	# Difficulty is a host-side, skirmish-co-op-only dial (a campaign's enemy is
+	# bot commanders, not the tiered co-op AI fleet).
 	var is_coop_mode: bool = (NetManager.match_mode if active \
-		else MODES[_mode_pick.selected]) == "coop"
+		else MODES[_mode_pick.selected]) == "coop" and not is_campaign
 	_diff_pick.disabled = not is_coop_mode or (active and not host)
 	_diff_label.add_theme_color_override("font_color",
 		C_TEXT if is_coop_mode else C_DIM)
@@ -293,7 +351,7 @@ func _refresh() -> void:
 
 	if active:
 		if host:
-			var mode_tag: String = NetManager.match_mode
+			var mode_tag: String = _kind_tag() + " " + NetManager.match_mode
 			if NetManager.is_coop():
 				mode_tag += " / " + DIFFICULTIES[clampi(NetManager.coop_difficulty, 0, 2)]
 			_status_lbl.text = "HOSTING  ·  %s  ·  %d/%d PLAYERS  ·  %s" % [
@@ -301,8 +359,8 @@ func _refresh() -> void:
 				NetManager.MAX_CLIENTS,
 				("ALL READY" if NetManager.all_ready() else "WAITING FOR READY")]
 		elif NetManager.local_peer_id != 0:
-			_status_lbl.text = "CONNECTED  ·  %s  ·  PEER %d" % [
-				NetManager.match_mode, NetManager.local_peer_id]
+			_status_lbl.text = "CONNECTED  ·  %s %s  ·  PEER %d" % [
+				_kind_tag(), NetManager.match_mode, NetManager.local_peer_id]
 		else:
 			_status_lbl.text = "CONNECTING…"
 		_status_lbl.add_theme_color_override("font_color", C_ACCENT)
@@ -339,8 +397,18 @@ func _rebuild_roster() -> void:
 		row.add_theme_color_override("font_color", C_ACCENT if is_self else C_TEXT)
 		_roster_box.add_child(row)
 
+	if NetManager.is_campaign() and NetManager.bots_per_team > 0:
+		var bot_row := _make_label("  [ BOT ]  up to %d bot commander(s) per side" %
+			NetManager.bots_per_team)
+		bot_row.add_theme_color_override("font_color", C_DIM)
+		_roster_box.add_child(bot_row)
+
 	if NetManager.is_coop():
 		var ai_row := _make_label("  [ AI ]   HOSTILE  %s FLEET" % DIFFICULTIES[
 			clampi(NetManager.coop_difficulty, 0, 2)])
 		ai_row.add_theme_color_override("font_color", C_DANGER)
 		_roster_box.add_child(ai_row)
+
+
+func _kind_tag() -> String:
+	return "CAMPAIGN" if NetManager.is_campaign() else "SKIRMISH"

@@ -38,7 +38,8 @@ extends RefCounted
 # synchronized state (each instance's _current_sector_idx, _carrier_ids, the
 # command's peer_id, the global tick). Which instance is the host differs per
 # client, so nothing here may branch on it for sim purposes — the one exception
-# is the inherited single-player-only overlay gate in _strategic_live().
+# is the single-player-only overlay gate in _strategic_live(), which a
+# networked match never reaches.
 #
 # TRANSITIONS (§11.4). A TRAVEL_JUMP command only validates and queues; the move
 # runs in step 4, so every sector has stepped before units change hands. A
@@ -334,14 +335,15 @@ func _route(cmd) -> Node:
 	return null
 
 
-# Strategic clock gate, unchanged from TacticalView._sim_step: off in a
-# networked match (work package 4 lifts it), and off while the host has an
-# overlay open. The overlay read is client-local; it is only sound because in
-# single-player an open overlay already stops the pump. Work package 3 makes
-# overlays non-pausing and must drop it.
+# Strategic clock gate. In a networked match it is a pure function of the match
+# kind — on for a CAMPAIGN, off for a SKIRMISH (no strategic layer) — and never
+# reads client-local state (§11.9 hazard 6): overlays do not pause a match, and
+# whether this client has one open differs per peer. Single-player keeps the
+# overlay check: an open overlay stops the realtime pump there anyway, and the
+# clock must not run under the strategic map.
 func _strategic_live() -> bool:
 	if NetManager.is_active():
-		return false
+		return NetManager.is_campaign()
 	return _host == null or not _host._overlay_active()
 
 

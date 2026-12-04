@@ -195,7 +195,14 @@ func enemy_origin_index() -> int:
 # evaluation during a war tick — the ground the player is fighting on stays
 # stable underfoot. Mission-casualty hooks (apply_mission_kills / losses) still
 # call _evaluate_flip on it directly, so it can still flip mid-fight from combat.
+#
+# In a networked match only the synchronized occupied set counts:
+# current_sector_idx mirrors the LOCAL commander, so it differs per client, and
+# a war advance between strategic rounds (a DRYDOCK_REPAIR command) would exempt
+# a different sector on each one.
 func _is_exempt(idx: int) -> bool:
+	if NetManager.is_active():
+		return occupied_sectors.has(idx)
 	return idx == current_sector_idx or occupied_sectors.has(idx)
 
 

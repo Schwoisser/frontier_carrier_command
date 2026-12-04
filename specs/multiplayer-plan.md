@@ -327,7 +327,7 @@ every client on the same tick.
 | STRATEGIC overlay | On, but **non-pausing** in a match. Mission designation becomes a command. |
 | Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command. Repair costs war ticks, which is a shared resource, so it must be synced. |
 | Space pause | Stays inert in a match: one player pausing would freeze everyone. |
-| Resupply transport | Per carrier, not one shared `_transport_id`. **Done (2026-12-04):** `_resupply_runs` holds one owner-stamped run per commander; the transport docks with its caller's carrier and refills that commander. The MP gate in `_can_call_resupply` still stands. |
+| Resupply transport | Per carrier, not one shared `_transport_id`. **Done (2026-12-04):** `_resupply_runs` holds one owner-stamped run per commander; the transport docks with its caller's carrier and refills that commander. WP4a: on in a campaign match, off in a skirmish (`_mp_skirmish()`); allowed from a sector the caller's side holds. |
 | Kill streaming | Already on the sim tick (`_war_flush_timer` inside `_sim_step`). In v2 every live instance flushes into the shared war state, which stays deterministic because instances step in sector order (§11.3). |
 
 ### 11.6 Performance budget
@@ -352,6 +352,18 @@ sectors at once.
 4. **Lobby → campaign boot.** Seats from the lobby feed
    `GameManager.start_multi_commander_campaign(sector_count, seed, seats)`, with bots filling
    empty slots. Lift the `not _mp_active()` gates on the strategic clock and bot commanders.
+   **WP4a done (2026-12-04):** the lobby has a KIND picker (CAMPAIGN default, SKIRMISH =
+   v1 unchanged) and a BOTS/SIDE picker. The host finalizes seats
+   (`NetManager.build_seats`: humans in roster order, then bot fill per side; coop keeps
+   side 0 human-only) and ships `(seed, roster, kind, seats)` in `_begin_match`; every client
+   runs `NetManager.boot_match_state` → `start_multi_commander_campaign`. The root view boots
+   its local commander's sector from `build_sector_spec` and `_boot_campaign_instances`
+   spawns every other human's sector, so each sector boots identically whether it is root or
+   hidden. Campaign surfaces gate on `_mp_skirmish()` (match AND skirmish kind) instead of
+   `_mp_active()`; Space pause, the MP panel and overlay pausing stay on `_mp_active()`.
+   Guard: `TestCampaignMatch` (two simulated clients) and
+   `mp_match_test.sh campaign 2`. **WP4b (host save / resume) is next;** until then no
+   client writes a campaign save in a match.
 5. **State hash over strategic + all live sectors; profiling run.** Then `mp_match_test.sh`
    extended to a campaign run where peers split into different sectors.
 
@@ -401,14 +413,32 @@ Hazards 1–3 are **closed (2026-12-04)**; see the note after the list.
    etc. directly must run through `_run_feedback_safe`.
 5. **SimRandom keys collide across instances** (same tick, per-instance unit ids), so rolls in
    different sectors correlate. Not a desync. Folding `sector_idx` into keys fixes it but
-   changes single-player sequences.
-6. **`_strategic_live()` reads the overlay state (client-local).** It's safe only while overlays
-   pause SP. Drop it when overlays go non-pausing in a match.
-7. **Campaign surfaces in a match:** no friendly base spawns (no SHOP/DRYDOCK); drydock calls
-   `save_game()` on every client; `DRYDOCK_REPAIR` doesn't re-check docking; loadout and drydock
-   screens display only the local player's fields.
-8. **`mp_match_test.sh` can fail spuriously** when host and client stop one tick apart. Compare
-   only the common prefix of the hash logs.
+   changes single-player sequences. **Partly handled (WP4a):** the stealth-encounter key and
+   the new base-dock replenish key fold in the sector. The combat keys (`_sim_tick` + unit
+   ids) are left as they are on purpose: it is correlation, not a desync, and changing them
+   would shift every single-player and determinism-harness sequence.
+6. ~~**`_strategic_live()` reads the overlay state (client-local).**~~ **Closed (WP4a):** in a
+   match it returns `NetManager.is_campaign()` and never reads the overlay; single-player
+   keeps the overlay check (overlays still pause SP).
+7. ~~**Campaign surfaces in a match.**~~ **Closed (WP4a), except the side-1 base:**
+   - The friendly base spawns in a campaign match (the furniture gate is skirmish-only).
+     Docking is per commander (`_docked_at_base` is pid-keyed; `_commander_at_friendly_base`)
+     and the free heal/refill runs for every human in the instance, with a
+     SimRandom-keyed pilot roll (`GameManager.replenish_roster_at_base(roster, key)`)
+     instead of `randomize()`.
+   - `SaveManager.save_game()` is a no-op in a match (host save is WP4b).
+   - `DRYDOCK_REPAIR`, `LOADOUT_COMMIT` and every campaign command except
+     `DESIGNATE_MISSION` re-check the issuer's dock in `_apply_command`
+     (`_base_service_allowed`).
+   - `WarStateManager._is_exempt` ignores the client-local `current_sector_idx` in a match;
+     only the synced `occupied_sectors` exempt.
+   - Resupply is side-aware: a commander may call it from a sector its own side holds.
+   - **Still open:** there is one friendly base, and only for side 0. Side-1 humans get
+     no SHOP / DRYDOCK / repair until an enemy-side base exists. The loadout and drydock
+     screens show the local commander's fields, which is correct now that every
+     mutation is a command.
+8. ~~**`mp_match_test.sh` can fail spuriously**~~ **Closed (WP4a):** it compares only the
+   common prefix of the hash logs.
 
 **How hazards 1–3 were closed:**
 - **Per-commander missions.** `PlayerState.designated_mission` (runtime-only) keeps the full

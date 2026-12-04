@@ -184,7 +184,9 @@ func _draw() -> void:
 	draw_rect(_btn_quit, q_bg)
 	draw_rect(_btn_quit, q_bdr, false, 1.0)
 	draw_rect(Rect2(_btn_quit.position.x, _btn_quit.position.y, 2.0, _btn_quit.size.y), q_bdr)
-	var q_lbl := "[ SAVE & QUIT TO MENU ]"
+	# A networked match never writes the save (SaveManager), so don't promise it.
+	var q_lbl := "[ LEAVE MATCH ]" if NetManager.is_active() \
+		else "[ SAVE & QUIT TO MENU ]"
 	var q_size := font.get_string_size(q_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 	draw_string(font, Vector2(
 			_btn_quit.position.x + (_btn_quit.size.x - q_size.x) * 0.5,

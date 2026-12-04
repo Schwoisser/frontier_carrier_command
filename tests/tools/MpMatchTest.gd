@@ -23,7 +23,13 @@ extends SceneTree
 # `mode` and `players` are host-side only and default to `1v1` / 2. The host
 # waits for `players` peers (itself included) before starting, so the same tool
 # covers 2v2 and 4v4 by launching more guests. `coop` exercises the AI opponent
-# path (humans share team 0, the AI fields team 1).
+# path (humans share team 0, the AI fields team 1). Those three are SKIRMISH
+# matches (one shared map). `campaign` boots the shared multi-commander campaign
+# instead (§11.7 WP4a): 2v2 seats with one bot per side, every human's sector
+# live at once, the strategic clock running (the run is long enough to cross one
+# STRATEGIC_TICK_INTERVAL round), and one scripted TRAVEL_JUMP by the host. The
+# hash is then the driver's combined hash (strategic state + every live sector),
+# since each client's root view is a different sector.
 #
 # Each side prints a HASH line every HASH_EVERY confirmed ticks. The test passes
 # when the two logs' hash lines are byte-identical for every shared tick — diff
@@ -35,6 +41,11 @@ var RUN_SECONDS: float = 14.0
 # When _role == "join-drop", leave the match this far into the run.
 const DROP_AFTER: float = 6.0
 const HASH_EVERY: int = 30
+# Campaign run: long enough to cross one strategic round (600 ticks) with margin
+# for the lockstep barrier running below 30 ticks/s headless.
+const CAMPAIGN_SECONDS: float = 40.0
+const CAMPAIGN_BOTS: int = 1
+const TRAVEL_AT_TICK: int = 150
 
 var _role: String = "host"
 var _view: Node = null
@@ -72,18 +83,37 @@ func _init() -> void:
 	net.match_started.connect(_on_match_started)
 
 	if _role == "host":
-		net.host_game(PORT, _mode(), "HOST")
+		var kind: String = net.KIND_CAMPAIGN if _is_campaign() else net.KIND_SKIRMISH
+		net.host_game(PORT, _mode(), "HOST", kind)
+		if _is_campaign():
+			net.set_bots_per_team(CAMPAIGN_BOTS)
 	else:
 		net.join_game("127.0.0.1", PORT, "GUEST%d" % (Time.get_ticks_msec() % 1000))
 	_setup_done = true
 
 
+func _is_campaign() -> bool:
+	return _mode_arg == "campaign"
+
+
+# Lobby team mode. A campaign runs 2v2 seats so one bot joins each side.
 func _mode() -> String:
-	return _mode_arg
+	return "2v2" if _is_campaign() else _mode_arg
+
+
+# Skirmish: the one shared map. Campaign: strategic state + every live sector,
+# because each client's root view is its own commander's sector.
+func _state_hash() -> int:
+	if root.get_node("NetManager").is_campaign():
+		return _view._get_driver().compute_state_hash()
+	return _view.compute_state_hash()
 
 
 func _on_match_started(seed_val: int, players: Array) -> void:
 	_started = true
+	# Guests learn the match kind only from the start handshake.
+	if root.get_node("NetManager").is_campaign():
+		RUN_SECONDS = maxf(RUN_SECONDS, _elapsed + CAMPAIGN_SECONDS)
 	print("[MPTEST] match_started seed=%d players=%d" % [seed_val, players.size()])
 	# No /root/Main in a --script run, so mount the tactical view by hand.
 	_view = load("res://scenes/TacticalView.tscn").instantiate()
@@ -129,11 +159,21 @@ func _process(delta: float) -> bool:
 		if lk.confirmed_tick == 90:
 			var C = load("res://scripts/net/CommandData.gd")
 			_view.submit_command(C.set_order(_view._carrier_id + 1, 1))
+		# Campaign: the host's carrier hops to the HQ's first neighbour, so a
+		# sector instance spawns mid-match on every client.
+		if _role == "host" and net.is_campaign() \
+				and lk.confirmed_tick == TRAVEL_AT_TICK:
+			var C = load("res://scripts/net/CommandData.gd")
+			var src: int = int(_view._current_sector_idx)
+			var adj: Array = root.get_node("WarStateManager").sectors[src].adjacent_indices
+			if not adj.is_empty() and _view._carrier_id >= 0:
+				print("[MPTEST] travel jump %d -> %d" % [src, int(adj[0])])
+				_view.submit_command(C.travel_jump(_view._carrier_id, int(adj[0])))
 		if lk.confirmed_tick > _last_hashed_tick \
 				and lk.confirmed_tick % HASH_EVERY == 0:
 			_last_hashed_tick = lk.confirmed_tick
 			print("[MPTEST] HASH tick=%d %d"
-				% [lk.confirmed_tick, _view.compute_state_hash()])
+				% [lk.confirmed_tick, _state_hash()])
 
 	if _elapsed >= RUN_SECONDS:
 		_report()
@@ -148,6 +188,9 @@ func _report() -> void:
 	_check("view mounted", _view != null)
 	_check("ticks advanced", lk.confirmed_tick > 0)
 	_check("units spawned", _view != null and _view._units.size() > 0)
+	if _view != null and root.get_node("NetManager").is_campaign():
+		_check("campaign: sector instances live",
+			_view._get_driver().instance_count() >= 2)
 	print("[MPTEST] %s done — confirmed_tick=%d" % [_role, lk.confirmed_tick])
 
 
