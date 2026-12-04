@@ -31,9 +31,10 @@ const BattleSpecScript = preload("res://scripts/net/BattleSpec.gd")
 
 # Real-time strategic clock: the whole campaign advances inside the SAME
 # deterministic lockstep sim as tactical combat. Every STRATEGIC_TICK_INTERVAL
-# sim ticks (SIM_DT = 1/30 → ~20 s), TacticalView._sim_step calls
-# advance_strategic_round(1, "realtime"): bots take one action and the war
-# produces / migrates / flips. Tick-COUNTED (driven off _sim_tick), so it is
+# sim ticks (SIM_DT = 1/30 → ~20 s), SectorSimDriver.sim_step_once calls
+# advance_strategic_round(1, "realtime") once, after every live sector has
+# stepped: bots take one action and the war
+# produces / migrates / flips. Tick-COUNTED (the driver's global tick), so it is
 # identical on every lockstep client — no wall-clock, no per-client drift.
 # TUNABLE — pacing wants live verification (bots move one sector per interval;
 # the war produces one tick per interval).

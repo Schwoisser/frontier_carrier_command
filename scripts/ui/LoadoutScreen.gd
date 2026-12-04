@@ -2,12 +2,21 @@ extends Node2D
 
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
+const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 
 # Emitted when the player leaves this screen.  `launched == true` means the
 # LAUNCH button was pressed (commit the loadout); `false` means BACK (cancel).
 # When hosted as a TacticalView overlay (Part 7) the host listens for this and
 # tears the overlay down; the legacy linear scene flow used Main.go_to instead.
 signal closed(launched: bool)
+
+# Every state write (deploy/standby, purchases, refits, armory, carrier upgrade)
+# is a CommandData (spec §11.5). The TacticalView host sets this to its
+# submit_command so the write runs through the lockstep command path; with no
+# host (standalone / tests) the command is applied directly for the local
+# commander through the same CampaignCommands apply path.
+var command_sink: Callable = Callable()
 
 # =============================================================================
 #  LoadoutScreen — select which wings deploy on the current mission.
@@ -61,24 +70,9 @@ const ROW_PAD     := 4.0
 # ---------------------------------------------------------------------------
 # Wing shop — cost in score points
 # ---------------------------------------------------------------------------
-const WING_COSTS: Dictionary = {
-	WingData.WingType.SCOUT:         150,
-	WingData.WingType.FIGHTER:       250,
-	WingData.WingType.HEAVY_FIGHTER: 400,
-	WingData.WingType.BOMBER:        500,
-	WingData.WingType.GUNSHIP:       450,
-	WingData.WingType.RECON:         300,
-	WingData.WingType.FRIGATE:       700,
-	WingData.WingType.DESTROYER:    1100,
-	WingData.WingType.CRUISER:      2000,
-}
-
-# Refit / upgrade costs (point spend per wing — moved here from DebriefScreen)
-const COST_REFILL_PER_CRAFT := 60     # per missing craft when refilling a wing
-const COST_MODEL_OBS_TO_OUT := 120    # obsolete → outdated
-const COST_MODEL_OUT_TO_CUR := 200    # outdated → current
-const COST_PILOT_REPLACE    :=  80    # new pilot for empty slot
-const COST_CAPTAIN_REPLACE  := 200    # senior officer for empty capital slot
+# Canonical table (and the refit costs) live in CampaignCommands, shared with
+# the command apply path.
+const WING_COSTS: Dictionary = CampaignCmds.WING_COSTS
 
 # Minimum carrier class required to buy (0=any, 1=Fleet+, 2=Super only)
 const WING_MIN_CLASS: Dictionary = {
@@ -1249,7 +1243,7 @@ func _input(event: InputEvent) -> void:
 			# Hosted-overlay exit (Part 7) — BACK cancels with no reconcile.
 			closed.emit(false)
 		elif _upgrade_mode and _upgrade_accept_btn.has_point(p):
-			GameManager.upgrade_carrier()
+			_submit(CommandDataScript.carrier_upgrade())
 			_upgrade_mode = false
 			queue_redraw()
 		elif _tab_loadout.has_point(p):
@@ -1284,23 +1278,16 @@ func _handle_row_click(p: Vector2) -> void:
 		var w: WingData = GameManager.wings[wing_idx]
 		if not w.is_operational():
 			return
-		var deployed := GameManager.deployed_wing_indices
-		var reserve  := GameManager.reserve_wing_indices
 		# Toggle: STANDBY ↔ DEPLOY. A click on a deployed wing drops it
 		# straight to STANDBY (frees the bay) so the player can immediately
 		# deploy a different wing in its place. Wings that started in
-		# RESERVE (via auto-loadout) also collapse straight to STANDBY.
-		if deployed.has(wing_idx):
-			deployed.erase(wing_idx)
-		elif reserve.has(wing_idx):
-			reserve.erase(wing_idx)
-		else:
-			if w.is_capital():
-				if _escorts_used() + w.escort_slots_used() <= GameManager.carrier_escort_count():
-					deployed.append(wing_idx)
-			else:
-				if _bays_used() + w.bay_slots_used() <= GameManager.carrier_bay_count():
-					deployed.append(wing_idx)
+		# RESERVE (via auto-loadout) also collapse straight to STANDBY. A
+		# STANDBY wing that does not fit the budget stays put (apply gate).
+		var slot: int = CampaignCmds.SLOT_DEPLOY
+		if GameManager.deployed_wing_indices.has(wing_idx) \
+				or GameManager.reserve_wing_indices.has(wing_idx):
+			slot = CampaignCmds.SLOT_STANDBY
+		_submit(CommandDataScript.loadout_set_wing(wing_idx, slot))
 		queue_redraw()
 		return
 
@@ -1310,90 +1297,36 @@ func _handle_shop_click(p: Vector2) -> void:
 	for ri in _refit_btn_rects.size():
 		var entry: Dictionary = _refit_btn_rects[ri]
 		if (entry["rect"] as Rect2).has_point(p):
-			_apply_refit(entry["item"] as Dictionary)
+			var item: Dictionary = entry["item"]
+			_submit(CommandDataScript.shop_refit(
+				int(item["wing_idx"]), String(item["kind"])))
+			queue_redraw()
 			return
 	# Frame mod buy rows
 	for mi in _mod_btn_rects.size():
 		var mentry: Dictionary = _mod_btn_rects[mi]
 		if not (mentry["rect"] as Rect2).has_point(p):
 			continue
-		var mid: String = String(mentry["mod_id"])
-		var mcost: int  = int(mentry["cost"])
-		if GameManager.owned_mods.has(mid):
-			return
-		if GameManager.score < mcost:
-			return
-		GameManager.score -= mcost
-		GameManager.owned_mods.append(mid)
-		print("[Shop] Bought mod %s for %d pts." % [mid, mcost])
+		# Ownership / price are checked by the apply path.
+		_submit(CommandDataScript.shop_buy_mod(String(mentry["mod_id"])))
 		queue_redraw()
 		return
 	for wtype: int in _buy_btn_rects:
 		if not (_buy_btn_rects[wtype] as Rect2).has_point(p):
 			continue
-		var cost: int  = WING_COSTS.get(wtype, 999)
-		var is_cap     := WingData.ESCORT_SLOTS.has(wtype)
-		var slots: int = WingData.ESCORT_SLOTS.get(wtype, 0) if is_cap \
-			else WingData.BAY_SLOTS.get(wtype, 1)
-		if GameManager.score < cost:
-			return
-		if is_cap:
-			if GameManager.carrier_escort_count() - _escorts_used() < slots:
-				return
-		else:
-			if GameManager.carrier_bay_count() - _bays_used() < slots:
-				return
-		_buy_wing(wtype, cost)
+		# Price / bay budget are checked by the apply path.
+		_submit(CommandDataScript.shop_buy_wing(wtype))
 		queue_redraw()
 		return
 
 
-func _buy_wing(wtype: int, cost: int) -> void:
-	GameManager.score -= cost
-
-	var is_cap := WingData.ESCORT_SLOTS.has(wtype)
-	# Find the next free bay/escort index (independent sequences)
-	var used_idx: Dictionary = {}
-	for w: WingData in GameManager.wings:
-		if w.is_capital() == is_cap:
-			var span: int = w.escort_slots_used() if is_cap else w.bay_slots_used()
-			for b in maxi(span, 1):
-				used_idx[w.bay_index + b] = true
-	var idx_cursor := 0
-	while used_idx.has(idx_cursor):
-		idx_cursor += 1
-
-	var w := WingData.new()
-	w.wing_type   = wtype as WingData.WingType
-	w.bay_index   = idx_cursor
-	var fixed: int = WingData.FIXED_CRAFT.get(wtype, 5)
-	w.craft_count = fixed
-	w.max_craft   = fixed
-	w.model_variant = 0
-
-	# Fresh pilot or captain (capital wings get a captain)
-	var used_names: Dictionary = {}
-	var used_cs:    Dictionary = {}
-	for ow: WingData in GameManager.wings:
-		if ow.pilot:
-			used_names[ow.pilot.pilot_name] = true
-			used_cs[ow.pilot.callsign]      = true
-	var rng := RandomNumberGenerator.new()
-	rng.randomize()
-	w.pilot = GameManager._new_pilot(rng, used_names, used_cs, w.is_capital())
-
-	GameManager.wings.append(w)
-
-	# Auto-deploy if budget allows
-	var new_idx := GameManager.wings.size() - 1
-	if w.is_capital():
-		if _escorts_used() + w.escort_slots_used() <= GameManager.carrier_escort_count():
-			GameManager.deployed_wing_indices.append(new_idx)
+# Route a state-mutating action through the host's command path (see
+# command_sink). Without a host, apply it for the local commander directly.
+func _submit(cmd) -> void:
+	if command_sink.is_valid():
+		command_sink.call(cmd)
 	else:
-		if _bays_used() + w.bay_slots_used() <= GameManager.carrier_bay_count():
-			GameManager.deployed_wing_indices.append(new_idx)
-
-	print("[Loadout] Bought %s wing for %d pts." % [w.type_label(), cost])
+		CampaignCmds.apply(cmd, GameManager.local_peer_id, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -1408,79 +1341,38 @@ func _build_refit_items() -> Array:
 		var w: WingData = GameManager.wings[i]
 		# Refill craft (cost scales with missing count)
 		if w.craft_count < w.max_craft:
-			var missing: int = w.max_craft - w.craft_count
 			items.append({
-				"kind": "refill", "wing_idx": i,
+				"kind": CampaignCmds.REFIT_REFILL, "wing_idx": i,
 				"label": "[%s] Refill %d→%d craft" % [
 					w.type_label(), w.craft_count, w.max_craft],
-				"cost": COST_REFILL_PER_CRAFT * missing,
+				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_REFILL),
 			})
 		# Model upgrade
 		if w.model_variant > 0:
-			var mc: int = COST_MODEL_OUT_TO_CUR if w.model_variant == 1 \
-				else COST_MODEL_OBS_TO_OUT
 			var to_lbl: String = "Current" if w.model_variant == 1 else "Outdated"
 			items.append({
-				"kind": "model", "wing_idx": i,
+				"kind": CampaignCmds.REFIT_MODEL, "wing_idx": i,
 				"label": "[%s] Model: %s → %s" % [
 					w.type_label(), w.model_label(), to_lbl],
-				"cost": mc,
+				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_MODEL),
 			})
 		# Replacement pilot/captain (capitals cost more — senior officer)
 		if w.pilot == null:
 			var role_lbl: String = "captain" if w.is_capital() else "pilot"
-			var role_cost: int = COST_CAPTAIN_REPLACE if w.is_capital() else COST_PILOT_REPLACE
 			items.append({
-				"kind": "pilot", "wing_idx": i,
+				"kind": CampaignCmds.REFIT_PILOT, "wing_idx": i,
 				"label": "[%s] Assign replacement %s" % [w.type_label(), role_lbl],
-				"cost": role_cost,
+				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_PILOT),
 			})
 	return items
 
 
-func _apply_refit(item: Dictionary) -> void:
-	var cost: int = item["cost"]
-	if GameManager.score < cost:
-		return
-	var idx: int = item["wing_idx"]
-	if idx < 0 or idx >= GameManager.wings.size():
-		return
-	GameManager.score -= cost
-	var w: WingData = GameManager.wings[idx]
-	match str(item["kind"]):
-		"refill":
-			w.craft_count = w.max_craft
-		"model":
-			w.model_variant = maxi(0, w.model_variant - 1)
-		"pilot":
-			var used_names: Dictionary = {}
-			var used_cs:    Dictionary = {}
-			for ow: WingData in GameManager.wings:
-				if ow.pilot:
-					used_names[ow.pilot.pilot_name] = true
-					used_cs[ow.pilot.callsign]      = true
-			var rng := RandomNumberGenerator.new()
-			rng.randomize()
-			w.pilot = GameManager._new_pilot(rng, used_names, used_cs, w.is_capital())
-	queue_redraw()
-
-
 func _bays_used() -> int:
-	var total := 0
-	for i: int in GameManager.deployed_wing_indices:
-		total += (GameManager.wings[i] as WingData).bay_slots_used()
-	for i: int in GameManager.reserve_wing_indices:
-		total += (GameManager.wings[i] as WingData).bay_slots_used()
-	return total
+	return CampaignCmds.bays_used(GameManager)
 
 
 func _escorts_used() -> int:
-	var total := 0
-	for i: int in GameManager.deployed_wing_indices:
-		total += (GameManager.wings[i] as WingData).escort_slots_used()
-	for i: int in GameManager.reserve_wing_indices:
-		total += (GameManager.wings[i] as WingData).escort_slots_used()
-	return total
+	return CampaignCmds.escorts_used(GameManager)
 
 
 func _craft_col(pct: float) -> Color:
@@ -1654,18 +1546,7 @@ func _mission_tip() -> String:
 # ===========================================================================
 
 func _wing_type_key(wt: int) -> String:
-	match wt:
-		WingData.WingType.SCOUT:         return "SCOUT"
-		WingData.WingType.FIGHTER:       return "FIGHTER"
-		WingData.WingType.HEAVY_FIGHTER: return "HEAVY_FIGHTER"
-		WingData.WingType.BOMBER:        return "BOMBER"
-		WingData.WingType.GUNSHIP:       return "GUNSHIP"
-		WingData.WingType.SHUTTLE:       return "SHUTTLE"
-		WingData.WingType.RECON:         return "RECON"
-		WingData.WingType.FRIGATE:       return "FRIGATE"
-		WingData.WingType.DESTROYER:     return "DESTROYER"
-		WingData.WingType.CRUISER:       return "CRUISER"
-	return ""
+	return CampaignCmds.wing_type_key(wt)
 
 
 func _armory_slot_classes() -> Array:
@@ -1683,45 +1564,19 @@ func _armory_slot_labels() -> Array:
 
 
 func _armory_stock_id(slot_class: String) -> String:
-	var variants: Array = Weapons.WEAPON_VARIANTS.get(slot_class, [])
-	if variants.is_empty():
-		return ""
-	return String((variants[0] as Dictionary)["id"])
+	return CampaignCmds.stock_variant_id(slot_class)
 
 
 func _armory_find_variant(slot_class: String, vid: String) -> Dictionary:
-	var variants: Array = Weapons.WEAPON_VARIANTS.get(slot_class, [])
-	for v in variants:
-		if String((v as Dictionary)["id"]) == vid:
-			return v
-	return {}
+	return CampaignCmds.find_variant(slot_class, vid)
 
 
 # Variants unlock once globally per (slot_class, variant_id) and can then be
 # equipped freely on any matching slot. Pending cost = sum of unique unowned
 # (and non-stock) variants referenced anywhere in pending choices.
 func _armory_pending_cost() -> int:
-	var total := 0
-	var seen: Dictionary = {}   # "<class>|<vid>" -> true (dedup across slots)
-	var classes := _armory_slot_classes()
-	for i in classes.size():
-		var slot_class: String = classes[i]
-		var stock: String = _armory_stock_id(slot_class)
-		var pending: String = ""
-		if i < _armory_pending_choices.size():
-			pending = String(_armory_pending_choices[i])
-		if pending == "" or pending == stock:
-			continue
-		if GameManager.is_variant_owned(slot_class, pending):
-			continue
-		var key := slot_class + "|" + pending
-		if seen.has(key):
-			continue
-		seen[key] = true
-		var v: Dictionary = _armory_find_variant(slot_class, pending)
-		if not v.is_empty():
-			total += int(v.get("cost", 0))
-	return total
+	return CampaignCmds.armory_cost(GameManager, _armory_slot_classes(),
+		_armory_pending_choices)
 
 
 func _open_armory(idx: int) -> void:
@@ -1765,34 +1620,12 @@ func _open_armory(idx: int) -> void:
 
 
 func _close_armory(apply_changes: bool) -> void:
+	# The apply path re-checks the price against the commander's score and
+	# unlocks newly-bought variants before equipping.
 	if apply_changes and _armory_wing_idx >= 0 \
 			and _armory_wing_idx < GameManager.wings.size():
-		var cost := _armory_pending_cost()
-		if GameManager.score >= cost:
-			var w: WingData = GameManager.wings[_armory_wing_idx]
-			GameManager.score -= cost
-			# Unlock any newly-purchased variants globally before equipping.
-			var classes_apply := _armory_slot_classes()
-			for i in classes_apply.size():
-				var slot_class: String = classes_apply[i]
-				var stock_id: String = _armory_stock_id(slot_class)
-				var vid: String = ""
-				if i < _armory_pending_choices.size():
-					vid = String(_armory_pending_choices[i])
-				if vid == "" or vid == stock_id:
-					continue
-				if not GameManager.is_variant_owned(slot_class, vid):
-					GameManager.unlock_variant(slot_class, vid)
-			w.weapon_choices = _armory_pending_choices.duplicate()
-			w.mods           = _armory_pending_mods.duplicate()
-			if w.pilot:
-				w.pilot.perks = _armory_pending_perks.duplicate()
-				var picks_used := maxi(0,
-					_armory_pending_perks.size() - _armory_snapshot_perks.size())
-				w.pilot.perk_picks_available = maxi(0,
-					_armory_snapshot_picks - picks_used)
-			print("[Armory] Applied loadout to wing %d (cost %d)" % [
-				_armory_wing_idx, cost])
+		_submit(CommandDataScript.armory_apply(_armory_wing_idx,
+			_armory_pending_choices, _armory_pending_mods, _armory_pending_perks))
 	_armory_open = false
 	_armory_wing_idx = -1
 	_armory_pending_choices.clear()

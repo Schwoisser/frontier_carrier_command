@@ -90,6 +90,16 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       `apply_enemy_reinforcement` in when enemy bots get tactical mission-reward
       resolution. (Test: TestWarStateManager 51/51.)
 
+- [ ] **Campaign MP, WP2 + WP4 (spec §11.7).** WP1 (`SectorSimDriver`, multi-instance
+      host) and WP3 (`CampaignCommands`, 9 new command kinds) landed 2026-12-04. Next:
+      WP2 transitions as commands, then WP4 lobby boot. Close the hazards in spec §11.9
+      first (per-commander missions, owner-relative `_carrier_id` logic, mission
+      resolution as a command).
+- [ ] **Shop wing-buy skips the class gate.** The draw shows a wing unbuyable below
+      `WING_MIN_CLASS`, but clicking still buys it (now in `CampaignCommands`).
+- [ ] **`mp_match_test.sh` end-of-run race.** Diffs whole hash logs; a 1-tick
+      difference in stop tick reads as FAILED. Compare the common prefix.
+
 ## Open design question
 
 - [x] ~~**What is a multiplayer match?**~~ **Decided 2026-12-04: MP works like the

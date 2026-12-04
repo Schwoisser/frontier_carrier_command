@@ -5,8 +5,10 @@ const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const Weapons = preload("res://scripts/data/Weapons.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
+const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
 const TacticalBotControllerScript = preload("res://scripts/sim/TacticalBotController.gd")
+const SectorSimDriverScript = preload("res://scripts/sim/SectorSimDriver.gd")
 
 # =============================================================================
 #  TacticalView — real-time RTS combat layer
@@ -779,15 +781,29 @@ var _mission_time := 0.0    # seconds since mission start (paused with _paused)
 var _mission_engaged_time := -1.0
 
 # Fixed-timestep simulation (multiplayer Phase 0 seam). The sim advances only in
-# whole SIM_DT steps via an accumulator in _process; _sim_tick is the canonical
-# tick counter (SimRandom keys, lockstep scheduling). Session-only, not persisted.
-# NOT YET a synchronized clock: the local accumulator discards time past the
-# spiral-of-death cap, so on a hitch _sim_tick can drift between machines. Phase-1
-# LockstepEngine takes over tick advancement (barrier-gated) and makes it the
-# shared clock; until then it is a local free-running counter, fine for SP.
+# whole SIM_DT steps; _sim_tick is the canonical tick counter (SimRandom keys,
+# lockstep scheduling). Session-only, not persisted. In single-player the
+# driver's realtime accumulator advances it (dropping time past the
+# spiral-of-death cap, so it is a local free-running clock); under lockstep the
+# barrier does, which makes it the shared clock.
 const SIM_DT: float = 1.0 / 30.0
 var _sim_tick: int = 0
-var _sim_accum: float = 0.0
+
+# Sector sim driver (campaign multiplayer §11.2/§11.3, scripts/sim/
+# SectorSimDriver.gd). Owns the global tick order over every live sector's
+# TacticalView instance: commands → each instance in sector order → strategic
+# round. Created lazily by the first instance (which becomes the HOST — visible,
+# takes input, pumps the driver from _process); further live sectors are
+# hidden sibling instances it spawns. Null until first needed.
+var _driver = null   # SectorSimDriver — untyped for cold-boot class-cache safety
+# HIDDEN instance: a live sector this client simulates but does not show. It
+# draws nothing, takes no input, and emits no notifs / sounds / overlays /
+# war-tick chips. FEEDBACK-ONLY, like _local_team — the sim must never branch on
+# it, because which sector is hidden differs per client.
+var _hidden: bool = false
+# Sector a driver-spawned instance boots into (overrides GameManager's current
+# sector, which is the LOCAL player's). -1 = the host's normal boot.
+var _host_sector_idx: int = -1
 
 # LockstepEngine autoload (multiplayer Phase 1, Agent #2). Null-guarded so SP runs
 # (and any build without the autoload) behave exactly as before. When a match is
@@ -1572,6 +1588,8 @@ func _ready() -> void:
 	# is an ambient sector and Part 4 (_spawn_sector_fleets) spawns its garrison
 	# from the sector's own fleet dicts — _mission stays null.
 	_current_sector_idx = GameManager.current_sector_idx
+	if _host_sector_idx >= 0:
+		_current_sector_idx = _host_sector_idx
 	if _current_sector_idx < 0:
 		_current_sector_idx = WarStateManager.hq_index()
 	_mission = null
@@ -1648,23 +1666,16 @@ func _process(delta: float) -> void:
 		# Track barrier stalls so the HUD can say WHY the world is frozen
 		# (Agent #8) — a stalled lockstep looks exactly like a hung game
 		# otherwise. One or two stalled frames is ordinary jitter.
-		if _lockstep.drive(self) > 0:
+		# The engine drives the sector driver, not this view, so one confirmed
+		# tick steps every live sector (§11.3) and the exchanged hash covers all.
+		if _lockstep.drive(_get_driver()) > 0:
 			_lockstep_stall_frames = 0
 		else:
 			_lockstep_stall_frames += 1
 	else:
-		# Single-player: fixed-timestep accumulator (multiplayer Phase 0 seam). The
-		# sim advances only in whole SIM_DT steps; render happens every frame. Cap at
-		# 5 steps/frame and drop excess accumulated time to avoid a spiral-of-death
-		# on a long hitch. Byte-for-byte the pre-multiplayer behaviour.
-		_sim_accum += delta
-		var _sim_steps := 0
-		while _sim_accum >= SIM_DT and _sim_steps < 5:
-			_sim_accum -= SIM_DT
-			_sim_steps += 1
-			_sim_step()
-		if _sim_accum >= SIM_DT:
-			_sim_accum = 0.0
+		# Single-player: the driver's fixed-timestep accumulator (multiplayer Phase
+		# 0 seam) — whole SIM_DT steps, capped per frame; render every frame.
+		_get_driver().advance_realtime(delta)
 
 	queue_redraw()
 	_perf_end("process_total")
@@ -1680,19 +1691,10 @@ func _sim_step() -> void:
 	if _mission_state == "active":
 		_mission_time += delta
 
-	# Real-time strategic clock (multi-commander campaign). The whole campaign
-	# breathes in this one deterministic sim: every STRATEGIC_TICK_INTERVAL sim
-	# ticks the conductor advances a strategic round — bot commanders take one
-	# action and the war produces / migrates / flips. Tick-COUNTED off _sim_tick,
-	# so it is identical on every client (this REPLACES the old wall-clock
-	# periodic tick, which summed delta and could drift between peers). Gated off
-	# while an overlay owns the screen, and off in a networked match — a match is
-	# a single tactical battle with no campaign behind it (multiplayer-plan §8).
-	if not _mp_active() and not _overlay_active() \
-			and _sim_tick % StrategicConductor.STRATEGIC_TICK_INTERVAL == 0:
-		StrategicConductor.advance_strategic_round(1, "realtime")
-		# A bot commander may have just moved into the human's sector.
-		_sync_co_located_battle()
+	# The real-time strategic clock (StrategicConductor round every
+	# STRATEGIC_TICK_INTERVAL ticks + the co-location sync) runs ONCE per global
+	# tick in SectorSimDriver.sim_step_once, after every live sector has stepped
+	# — not here, or K live sectors would advance the war K times.
 
 	# Bot-commander decision pass (M4). Runs BEFORE the movement loops so the
 	# orders/launches a bot issues this tick take effect this tick. Commands are
@@ -5555,7 +5557,7 @@ func _maybe_begin_co_located_battle() -> void:
 		return
 	if not StrategicConductor.has_method("build_battle_spec"):
 		return
-	var spec = StrategicConductor.build_battle_spec(int(GameManager.current_sector_idx))
+	var spec = StrategicConductor.build_battle_spec(_current_sector_idx)
 	if spec != null:
 		begin_battle(spec)
 
@@ -5573,7 +5575,9 @@ func _maybe_begin_co_located_battle() -> void:
 func _sync_co_located_battle() -> void:
 	if _mp_active():
 		return
-	var spec = StrategicConductor.build_battle_spec(int(GameManager.current_sector_idx))
+	# This instance's OWN sector (not GameManager's, which is the local player's),
+	# so each live sector instance the driver syncs picks up its own arrivals.
+	var spec = StrategicConductor.build_battle_spec(_current_sector_idx)
 	if spec == null:
 		return
 	var arrivals: Array = []
@@ -10104,6 +10108,12 @@ func _resolve_and_show_debrief() -> void:
 # replaces the legacy go_to(BASE) Continue handler — dismissing closes the overlay
 # and leaves the player in the live sector (mission cleared, designation cleared).
 func _show_debrief_overlay() -> void:
+	# A hidden instance shows no overlay, so nothing would ever dismiss it and
+	# _mission_state would stay "success"/"failure" — re-resolving the mission
+	# every tick. Clear it straight away instead.
+	if _hidden:
+		_clear_designated_mission()
+		return
 	var panel := DebriefScreenScene.instantiate()
 	panel.dismissed.connect(_on_debrief_dismissed)
 	open_overlay(OverlayKind.DEBRIEF, panel)
@@ -11580,11 +11590,34 @@ func apply_command_external(cmd) -> void:
 	_apply_command(cmd)
 
 
-# LockstepEngine step entry — advances exactly one fixed sim tick. The engine
-# calls this once per confirmed tick after applying that tick's commands, so the
-# sim only ever advances under the barrier. (Agent #2 hook.)
+# Advance exactly ONE GLOBAL tick: every live sector instance (this one
+# included) in sector order, then the strategic round when due. Delegates to the
+# sector driver, so calling it on any instance steps them all — the entry point
+# tests and tools use to drive a mounted view by hand. (The lockstep engine is
+# handed the driver itself; see _process.)
 func sim_step_once() -> void:
-	_sim_step()
+	_get_driver().sim_step_once()
+
+
+# The sector driver this instance is stepped by. The first instance to need one
+# creates it and becomes its host (see SectorSimDriver).
+func _get_driver():
+	if _driver == null:
+		_driver = SectorSimDriverScript.new(self)
+	return _driver
+
+
+# Mark this instance as a hidden live sector (or the visible one). Feedback-only:
+# hides the canvas and silences notifs / overlays / war-tick chips; sound is
+# muted by the driver while it steps. Input and process are the driver's call.
+func set_hidden_instance(hidden: bool) -> void:
+	_hidden = hidden
+	visible = not hidden
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE and _driver != null:
+		_driver.on_instance_deleted(self)
 
 
 # Deterministic hash over the canonical sim state, exchanged every
@@ -11630,6 +11663,23 @@ func _apply_command(cmd) -> void:
 	if cmd.kind == K.CALL_RESUPPLY:
 		if _can_call_resupply():
 			_call_resupply()
+		queue_redraw()
+		return
+
+	# Campaign-surface commands (spec §11.5) carry no unit either. They act on
+	# the commander named by cmd.peer_id — GameManager's flat fields for the
+	# local commander, its PlayerState for anyone else — never implicitly on
+	# "the local player".
+	if CampaignCmds.handles(cmd.kind):
+		CampaignCmds.apply(cmd, cmd.peer_id, _sim_tick)
+		queue_redraw()
+		return
+	if cmd.kind == K.LOADOUT_COMMIT:
+		_reconcile_wings_to_loadout(cmd.peer_id)
+		queue_redraw()
+		return
+	if cmd.kind == K.DRYDOCK_REPAIR:
+		_commit_drydock(cmd.peer_id, cmd.f0)
 		queue_redraw()
 		return
 
@@ -12462,8 +12512,17 @@ func _overlay_active() -> bool:
 # host directly. Closes any open overlay first, then parents the hosted node
 # under a fresh CanvasLayer (layer 50, below Main's fade layer 100), forces the
 # sim to pause (saving the prior pause state), and plays the UI click.
+# In a networked match the overlay does NOT pause (spec §11.5): one peer pausing
+# would stall the lockstep barrier for everyone. Every overlay mutation is a
+# command, so a non-pausing overlay stays deterministic.
 func open_overlay(kind: int, scene_or_node) -> void:
 	if kind == OverlayKind.NONE:
+		return
+	# A hidden instance never surfaces an overlay: its CanvasLayer would draw over
+	# the visible sector. Free a caller-built panel so it doesn't leak.
+	if _hidden:
+		if scene_or_node is Node:
+			(scene_or_node as Node).queue_free()
 		return
 	if _overlay_active():
 		close_overlay()
@@ -12488,7 +12547,8 @@ func open_overlay(kind: int, scene_or_node) -> void:
 	_overlay_kind = kind
 
 	_was_paused_before_overlay = _paused
-	_paused = true
+	if _overlay_pauses_sim():
+		_paused = true
 	if SoundManager:
 		SoundManager.ui_click()
 	queue_redraw()
@@ -12506,6 +12566,11 @@ func close_overlay() -> void:
 	_overlay_kind = OverlayKind.NONE
 	_paused = _was_paused_before_overlay
 	queue_redraw()
+
+
+# Overlays force-pause the sim in single-player only (see open_overlay).
+func _overlay_pauses_sim() -> bool:
+	return not _mp_active()
 
 
 # Build and host the strategic-map overlay (Part 3). Constructs a
@@ -12537,10 +12602,13 @@ func _on_strategic_quit_to_menu() -> void:
 	get_node("/root/Main").go_to(GameManager.State.MENU)
 
 
-# DESIGNATE handler — stamp the persistent target on GameManager and close the
-# overlay. Objective resolution happens on arrival (see _load_sector handoff).
+# DESIGNATE handler — submit the pick as a DESIGNATE_MISSION command (the
+# apply path regenerates the same candidate set from the synced war state and
+# stamps it on the issuing commander), then close the overlay. Objective
+# resolution happens on arrival (see _load_sector handoff).
 func _on_strategic_designated(mission: MissionData) -> void:
-	GameManager.designate_mission(mission)
+	submit_command(CommandDataScript.designate_mission(
+		mission.target_sector_idx, int(mission.mission_type)))
 	close_overlay()
 	queue_redraw()
 
@@ -12575,8 +12643,9 @@ func _open_shop_overlay() -> void:
 #  Loadout / shop / armory overlay (Part 7)
 #  Reuses the existing full-screen LoadoutScreen verbatim (loadout / buy /
 #  armory / carrier-upgrade), hosted as a child CanvasLayer via the overlay
-#  manager. The screen reads/writes only GameManager state; on close we
-#  reconcile the LIVE sector's player TUnits to the edited deploy/reserve
+#  manager. The screen reads GameManager state and routes every write through
+#  submit_command (command_sink); LAUNCH submits LOADOUT_COMMIT, which
+#  reconciles the LIVE sector's player TUnits to the edited deploy/reserve
 #  selection. Healing is NOT done here — base-docking already replenished
 #  wings (Part 6); the overlay is loadout/buy/armory/upgrade only.
 # ===========================================================================
@@ -12585,22 +12654,24 @@ const DebriefScreenScene = preload("res://scenes/DebriefScreen.tscn")
 
 func open_loadout_overlay() -> void:
 	var panel := LoadoutScreenScene.instantiate()
+	panel.command_sink = submit_command
 	panel.closed.connect(_on_loadout_closed)
 	open_overlay(OverlayKind.SHOP, panel)
 
 
-# closed(launched): LAUNCH commits the loadout (reconcile live wings to match),
-# BACK cancels (no reconcile). Either way the overlay tears down.
+# closed(launched): LAUNCH commits the loadout (LOADOUT_COMMIT reconciles live
+# wings to match), BACK cancels (no reconcile). Either way the overlay tears down.
 func _on_loadout_closed(launched: bool) -> void:
 	if launched:
-		_reconcile_wings_to_loadout()
+		submit_command(CommandDataScript.loadout_commit())
 	close_overlay()
 	queue_redraw()
 
 
-# Reconcile the live sector's player wing TUnits to the persistent loadout
-# (GameManager.deployed_wing_indices / reserve_wing_indices) after the player
-# edited the loadout / bought wings in the overlay. Robust to: wings already
+# LOADOUT_COMMIT handler. Reconcile commander `pid`'s live wing TUnits to its
+# persistent loadout (deployed_wing_indices / reserve_wing_indices on its
+# commander target — GameManager for the local commander, else its PlayerState)
+# after it edited the loadout / bought wings in the overlay. Robust to: wings already
 # airborne (leave them), wings just bought (spawn their craft), and the carrier
 # being mid-sector. Counts only ever grow (carrier upgrade adds bays) so no
 # unit is stranded.
@@ -12611,23 +12682,28 @@ func _on_loadout_closed(launched: bool) -> void:
 #   STANDBY — (index in neither list) if live craft exist, dock them; never
 #             spawn. STANDBY == docked + not auto-scrambled — same on-map state
 #             as RESERVE, distinguished only by exclusion from the deploy set.
-func _reconcile_wings_to_loadout() -> void:
-	if not (_carrier_id in _units):
+func _reconcile_wings_to_loadout(pid: int) -> void:
+	var target: Object = CampaignCmds.commander(pid)
+	var carrier: TUnit = _commander_carrier(pid)
+	if target == null or carrier == null:
 		return
-	var deploy: Array  = GameManager.deployed_wing_indices
-	var reserve: Array = GameManager.reserve_wing_indices
-	# Roster index -> live wing_idx: in a networked match the local player's
-	# wings are offset so two players' indices don't collide (Agent #5). Both
-	# are 0 in single-player.
-	var w_off: int = _peer_wing_offset(GameManager.local_peer_id)
+	var roster: Array  = target.wings
+	var deploy: Array  = target.deployed_wing_indices
+	var reserve: Array = target.reserve_wing_indices
+	# Roster index -> live wing_idx: in a networked match each player's wings
+	# are offset so two players' indices don't collide (Agent #5). Both are 0 in
+	# single-player. The side is the carrier's own — never _local_team, which is
+	# view-only and would desync a remote commander's reconcile.
+	var w_off: int = _peer_wing_offset(pid)
+	var team: int = carrier.team
 
-	for i in GameManager.wings.size():
-		var wdata: WingData = GameManager.wings[i]
+	for i in roster.size():
+		var wdata: WingData = roster[i]
 		if not wdata.is_operational():
 			continue
 		var in_deploy: bool  = deploy.has(i)
 		var in_reserve: bool = reserve.has(i)
-		var live: Array = _wing_craft(i + w_off, _local_team)
+		var live: Array = _wing_craft(i + w_off, team)
 
 		if live.is_empty():
 			# No live TUnits yet — freshly bought (or never spawned) wing.
@@ -12635,15 +12711,15 @@ func _reconcile_wings_to_loadout() -> void:
 			# spawns docked.
 			if not in_deploy and not in_reserve:
 				continue
-			_spawn_wing_craft_for_loadout(i, wdata, not in_deploy)
+			_spawn_wing_craft_for_loadout(i, wdata, not in_deploy, carrier)
 			continue
 
 		# Wing already has live craft on the map.
 		if in_deploy:
 			# Launch any docked + ready craft; leave airborne craft alone.
-			var leader: TUnit = _wing_leader(i + w_off, _local_team)
+			var leader: TUnit = _wing_leader(i + w_off, team)
 			if leader != null and leader.docked \
-					and _wing_all_ready_to_launch(i + w_off, _local_team):
+					and _wing_all_ready_to_launch(i + w_off, team):
 				_launch_wing(leader)
 		else:
 			# RESERVE or STANDBY — dock every airborne craft so it sits in the
@@ -12653,12 +12729,20 @@ func _reconcile_wings_to_loadout() -> void:
 					_dock_wing_craft_for_loadout(c)
 
 
+# Commander `pid`'s carrier on this map, or null. The local commander resolves
+# through _carrier_id (single-player may not populate _carrier_ids).
+func _commander_carrier(pid: int) -> TUnit:
+	var cid: int = _carrier_id if pid == GameManager.local_peer_id \
+		else int(_carrier_ids.get(pid, -1))
+	return _units.get(cid) as TUnit
+
+
 # Mint the TUnits for a wing that has no live craft yet (freshly bought in the
 # overlay). Mirrors the per-craft mint loop in _spawn_wings. `start_docked`
 # spawns the flight in the bay (RESERVE / STANDBY); otherwise airborne (DEPLOY).
+# Side and owner come from `carrier`.
 func _spawn_wing_craft_for_loadout(wing_idx: int, wdata: WingData,
-		start_docked: bool) -> void:
-	var carrier: TUnit = _units[_carrier_id]
+		start_docked: bool, carrier: TUnit) -> void:
 	var type_key: String = WingData.WingType.keys()[wdata.wing_type]
 	var stats: Array = WING_STATS.get(type_key, WING_STATS["FIGHTER"])
 	wdata.mission_iron_gut_used = false
@@ -12694,25 +12778,36 @@ func _open_drydock_overlay() -> void:
 
 func _on_drydock_confirmed(target_hull: float) -> void:
 	close_overlay()
-	_commit_drydock(target_hull)
+	submit_command(CommandDataScript.drydock_repair(target_hull))
 	queue_redraw()
 
 
-# Repair the carrier to target_hull and advance the war in proportion to the
-# hull restored (decision #7 — drydock is the ONLY carrier repair path, and it
-# costs war time). Surfaces a "+N TICKS — DRYDOCK" note; sector-flip chips fire
-# automatically off the war_advanced subscription (Part 10). Saves after commit
-# (advance_war does not save on its own).
-func _commit_drydock(target_hull: float) -> void:
-	var before: float = GameManager.carrier_hull_pct
+# DRYDOCK_REPAIR handler. Repair commander `pid`'s carrier to target_hull and
+# advance the war in proportion to the hull restored (decision #7 — drydock is
+# the ONLY carrier repair path, and it costs war time — a shared resource, which
+# is why this is a command). Surfaces a "+N TICKS — DRYDOCK" note for the local
+# commander; sector-flip chips fire automatically off the war_advanced
+# subscription (Part 10). Saves after commit (advance_war does not save on its
+# own).
+func _commit_drydock(pid: int, target_hull: float) -> void:
+	var target: Object = CampaignCmds.commander(pid)
+	if target == null:
+		return
+	target_hull = minf(target_hull, 1.0)
+	var before: float = float(target.carrier_hull_pct)
 	if target_hull <= before + 0.0001:
 		return
 	var ticks: int = WarStateManager.ticks_for_repair(before, target_hull)
-	GameManager.carrier_hull_pct = target_hull
-	if _carrier_id in _units:
-		(_units[_carrier_id] as TUnit).hull = target_hull
+	target.carrier_hull_pct = target_hull
+	CampaignCmds.sync_local(target)
+	var carrier: TUnit = _commander_carrier(pid)
+	if carrier != null:
+		carrier.hull = target_hull
 	WarStateManager.advance_war(ticks, "drydock")
 	SaveManager.save_game()
+	# Local feedback only — every client applies every peer's repair.
+	if pid != GameManager.local_peer_id:
+		return
 	_notif("HULL REPAIRED %.0f%% — WAR +%d TICK%s" % [
 		target_hull * 100.0, ticks, ("" if ticks == 1 else "S")], 3.5)
 	if SoundManager:
@@ -12787,6 +12882,8 @@ func _draw_jump_fx() -> void:
 # ===========================================================================
 
 func _on_sector_control_changed(sector_idx: int, new_control: int) -> void:
+	if _hidden:
+		return
 	# Mid-fight flip of the OCCUPIED sector during an active mission (e.g.
 	# SWEEP / INTERCEPT streaming capital kills soften the sector) — surface it
 	# immediately with a (COMBAT) chip instead of buffering for the next
@@ -12804,6 +12901,8 @@ func _on_sector_control_changed(sector_idx: int, new_control: int) -> void:
 
 
 func _on_war_advanced(count: int, reason: String) -> void:
+	if _hidden:
+		return
 	var col := C_WARN
 	var reason_lbl: String = reason.to_upper() if reason != "" else "WAR"
 	_push_wartick_chip("WAR ADVANCED (%s)" % reason_lbl, col)
@@ -14509,6 +14608,8 @@ func _all_npc_friendlies_dead() -> bool:
 
 
 func _notif(msg: String, ttl: float) -> void:
+	if _hidden:
+		return
 	_notif_msg = msg
 	_notif_ttl = ttl
 	if msg.begins_with("WAVE") or msg.begins_with("UNIDENTIFIED"):

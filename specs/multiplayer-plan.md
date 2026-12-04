@@ -365,3 +365,45 @@ sectors at once.
   the whole match hurts more than in a skirmish.
 - **Desync resync** (`LockstepEngine._request_resync`) is still a stub. Longer matches make a
   real host-snapshot resync more valuable.
+
+### 11.9 Corrections and hazards found building WP1 + WP3 (2026-12-04)
+
+**Spec corrections (as built):**
+- **Driver:** `scripts/sim/SectorSimDriver.gd`, owned by the first `TacticalView`, which becomes
+  the host. Hidden instances are tree siblings. `LockstepEngine` is unchanged; the driver
+  exposes the same surface as a view.
+- **Command routing:** unit ids are per instance and `CommandData` has no sector field, so the
+  driver routes to the instance whose `_carrier_ids` holds `cmd.peer_id`. WP2 should add
+  `sector_idx` to `CommandData`.
+- **Strategic round timing:** it runs at the *end* of the tick (after every instance steps), one
+  tick later than the old in-`_sim_step` call.
+- **Strategic hash:** folded into the combined hash only while the strategic layer is live, so
+  leftover campaign state doesn't raise false desyncs in a skirmish.
+- **Sector identity:** co-location and battle specs key on the instance's own
+  `_current_sector_idx`, not `GameManager.current_sector_idx`.
+- **Spawning a hidden instance:** `spawn_instance(sector, spec)` must always get a `BattleSpec`.
+  With `null` it spawns a copy of the local fleet and shares `WingData` with the host (tests
+  only).
+
+**Hazards still open (WP2 / WP4 must close these before MP can boot into the campaign):**
+1. **Mission resolution is local-player and UI-driven.** `_resolve_mission_consequences` and
+   `GameManager.apply_mission_outcome` credit the local player and save; debrief *dismissal*
+   (a local click) changes sim state. Needs a command or a UI-independent auto-resolve.
+2. **`GameManager.designated_mission` is the local player's.** `_ready` / `_load_sector` adopt
+   it, so clients would give one sector different missions. Bind missions per commander. WP3
+   keeps only `(sector, type)` for a remote commander.
+3. **`_carrier_id` is per-client but some sim logic keys on it:** CARRIER DESTROYED →
+   `_end_mission`, scramble on hull loss, resupply, jump notif/camera. In a bot-only instance it
+   points at a bot. Must become owner-relative.
+4. **Feedback outside the driver window isn't muted.** Transitions that call `spawn_jump_fx`
+   etc. directly must run through `_run_feedback_safe`.
+5. **SimRandom keys collide across instances** (same tick, per-instance unit ids), so rolls in
+   different sectors correlate. Not a desync. Folding `sector_idx` into keys fixes it but
+   changes single-player sequences.
+6. **`_strategic_live()` reads the overlay state (client-local).** It's safe only while overlays
+   pause SP. Drop it when overlays go non-pausing in a match.
+7. **Campaign surfaces in a match:** no friendly base spawns (no SHOP/DRYDOCK); drydock calls
+   `save_game()` on every client; `DRYDOCK_REPAIR` doesn't re-check docking; loadout and drydock
+   screens display only the local player's fields.
+8. **`mp_match_test.sh` can fail spuriously** when host and client stop one tick apart. Compare
+   only the common prefix of the hash logs.

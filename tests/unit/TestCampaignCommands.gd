@@ -1,0 +1,480 @@
+extends "res://tests/TestBase.gd"
+
+# Campaign surfaces as commands (spec §11.7, work package 3). Every mutation the
+# STRATEGIC / SHOP / LOADOUT / UPGRADE / DRYDOCK overlays make is a CommandData
+# applied through TacticalView._apply_command, credited to the commander named
+# by cmd.peer_id — never implicitly to the local player. These tests drive the
+# REAL _apply_command on a mounted multi-commander TacticalView (same shape as
+# TestCampaignBattle):
+#
+#   1. each kind lands on the issuing commander (local human → flat fields AND
+#      the mirrored PlayerState; bot ally → only its PlayerState),
+#   2. an unknown peer's command is dropped, not credited to the local player,
+#   3. submit_command applies immediately outside a networked match (SP),
+#   4. every new kind round-trips through to_dict / from_dict.
+
+const TacticalScene = preload("res://scenes/TacticalView.tscn")
+const BattleSpecScript = preload("res://scripts/net/BattleSpec.gd")
+const CommandDataScript = preload("res://scripts/net/CommandData.gd")
+const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+const Weapons = preload("res://scripts/data/Weapons.gd")
+
+const HUMAN := 0
+const BOT_ALLY := 1_000_001
+const BOT_FOE := 1_000_002
+const UNKNOWN_PEER := 4242
+
+
+func _init() -> void:
+	super("CampaignCommands")
+
+
+func run() -> void:
+	_test_designate_mission()
+	_test_loadout_set_wing()
+	_test_loadout_commit_reconciles_issuer_only()
+	_test_shop_buy_wing()
+	_test_shop_buy_mod()
+	_test_shop_refit()
+	_test_armory_apply()
+	_test_carrier_upgrade()
+	_test_drydock_repair()
+	_test_unknown_peer_is_dropped()
+	_test_submit_applies_immediately_outside_match()
+	_test_round_trip_every_kind()
+
+
+# ---------------------------------------------------------------------------
+# Fixture
+# ---------------------------------------------------------------------------
+
+func _seats() -> Array:
+	return [
+		{"peer_id": HUMAN,    "side": 0, "is_bot": false, "name": "HUMAN"},
+		{"peer_id": BOT_ALLY, "side": 0, "is_bot": true,  "name": "ALLY"},
+		{"peer_id": BOT_FOE,  "side": 1, "is_bot": true,  "name": "FOE"},
+	]
+
+
+func _spec() -> Object:
+	var spec = BattleSpecScript.new()
+	spec.sector_idx = 0
+	spec.match_seed = 4242
+	for seat: Dictionary in _seats():
+		var cs = BattleSpecScript.CommanderSpec.new()
+		cs.owner_id = int(seat["peer_id"])
+		cs.team = int(seat["side"])
+		cs.is_bot = bool(seat["is_bot"])
+		cs.is_local_human = not cs.is_bot and cs.owner_id == GameManager.local_peer_id
+		spec.commanders.append(cs)
+	return spec
+
+
+func _mount() -> Node:
+	GameManager.local_peer_id = HUMAN
+	GameManager.start_multi_commander_campaign(18, 4242, _seats())
+	GameManager.push_local_to_state(HUMAN)
+	var v: Node = TacticalScene.instantiate()
+	v.set_process(false)
+	v.begin_battle(_spec())
+	(Engine.get_main_loop() as SceneTree).root.add_child(v)
+	return v
+
+
+func _unmount(v: Node) -> void:
+	(Engine.get_main_loop() as SceneTree).root.remove_child(v)
+	v.free()
+
+
+# Stamp the issuing commander the way LockstepEngine.submit does.
+func _as(cmd, pid: int):
+	cmd.peer_id = pid
+	return cmd
+
+
+# Give both commanders a war chest so purchases are never score-gated.
+func _fund(amount: int) -> void:
+	GameManager.score = amount
+	GameManager.push_local_to_state(HUMAN)
+	GameManager.player(BOT_ALLY).score = amount
+
+
+# ---------------------------------------------------------------------------
+# Per-kind application
+# ---------------------------------------------------------------------------
+
+func _test_designate_mission() -> void:
+	var v := _mount()
+	var cands: Array[MissionData] = CampaignCmds.mission_candidates(0)
+	ok("side-0 candidates exist", not cands.is_empty())
+	if cands.is_empty():
+		_unmount(v)
+		return
+	var pick: MissionData = cands[0]
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	GameManager.clear_designation()
+	GameManager.push_local_to_state(HUMAN)
+
+	v._apply_command(_as(CommandDataScript.designate_mission(
+		pick.target_sector_idx, int(pick.mission_type)), BOT_ALLY))
+	eq("ally target set", ally.designated_target_idx, pick.target_sector_idx)
+	eq("ally mission type set", ally.designated_mission_type, int(pick.mission_type))
+	eq("human designation untouched", GameManager.designated_target_idx, -1)
+	ok("human MissionData untouched", GameManager.designated_mission == null)
+
+	v._apply_command(_as(CommandDataScript.designate_mission(
+		pick.target_sector_idx, int(pick.mission_type)), HUMAN))
+	ok("human MissionData set", GameManager.designated_mission != null)
+	eq("human target set", GameManager.designated_target_idx, pick.target_sector_idx)
+	eq("human registry mirrored", GameManager.player(HUMAN).designated_target_idx,
+		pick.target_sector_idx)
+
+	# A pick that is not on offer (no candidate targets sector -1) is rejected.
+	GameManager.clear_designation()
+	v._apply_command(_as(CommandDataScript.designate_mission(-1, 0), HUMAN))
+	ok("stale pick rejected", GameManager.designated_mission == null)
+	_unmount(v)
+
+
+func _test_loadout_set_wing() -> void:
+	var v := _mount()
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	ok("ally has a deployed wing", not ally.deployed_wing_indices.is_empty())
+	var widx: int = int(ally.deployed_wing_indices[0])
+	var human_deploy: Array = GameManager.deployed_wing_indices.duplicate()
+
+	v._apply_command(_as(CommandDataScript.loadout_set_wing(widx,
+		CampaignCmds.SLOT_STANDBY), BOT_ALLY))
+	ok("ally wing moved to standby", not ally.deployed_wing_indices.has(widx)
+		and not ally.reserve_wing_indices.has(widx))
+	eq("human deploy untouched", GameManager.deployed_wing_indices, human_deploy)
+
+	v._apply_command(_as(CommandDataScript.loadout_set_wing(widx,
+		CampaignCmds.SLOT_RESERVE), BOT_ALLY))
+	ok("ally wing moved to reserve", ally.reserve_wing_indices.has(widx))
+
+	var hidx: int = int(GameManager.deployed_wing_indices[0])
+	v._apply_command(_as(CommandDataScript.loadout_set_wing(hidx,
+		CampaignCmds.SLOT_STANDBY), HUMAN))
+	ok("human wing moved to standby", not GameManager.deployed_wing_indices.has(hidx))
+	ok("human registry mirrored",
+		not GameManager.player(HUMAN).deployed_wing_indices.has(hidx))
+	_unmount(v)
+
+
+func _test_loadout_commit_reconciles_issuer_only() -> void:
+	var v := _mount()
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	var widx: int = int(ally.deployed_wing_indices[0])
+	var ally_off: int = v._peer_wing_offset(BOT_ALLY)
+	var ally_team: int = int(v._units[v._carrier_ids[BOT_ALLY]].team)
+	var human_airborne_before: int = _airborne_count(v, HUMAN)
+
+	v._apply_command(_as(CommandDataScript.loadout_set_wing(widx,
+		CampaignCmds.SLOT_STANDBY), BOT_ALLY))
+	v._apply_command(_as(CommandDataScript.loadout_commit(), BOT_ALLY))
+
+	var live: Array = v._wing_craft(widx + ally_off, ally_team)
+	ok("ally wing has live craft", not live.is_empty())
+	var all_docked := true
+	for c in live:
+		if not c.docked:
+			all_docked = false
+	ok("ally standby wing docked by its commit", all_docked)
+	eq("human airborne craft untouched", _airborne_count(v, HUMAN), human_airborne_before)
+	_unmount(v)
+
+
+func _airborne_count(v: Node, owner: int) -> int:
+	var n := 0
+	for u in v._units.values():
+		if u.is_wing and u.owner_peer_id == owner and u.hull > 0.0 and not u.docked:
+			n += 1
+	return n
+
+
+func _test_shop_buy_wing() -> void:
+	var v := _mount()
+	_fund(5000)
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	# Starting rosters fill the Escort carrier's bays; a Super carrier has room.
+	ally.carrier_class = GameManager.CarrierClass.SUPER
+	GameManager.carrier_class = GameManager.CarrierClass.SUPER
+	GameManager.push_local_to_state(HUMAN)
+	var wtype: int = WingData.WingType.FIGHTER
+	var cost: int = int(CampaignCmds.WING_COSTS[wtype])
+	var ally_n: int = ally.wings.size()
+	var human_n: int = GameManager.wings.size()
+
+	v._apply_command(_as(CommandDataScript.shop_buy_wing(wtype), BOT_ALLY))
+	eq("ally roster grew", ally.wings.size(), ally_n + 1)
+	eq("ally charged", ally.score, 5000 - cost)
+	eq("human roster untouched", GameManager.wings.size(), human_n)
+	eq("human score untouched", GameManager.score, 5000)
+	var bought: WingData = ally.wings[ally_n]
+	ok("bought wing has a pilot", bought.pilot != null)
+
+	v._apply_command(_as(CommandDataScript.shop_buy_wing(wtype), HUMAN))
+	eq("human roster grew", GameManager.wings.size(), human_n + 1)
+	eq("human charged", GameManager.score, 5000 - cost)
+	eq("human registry score mirrored", GameManager.player(HUMAN).score, 5000 - cost)
+	_unmount(v)
+
+
+func _test_shop_buy_mod() -> void:
+	var v := _mount()
+	_fund(5000)
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	var cost: int = int(Weapons.MOD_DEFS["AVIONICS"]["cost"])
+
+	v._apply_command(_as(CommandDataScript.shop_buy_mod("AVIONICS"), BOT_ALLY))
+	ok("ally owns mod", ally.owned_mods.has("AVIONICS"))
+	eq("ally charged", ally.score, 5000 - cost)
+	ok("human does not own mod", not GameManager.owned_mods.has("AVIONICS"))
+
+	v._apply_command(_as(CommandDataScript.shop_buy_mod("AVIONICS"), BOT_ALLY))
+	eq("second buy of an owned mod rejected", ally.score, 5000 - cost)
+	v._apply_command(_as(CommandDataScript.shop_buy_mod("NOT_A_MOD"), BOT_ALLY))
+	eq("unknown mod rejected", ally.score, 5000 - cost)
+
+	v._apply_command(_as(CommandDataScript.shop_buy_mod("AVIONICS"), HUMAN))
+	ok("human owns mod", GameManager.owned_mods.has("AVIONICS"))
+	ok("human registry mirrored", GameManager.player(HUMAN).owned_mods.has("AVIONICS"))
+	_unmount(v)
+
+
+func _test_shop_refit() -> void:
+	var v := _mount()
+	_fund(5000)
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	var aw: WingData = ally.wings[0]
+	var hw: WingData = GameManager.wings[0]
+	aw.craft_count = aw.max_craft - 1
+	hw.craft_count = hw.max_craft - 1
+	var cost: int = CampaignCmds.refit_cost(aw, CampaignCmds.REFIT_REFILL)
+	ok("refill applies", cost > 0)
+
+	v._apply_command(_as(CommandDataScript.shop_refit(0, CampaignCmds.REFIT_REFILL), BOT_ALLY))
+	eq("ally wing refilled", aw.craft_count, aw.max_craft)
+	eq("ally charged", ally.score, 5000 - cost)
+	eq("human wing still short", hw.craft_count, hw.max_craft - 1)
+	eq("human score untouched", GameManager.score, 5000)
+
+	v._apply_command(_as(CommandDataScript.shop_refit(0, CampaignCmds.REFIT_REFILL), BOT_ALLY))
+	eq("refill of a full wing rejected", ally.score, 5000 - cost)
+
+	# Pilot replacement mints the same pilot on every client: same key in, same
+	# pilot out.
+	aw.pilot = null
+	v._apply_command(_as(CommandDataScript.shop_refit(0, CampaignCmds.REFIT_PILOT), BOT_ALLY))
+	ok("ally wing got a pilot", aw.pilot != null)
+
+	v._apply_command(_as(CommandDataScript.shop_refit(0, CampaignCmds.REFIT_REFILL), HUMAN))
+	eq("human wing refilled", hw.craft_count, hw.max_craft)
+	eq("human registry score mirrored", GameManager.player(HUMAN).score, 5000 - cost)
+	_unmount(v)
+
+
+# A (wing_idx, slot index, non-stock variant id) on `wings`, or {} if none.
+func _armory_pick(wings: Array) -> Dictionary:
+	for i in wings.size():
+		var w: WingData = wings[i]
+		var classes: Array = CampaignCmds.slot_classes(w)
+		for s in classes.size():
+			var variants: Array = Weapons.WEAPON_VARIANTS.get(classes[s], [])
+			if variants.size() >= 2:
+				return {"wing": i, "slot": s, "class": String(classes[s]),
+					"vid": String((variants[1] as Dictionary)["id"])}
+	return {}
+
+
+func _test_armory_apply() -> void:
+	var v := _mount()
+	_fund(5000)
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	var pick: Dictionary = _armory_pick(ally.wings)
+	ok("ally has an armory-capable wing", not pick.is_empty())
+	if pick.is_empty():
+		_unmount(v)
+		return
+	var widx: int = int(pick["wing"])
+	var w: WingData = ally.wings[widx]
+	var classes: Array = CampaignCmds.slot_classes(w)
+	var choices: Array = []
+	for s in classes.size():
+		choices.append(String(pick["vid"]) if s == int(pick["slot"]) else "")
+	var cost: int = CampaignCmds.armory_cost(ally, classes, choices)
+	var perks: Array = []
+	if w.pilot != null:
+		perks = w.pilot.perks.duplicate()
+		perks.append("ACE_PILOT")
+		w.pilot.perk_picks_available = 1
+	var human_score: int = GameManager.score
+
+	v._apply_command(_as(CommandDataScript.armory_apply(widx, choices,
+		["AVIONICS"], perks), BOT_ALLY))
+	eq("ally weapon choices set", w.weapon_choices, choices)
+	eq("ally mods set", w.mods, ["AVIONICS"])
+	eq("ally charged", ally.score, 5000 - cost)
+	ok("ally variant unlocked", CampaignCmds.is_variant_owned(ally,
+		String(pick["class"]), String(pick["vid"])))
+	ok("human variant not unlocked", not CampaignCmds.is_variant_owned(GameManager,
+		String(pick["class"]), String(pick["vid"])))
+	eq("human score untouched", GameManager.score, human_score)
+	if w.pilot != null:
+		ok("ally perk added", w.pilot.perks.has("ACE_PILOT"))
+		eq("ally pick spent", w.pilot.perk_picks_available, 0)
+
+	v._apply_command(_as(CommandDataScript.armory_apply(widx, choices,
+		["AVIONICS", "THRUSTERS", "ECM_SUITE"], []), BOT_ALLY))
+	eq("over-slotted mods rejected", w.mods, ["AVIONICS"])
+	_unmount(v)
+
+
+func _test_carrier_upgrade() -> void:
+	var v := _mount()
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	ally.carrier_class = 0
+	ally.missions_succeeded = 0
+	v._apply_command(_as(CommandDataScript.carrier_upgrade(), BOT_ALLY))
+	eq("upgrade gated on missions", ally.carrier_class, 0)
+
+	ally.missions_succeeded = GameManager.CARRIER_UPGRADE_MISSIONS
+	var human_class: int = int(GameManager.carrier_class)
+	v._apply_command(_as(CommandDataScript.carrier_upgrade(), BOT_ALLY))
+	eq("ally carrier upgraded", ally.carrier_class, 1)
+	eq("human carrier untouched", int(GameManager.carrier_class), human_class)
+
+	GameManager.missions_succeeded = GameManager.CARRIER_UPGRADE_MISSIONS
+	GameManager.push_local_to_state(HUMAN)
+	v._apply_command(_as(CommandDataScript.carrier_upgrade(), HUMAN))
+	eq("human carrier upgraded", int(GameManager.carrier_class), human_class + 1)
+	eq("human registry mirrored", GameManager.player(HUMAN).carrier_class, human_class + 1)
+	_unmount(v)
+
+
+func _test_drydock_repair() -> void:
+	var v := _mount()
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	var ally_carrier = v._units[v._carrier_ids[BOT_ALLY]]
+	ally.carrier_hull_pct = 0.5
+	ally_carrier.hull = 0.5
+	GameManager.carrier_hull_pct = 0.4
+	GameManager.push_local_to_state(HUMAN)
+	var ticks_before: int = WarStateManager.war_tick_count
+
+	v._apply_command(_as(CommandDataScript.drydock_repair(0.8), BOT_ALLY))
+	approx("ally hull repaired", ally.carrier_hull_pct, 0.8)
+	approx("ally carrier unit repaired", ally_carrier.hull, 0.8)
+	eq("war advanced by repair ticks", WarStateManager.war_tick_count,
+		ticks_before + WarStateManager.ticks_for_repair(0.5, 0.8))
+	approx("human hull untouched", GameManager.carrier_hull_pct, 0.4)
+
+	var ticks_mid: int = WarStateManager.war_tick_count
+	v._apply_command(_as(CommandDataScript.drydock_repair(0.6), BOT_ALLY))
+	approx("downgrade is a no-op", ally.carrier_hull_pct, 0.8)
+	eq("no-op costs no ticks", WarStateManager.war_tick_count, ticks_mid)
+
+	v._apply_command(_as(CommandDataScript.drydock_repair(1.5), HUMAN))
+	approx("human hull clamped to full", GameManager.carrier_hull_pct, 1.0)
+	approx("human registry mirrored", GameManager.player(HUMAN).carrier_hull_pct, 1.0)
+	approx("human carrier unit repaired", v._units[v._carrier_id].hull, 1.0)
+	_unmount(v)
+
+
+func _test_unknown_peer_is_dropped() -> void:
+	var v := _mount()
+	_fund(5000)
+	GameManager.carrier_class = GameManager.CarrierClass.SUPER   # room to buy
+	GameManager.carrier_hull_pct = 0.5
+	GameManager.push_local_to_state(HUMAN)
+	var human_n: int = GameManager.wings.size()
+	v._apply_command(_as(CommandDataScript.shop_buy_wing(WingData.WingType.FIGHTER),
+		UNKNOWN_PEER))
+	v._apply_command(_as(CommandDataScript.shop_buy_mod("AVIONICS"), UNKNOWN_PEER))
+	v._apply_command(_as(CommandDataScript.drydock_repair(1.0), UNKNOWN_PEER))
+	eq("no wing credited to local player", GameManager.wings.size(), human_n)
+	eq("no score charged to local player", GameManager.score, 5000)
+	ok("no mod credited to local player", not GameManager.owned_mods.has("AVIONICS"))
+	approx("no repair credited to local player", GameManager.carrier_hull_pct, 0.5)
+	ok("no registry entry minted", not GameManager.players.has(UNKNOWN_PEER))
+	_unmount(v)
+
+
+func _test_submit_applies_immediately_outside_match() -> void:
+	var v := _mount()
+	_fund(5000)
+	ok("not a networked match", not v._mp_active())
+	v.submit_command(CommandDataScript.shop_buy_mod("AUTOLOADER"))
+	ok("submit applied without a lockstep barrier",
+		GameManager.owned_mods.has("AUTOLOADER"))
+	_unmount(v)
+
+
+# ---------------------------------------------------------------------------
+# Serialization
+# ---------------------------------------------------------------------------
+
+func _round_trip(label: String, cmd) -> Object:
+	cmd.peer_id = BOT_ALLY
+	cmd.exec_tick = 77
+	var back = CommandDataScript.from_dict(cmd.to_dict())
+	eq(label + " kind", back.kind, cmd.kind)
+	eq(label + " peer", back.peer_id, BOT_ALLY)
+	eq(label + " tick", back.exec_tick, 77)
+	eq(label + " unit", back.unit_id, cmd.unit_id)
+	eq(label + " i0", back.i0, cmd.i0)
+	eq(label + " i1", back.i1, cmd.i1)
+	eq(label + " s0", back.s0, cmd.s0)
+	eq(label + " f0", back.f0, cmd.f0)
+	eq(label + " d0", back.d0, cmd.d0)
+	return back
+
+
+func _test_round_trip_every_kind() -> void:
+	var K := CommandDataScript.Kind
+	var c = _round_trip("designate", CommandDataScript.designate_mission(7, 3))
+	eq("designate kind", c.kind, K.DESIGNATE_MISSION)
+	eq("designate sector", c.i0, 7)
+	eq("designate type", c.i1, 3)
+
+	c = _round_trip("set_wing", CommandDataScript.loadout_set_wing(4,
+		CampaignCmds.SLOT_RESERVE))
+	eq("set_wing kind", c.kind, K.LOADOUT_SET_WING)
+	eq("set_wing slot", c.i1, CampaignCmds.SLOT_RESERVE)
+
+	c = _round_trip("commit", CommandDataScript.loadout_commit())
+	eq("commit kind", c.kind, K.LOADOUT_COMMIT)
+
+	c = _round_trip("buy_wing", CommandDataScript.shop_buy_wing(WingData.WingType.BOMBER))
+	eq("buy_wing kind", c.kind, K.SHOP_BUY_WING)
+	eq("buy_wing type", c.i0, WingData.WingType.BOMBER)
+
+	c = _round_trip("buy_mod", CommandDataScript.shop_buy_mod("ECM_SUITE"))
+	eq("buy_mod kind", c.kind, K.SHOP_BUY_MOD)
+	eq("buy_mod id", c.s0, "ECM_SUITE")
+
+	c = _round_trip("refit", CommandDataScript.shop_refit(2, CampaignCmds.REFIT_MODEL))
+	eq("refit kind", c.kind, K.SHOP_REFIT)
+	eq("refit wing", c.i0, 2)
+	eq("refit what", c.s0, CampaignCmds.REFIT_MODEL)
+
+	var choices: Array = ["", "HEAVY"]
+	c = _round_trip("armory", CommandDataScript.armory_apply(1, choices,
+		["AVIONICS"], ["ACE_PILOT"]))
+	eq("armory kind", c.kind, K.ARMORY_APPLY)
+	eq("armory choices", c.d0.get("choices"), ["", "HEAVY"])
+	eq("armory mods", c.d0.get("mods"), ["AVIONICS"])
+	eq("armory perks", c.d0.get("perks"), ["ACE_PILOT"])
+	choices.append("MUTATED")
+	eq("armory payload does not alias the caller", (c.d0["choices"] as Array).size(), 2)
+
+	c = _round_trip("upgrade", CommandDataScript.carrier_upgrade())
+	eq("upgrade kind", c.kind, K.CARRIER_UPGRADE)
+
+	c = _round_trip("drydock", CommandDataScript.drydock_repair(0.73))
+	eq("drydock kind", c.kind, K.DRYDOCK_REPAIR)
+	eq("drydock hull exact", c.f0, 0.73)
+
+	var lenient = CommandDataScript.from_dict({"k": K.ARMORY_APPLY, "d": "garbage"})
+	eq("non-dict payload decodes to empty", lenient.d0, {})

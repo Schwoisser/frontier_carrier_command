@@ -1,0 +1,244 @@
+class_name SectorSimDriver
+extends RefCounted
+
+# ── Sector sim driver — one global tick over K live sectors ──────────────────
+#
+# Campaign multiplayer (specs/multiplayer-plan.md §11.2 / §11.3, work package 1).
+# Every client simulates every LIVE sector (one holding a human carrier) in
+# lockstep, one TacticalView instance per sector. This driver owns the per-tick
+# order so every client agrees on it:
+#
+#   1. apply this tick's confirmed commands, each routed to the instance that
+#      holds the issuing commander's carrier (apply_command_external),
+#   2. step every instance once, in ascending sector_idx,
+#   3. every StrategicConductor.STRATEGIC_TICK_INTERVAL ticks, advance ONE
+#      strategic round, then let each instance pick up commanders that moved
+#      into its sector (_sync_co_located_battle), again in sector order.
+#   (4. sector transitions — work package 2 — slot in after 3.)
+#
+# It exposes the same duck-typed surface LockstepEngine already drives a view
+# through (apply_command_external / sim_step_once / compute_state_hash), so the
+# barrier hands the driver over in place of a view and still advances exactly
+# one global tick per confirmed tick. Single-player is K = 1: the driver wraps
+# the one TacticalView and the behaviour is the old _sim_step with the
+# strategic round moved from the start of the tick to its end.
+#
+# WHO OWNS IT. The driver is a plain RefCounted shared by every instance it
+# steps (each holds it in TacticalView._driver). The HOST is the instance the
+# local player looks at: it is visible, takes input, and its _process pumps the
+# driver (realtime accumulator in single-player, LockstepEngine.drive in a
+# match). Every other instance is HIDDEN — not drawn, no input, no process, no
+# sound (SoundManager.muted is held while it steps), no notifs / overlays /
+# war-tick chips (TacticalView._hidden gates). Hidden instances are tree
+# SIBLINGS of the host, so switching which instance is visible (work package 2)
+# never has to reparent anything.
+#
+# DETERMINISM. Instance order, routing and the strategic gate read only
+# synchronized state (each instance's _current_sector_idx, _carrier_ids, the
+# command's peer_id, the global tick). Which instance is the host differs per
+# client, so nothing here may branch on it for sim purposes — the one exception
+# is the inherited single-player-only overlay gate in _strategic_live().
+
+const SimRand = preload("res://scripts/net/SimRandom.gd")
+# Loaded lazily (not preloaded): TacticalView preloads this script, so a
+# preload of the scene here would be a scene <-> script preload cycle.
+const TACTICAL_SCENE_PATH: String = "res://scenes/TacticalView.tscn"
+
+const SIM_DT: float = 1.0 / 30.0
+# Spiral-of-death cap for the single-player realtime accumulator.
+const MAX_REALTIME_STEPS: int = 5
+
+# Global sim tick. Every instance's own _sim_tick tracks it (an instance spawned
+# mid-run starts at the current value), so SimRandom keys and the strategic
+# cadence agree across sectors.
+var tick: int = 0
+
+var _host: Node = null
+var _instances: Array = []   # TacticalView nodes, insertion order (sort tie-break)
+var _accum: float = 0.0
+
+
+func _init(host: Node) -> void:
+	_host = host
+	tick = int(host._sim_tick)
+	_instances.append(host)
+
+
+func host() -> Node:
+	return _host
+
+
+func instance_count() -> int:
+	return _instances.size()
+
+
+# Live instances in the global step order: ascending sector_idx. Read live off
+# each instance rather than cached, because single-player travel swaps a
+# sector in place (_load_sector) without telling the driver.
+func instances_in_order() -> Array:
+	var ordered: Array = _instances.duplicate()
+	ordered.sort_custom(_sector_order_lt)
+	return ordered
+
+
+func instance_for_sector(sector_idx: int) -> Node:
+	for view: Node in _instances:
+		if int(view._current_sector_idx) == sector_idx:
+			return view
+	return null
+
+
+# Create a second (third, …) live sector as a HIDDEN instance next to the host.
+# `spec` (a BattleSpec) seeds the commanders to spawn, exactly as the
+# co-located battle does on boot; with no spec the instance boots like a
+# fresh sector load. The new instance starts on the current global tick.
+#
+# Work package 1 scope: this is the hosting API only. Deciding WHEN a sector
+# goes live, spawning arrivals into it and settling it on leave are the
+# transition commands of work package 2.
+func spawn_instance(sector_idx: int, spec = null) -> Node:
+	if instance_for_sector(sector_idx) != null:
+		push_error("SectorSimDriver: sector %d is already live" % sector_idx)
+		return null
+	var parent: Node = _host.get_parent()
+	if parent == null:
+		push_error("SectorSimDriver: host is not in the tree")
+		return null
+	var packed: PackedScene = load(TACTICAL_SCENE_PATH) as PackedScene
+	var view: Node = packed.instantiate()
+	view._driver = self
+	view._host_sector_idx = sector_idx
+	view._sim_tick = tick
+	view.set_hidden_instance(true)
+	if spec != null:
+		view.begin_battle(spec)   # before _ready, so _spawn_all consumes it
+	var was_muted: bool = SoundManager.muted
+	SoundManager.muted = true
+	parent.add_child(view)
+	SoundManager.muted = was_muted
+	# Entering the tree re-enables both (_process / _input are overridden, and
+	# _ready ends with set_process_input(true)). A hidden instance must neither
+	# pump the driver nor take input, so switch them off after the fact.
+	view.set_process(false)
+	view.set_process_input(false)
+	_instances.append(view)
+	return view
+
+
+# Drop an instance from the step order without freeing it (the caller owns
+# teardown). The host cannot be removed — it pumps the driver.
+func remove_instance(view: Node) -> void:
+	if view == _host:
+		return
+	_instances.erase(view)
+
+
+# TacticalView NOTIFICATION_PREDELETE hook. A hidden instance just leaves the
+# order; the host going away (scene swap, test unmount) takes every hidden
+# instance with it, since nothing else would ever step or free them.
+func on_instance_deleted(view: Node) -> void:
+	_instances.erase(view)
+	if view != _host:
+		return
+	for other: Node in _instances:
+		if is_instance_valid(other):
+			other._driver = null
+			other.queue_free()
+	_instances.clear()
+	_host = null
+
+
+# Single-player frame pump: fixed-timestep accumulator, whole SIM_DT steps,
+# capped per frame and dropping the excess on a long hitch (byte-for-byte the
+# accumulator TacticalView._process ran before the driver existed).
+func advance_realtime(delta: float) -> void:
+	_accum += delta
+	var steps: int = 0
+	while _accum >= SIM_DT and steps < MAX_REALTIME_STEPS:
+		_accum -= SIM_DT
+		steps += 1
+		sim_step_once()
+	if _accum >= SIM_DT:
+		_accum = 0.0
+
+
+# ── LockstepEngine surface (duck-typed, same as a TacticalView) ──────────────
+
+# Route one confirmed command to the instance that holds the issuing
+# commander's carrier. K = 1 always routes to the lone instance, exactly as
+# before. With K > 1 a command whose commander has no carrier in any live
+# sector is dropped — the same answer on every client, since _carrier_ids and
+# peer_id are both synchronized.
+func apply_command_external(cmd) -> void:
+	var view: Node = _route(cmd)
+	if view != null:
+		_run_feedback_safe(view, Callable(view, "apply_command_external").bind(cmd))
+
+
+# One global tick: every instance in sector order, then the strategic round.
+func sim_step_once() -> void:
+	tick += 1
+	var ordered: Array = instances_in_order()
+	for view: Node in ordered:
+		_run_feedback_safe(view, Callable(view, "_sim_step"))
+	if _strategic_live() and tick % StrategicConductor.STRATEGIC_TICK_INTERVAL == 0:
+		StrategicConductor.advance_strategic_round(1, "realtime")
+		# A bot commander may have just moved into a live sector.
+		for view: Node in ordered:
+			_run_feedback_safe(view, Callable(view, "_sync_co_located_battle"))
+
+
+# The strategic hash folded with every live instance's state hash in sector
+# order (§11.3). The strategic part is folded only while the strategic layer is
+# part of this sim — the same gate as the round itself — so a v1 skirmish
+# (strategic layer off) never reports a desync over leftover campaign state.
+func compute_state_hash() -> int:
+	var h: int = 0
+	if _strategic_live():
+		h = StrategicConductor.compute_strategic_hash()
+	for view: Node in instances_in_order():
+		h = SimRand.mix([h, int(view._current_sector_idx), int(view.compute_state_hash())])
+	return h
+
+
+# ── Internals ────────────────────────────────────────────────────────────────
+
+func _route(cmd) -> Node:
+	if _instances.size() == 1:
+		return _instances[0]
+	var pid: int = int(cmd.peer_id)
+	for view: Node in instances_in_order():
+		if (view._carrier_ids as Dictionary).has(pid):
+			return view
+	return null
+
+
+# Strategic clock gate, unchanged from TacticalView._sim_step: off in a
+# networked match (work package 4 lifts it), and off while the host has an
+# overlay open. The overlay read is client-local; it is only sound because in
+# single-player an open overlay already stops the pump. Work package 3 makes
+# overlays non-pausing and must drop it.
+func _strategic_live() -> bool:
+	if NetManager.is_active():
+		return false
+	return _host == null or not _host._overlay_active()
+
+
+# Run a command / step-phase call on `view`, holding SoundManager muted when it is
+# hidden so nothing it does is heard on this client.
+func _run_feedback_safe(view: Node, fn: Callable) -> void:
+	if not bool(view._hidden):
+		fn.call()
+		return
+	var was_muted: bool = SoundManager.muted
+	SoundManager.muted = true
+	fn.call()
+	SoundManager.muted = was_muted
+
+
+func _sector_order_lt(a: Node, b: Node) -> bool:
+	var sa: int = int(a._current_sector_idx)
+	var sb: int = int(b._current_sector_idx)
+	if sa != sb:
+		return sa < sb
+	return _instances.find(a) < _instances.find(b)

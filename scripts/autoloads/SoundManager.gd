@@ -28,6 +28,12 @@ var _phase     := 0.0
 var _player:   AudioStreamPlayer = null
 var _playback: AudioStreamGeneratorPlayback = null
 
+# While true every preset is dropped at the queue. Set by SectorSimDriver around
+# a HIDDEN TacticalView instance (a live sector the local player is not looking
+# at) so its combat / notif / jump sounds stay silent. Feedback-only — nothing in
+# the sim reads it.
+var muted: bool = false
+
 
 func _ready() -> void:
 	var gen := AudioStreamGenerator.new()
@@ -98,6 +104,8 @@ func _next_sample() -> float:
 # ---------------------------------------------------------------------------
 
 func _note(f1: float, f2: float, dur: float, amp: float = 0.20) -> void:
+	if muted:
+		return
 	_queue.append({"freq1": f1, "freq2": f2, "amp": amp, "duration": dur})
 
 

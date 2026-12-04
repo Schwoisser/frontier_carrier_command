@@ -5,9 +5,10 @@ extends Control
 #
 # Hosted on the TacticalView overlay CanvasLayer (layer 50) by open_overlay().
 # Replaces the legacy BaseScreen as the surface where the player surveys the war
-# and DESIGNATES a mission target. It does NOT swap scenes — designating sets
-# GameManager.designated_* and closes the overlay; the player then physically
-# flies sector-by-sector to the target via Part 2 travel jump points.
+# and DESIGNATES a mission target. It does NOT swap scenes and writes no state —
+# DESIGNATE emits `designated`, the host submits a DESIGNATE_MISSION command
+# (spec §11.5) and closes the overlay; the player then physically flies
+# sector-by-sector to the target via Part 2 travel jump points.
 #
 # Layout mirrors BaseScreen: a WarMapDisplay child on the left, a right-hand
 # column with the 3 mission candidates (MissionGenerator.generate_mission_set)
@@ -24,6 +25,7 @@ signal quit_to_menu()                       # SAVE & MENU — persist, then exit
 
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const UIChrome     = preload("res://scripts/ui/UIChrome.gd")
+const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 
 # ---------------------------------------------------------------------------
 # Layout constants (mirrors BaseScreen)
@@ -98,9 +100,12 @@ func _ready() -> void:
 
 
 # Build the 3 candidate set and seed the selection / map route. Called by the
-# host on open so the candidates reflect the live war state each time.
+# host on open so the candidates reflect the live war state each time. Same
+# generator call the DESIGNATE_MISSION apply path uses, so the pick resolves to
+# the same candidate on every client.
 func _regenerate_candidates() -> void:
-	_mission_options = MissionGenerator.generate_mission_set(3)
+	_mission_options = CampaignCmds.mission_candidates(
+		CampaignCmds.side_of(GameManager.local_peer_id))
 	_selected_idx = 0
 	var sel := _current_mission()
 	if sel and _map:

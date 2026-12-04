@@ -433,7 +433,7 @@ func tick_war_for_jump(target_idx: int, from_sector_idx: int = -1,
 	if from_sector_idx >= 0 and not friendly_killed.is_empty():
 		WarStateManager.apply_friendly_losses(from_sector_idx, friendly_killed)
 	# Real-time model (multi-commander): the war advances on the deterministic
-	# strategic clock in TacticalView._sim_step, NOT on the jump — a jump just
+	# strategic clock in SectorSimDriver.sim_step_once, NOT on the jump — a jump just
 	# relocates the carrier (and costs fuel, handled in the tactical jump act).
 	# So this no longer ticks the war; it settles the leaving sector's casualties,
 	# updates the carrier's position, and autosaves.
