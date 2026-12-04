@@ -112,8 +112,10 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
 - [x] ~~**Multiple humans in DIFFERENT sectors under one lockstep sim.**~~ Decided
       2026-12-04: every client simulates every *live* sector (one with a human in it)
       and renders its own; host-streamed sectors rejected. Spec §11.1–11.2.
-- [ ] **Campaign-MP open decisions** (spec §11.8): keep skirmish as a lobby mode?
-      host save in the first cut? late join / reconnect? real desync resync?
+- [x] ~~**Campaign-MP open decisions** (spec §11.8).~~ Decided 2026-12-04: skirmish
+      stays as a lobby mode but campaign is the default; host-only save, built after the
+      lobby boot (WP4b), resume by seat order; late join / reconnect and real resync out
+      for now.
 
 ## Known issues / cleanup
 

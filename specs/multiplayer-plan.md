@@ -355,16 +355,17 @@ sectors at once.
 5. **State hash over strategic + all live sectors; profiling run.** Then `mp_match_test.sh`
    extended to a campaign run where peers split into different sectors.
 
-### 11.8 Open decisions
+### 11.8 Decisions (2026-12-04)
 
-- **Skirmish mode.** Keep the v1 single-battle skirmish as a lobby mode next to campaign, or
-  replace it?
-- **Save/load of a campaign match.** Host-side save is the natural fit. In or out of the first
-  cut?
-- **Late join / reconnect.** Still out (§8)? A campaign match is long, so a dropped peer ending
-  the whole match hurts more than in a skirmish.
-- **Desync resync** (`LockstepEngine._request_resync`) is still a stub. Longer matches make a
-  real host-snapshot resync more valuable.
+- **Skirmish mode: kept, not the default.** The lobby defaults to campaign; the v1
+  single-battle skirmish stays as a selectable mode.
+- **Host save: in, as its own step after the lobby boot works (WP4b).** Only the host writes
+  the campaign save; clients never save campaign state. Resume = the host loads the save in
+  the lobby and the same number of humans rejoin before start; seats map to saved commanders
+  by seat order, not by ENet peer id (peer ids change every session).
+- **Late join / reconnect: out for now** (overkill). A dropped peer still ends the match; the
+  host save is the recovery path.
+- **Desync resync:** still a stub; out for now, same reason.
 
 ### 11.9 Corrections and hazards found building WP1 + WP3 (2026-12-04)
 
