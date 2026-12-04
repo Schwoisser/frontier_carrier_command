@@ -97,7 +97,7 @@ assets/sprites/ships/<faction>/<role>.png
 assets/sprites/fx/<name>.png
 ```
 
-`<faction>` is `federation`, `cave_cats`, `lyceum` or `canticle`. `<role>` is
+`<faction>` is `federation`, `cave_cats`, `lyceum` or `litany`. `<role>` is
 the lower-case role name (`fighter`, `heavy_fighter`, `carrier`, …). The pair
 `<faction>/<role>` is the visual key the game looks up.
 
@@ -116,7 +116,7 @@ Fallbacks, so a partial set always works:
   faction's own colours. The game draws friend / ally / enemy as a ring or
   outline around the ship. The other option, grey sprites tinted green or red,
   would throw away the faction palettes.
-- **Faction palettes avoid the side colours.** That is why the Canticle is
+- **Faction palettes avoid the side colours.** That is why the Litany is
   ivory, gold and blue, and the Lyceum is pearl and violet.
 - **One carrier image per faction first.** The class variants (Escort, Super)
   are in group B.
@@ -185,7 +185,7 @@ Faction style: frail scholars with the most advanced technology. Precise, delica
 | `lyceum/cruiser.png` | Proof | A very long siege lance: a thick barrel with a large violet lens at the bow, five rings along its length growing wider toward the stern, and a round engine housing at the back. The longest and thinnest capital in the game. |
 | `lyceum/carrier.png` | Archive | A great open ring, like a wheel, with a slim central hull through the middle held by six spokes. Hangar openings on the inner face of the ring. A large sensor dish at the bow. Elegant and lightly armed. |
 
-### 4.4 Canticle (8)
+### 4.4 Litany (8)
 
 Style block:
 
@@ -195,14 +195,14 @@ Faction style: a theocratic host. Tall, solemn, architectural shapes like a cath
 
 | File | Hull | Description |
 |---|---|---|
-| `canticle/scout.png` | Votary | A small teardrop hull with a single gold ring halo around its middle. One engine. Simple and plain. |
-| `canticle/fighter.png` | Acolyte | A short thick hull shaped like a pointed arch, open at the front like a small tuning fork. Plain ivory with one gold band. Looks cheap and sturdy. |
-| `canticle/heavy_fighter.png` | Penitent | A heavier tuning fork: two long thick prongs with a lapis blue plasma emitter set deep in the gap between them. Ribbed gold shoulders, twin engines. |
-| `canticle/bomber.png` | Censer | A round, heavy, bell-shaped body with a wide mouth at the front holding one large lapis blue plasma chamber. Three short gold fins around the stern, like a hanging incense burner seen from above. |
-| `canticle/frigate.png` | Verger | A narrow hull with one tall pointed spire at the bow and a row of gold ribs along each flank. Two plasma emitters set between the ribs. |
-| `canticle/destroyer.png` | Deacon | Two parallel hulls joined by three arched bridges, with a battery of four lapis blue plasma emitters in the gap between them. Thick stern. |
-| `canticle/cruiser.png` | Basilica | A massive cross-shaped hull like a cathedral floor plan: long nave, short transepts, a round domed apse at the stern. Twin spires at the bow, gold ribs along the nave, lapis blue windows along both sides. The broadest and heaviest cruiser in the game. |
-| `canticle/carrier.png` | Reliquary | A vast vaulted hull, widest at the middle, with a row of arched hangar doors along each flank and a large gold-ribbed dome at the centre. Twin tuning-fork prongs at the bow. The heaviest ship in the game. |
+| `litany/scout.png` | Votary | A small teardrop hull with a single gold ring halo around its middle. One engine. Simple and plain. |
+| `litany/fighter.png` | Acolyte | A short thick hull shaped like a pointed arch, open at the front like a small tuning fork. Plain ivory with one gold band. Looks cheap and sturdy. |
+| `litany/heavy_fighter.png` | Penitent | A heavier tuning fork: two long thick prongs with a lapis blue plasma emitter set deep in the gap between them. Ribbed gold shoulders, twin engines. |
+| `litany/bomber.png` | Censer | A round, heavy, bell-shaped body with a wide mouth at the front holding one large lapis blue plasma chamber. Three short gold fins around the stern, like a hanging incense burner seen from above. |
+| `litany/frigate.png` | Verger | A narrow hull with one tall pointed spire at the bow and a row of gold ribs along each flank. Two plasma emitters set between the ribs. |
+| `litany/destroyer.png` | Deacon | Two parallel hulls joined by three arched bridges, with a battery of four lapis blue plasma emitters in the gap between them. Thick stern. |
+| `litany/cruiser.png` | Basilica | A massive cross-shaped hull like a cathedral floor plan: long nave, short transepts, a round domed apse at the stern. Twin spires at the bow, gold ribs along the nave, lapis blue windows along both sides. The broadest and heaviest cruiser in the game. |
+| `litany/carrier.png` | Reliquary | A vast vaulted hull, widest at the middle, with a row of arched hangar doors along each flank and a large gold-ribbed dome at the centre. Twin tuning-fork prongs at the bow. The heaviest ship in the game. |
 
 ## 5. Group B: variants and neutral hulls (21 sprites)
 
@@ -211,10 +211,10 @@ Each uses its faction's style block from §4.
 | File | Description |
 |---|---|
 | `<faction>/carrier_escort.png` (×4) | The faction's carrier, shorter and simpler: about two thirds of the length, fewer hangar openings, fewer turrets. |
-| `<faction>/carrier_super.png` (×4) | The faction's carrier, longer and grander: a second flight deck or a second row of hangars, more turrets, one extra feature that marks it as the flagship (Federation: sensor mast; Cave Cats: a third central arm; Lyceum: a second outer ring; Canticle: a second dome). |
+| `<faction>/carrier_super.png` (×4) | The faction's carrier, longer and grander: a second flight deck or a second row of hangars, more turrets, one extra feature that marks it as the flagship (Federation: sensor mast; Cave Cats: a third central arm; Lyceum: a second outer ring; Litany: a second dome). |
 | `<faction>/support_carrier.png` (×4) | A small hangar ship in the faction's style: a short hull with one hangar opening at the stern and two turrets. Reads as a little carrier, not a flagship. |
 | `<faction>/transport.png` (×4) | An unarmed freighter in the faction's style: a small cockpit or bridge at the bow, a long row of four cargo containers behind it, one engine block. Plain and slow-looking. |
-| `<faction>/station.png` (×4) | A base, not a ship: no nose and no engines, and it looks the same from every side. Federation: a hexagonal hub with six docking arms. Cave Cats: a hollowed asteroid ringed with blade spires, amber-lit cave mouths. Lyceum: three concentric rings around a violet core. Canticle: a round domed sanctuary with eight radial spires. |
+| `<faction>/station.png` (×4) | A base, not a ship: no nose and no engines, and it looks the same from every side. Federation: a hexagonal hub with six docking arms. Cave Cats: a hollowed asteroid ringed with blade spires, amber-lit cave mouths. Lyceum: three concentric rings around a violet core. Litany: a round domed sanctuary with eight radial spires. |
 | `federation/shuttle.png` | A small boxy utility craft: rounded rectangular body, stubby fins, one engine, no weapons. |
 
 ## 6. Group C: projectiles and effects
@@ -227,11 +227,11 @@ a faction style block. Projectiles point nose up.
 | `fx/missile.png` | 64 × 64 | Thin white missile with small tail fins and an orange band. No flame. |
 | `fx/torpedo.png` | 64 × 64 | Thick blunt grey torpedo with a pale blue glowing tip. No flame. |
 | `fx/rocket.png` | 64 × 64 | Short stubby unguided rocket, dull bronze with a bone-white tip (Cave Cats). |
-| `fx/plasma_bolt.png` | 64 × 64 | An elongated teardrop of lapis blue plasma with a white-hot core, tail fading downward (Canticle guns). |
+| `fx/plasma_bolt.png` | 64 × 64 | An elongated teardrop of lapis blue plasma with a white-hot core, tail fading downward (Litany guns). |
 | `fx/plasma_torpedo.png` | 64 × 64 | A larger, rounder ball of the same plasma with a gold-white core (Censer). |
 | `fx/beam_segment.png` | 64 × 256 | A straight vertical violet-white beam that tiles end to end: bright white core, soft violet edge, identical at top and bottom edge (Lyceum lances). |
 | `fx/cannon_tracer.png` | 16 × 64 | A short bright yellow-white streak (Federation and Cave Cats guns). |
-| `fx/shield_bubble.png` | 256 × 256 | A circular translucent shell seen from above: faint pale blue hexagon pattern, brighter at the rim, nearly clear in the middle (Canticle aegis). |
+| `fx/shield_bubble.png` | 256 × 256 | A circular translucent shell seen from above: faint pale blue hexagon pattern, brighter at the rim, nearly clear in the middle (Litany aegis). |
 | `fx/explosion_small_1.png` … `_4.png` | 128 × 128 | Four frames of a small explosion: white flash, orange fireball, breaking up, grey smoke wisps. |
 | `fx/explosion_capital_1.png` … `_6.png` | 512 × 512 | Six frames of a large explosion with debris: flash, expanding fireball, secondary bursts, debris flying out, fading embers, smoke. |
 | `fx/jump_flash.png` | 256 × 256 | A round burst of white-blue light with thin radial streaks. |

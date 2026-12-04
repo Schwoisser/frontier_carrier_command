@@ -96,7 +96,7 @@ expensive.
 
 - **Shape language:** rings, circles, thin precise lines, open centres.
 
-### 1.4 Canticle (`CAN`) — shielded host
+### 1.4 Litany (`LIT`) — shielded host
 
 A theocratic host of client peoples led by a priest caste. Slow, heavy, and
 dangerous while its hierarchy stands.
@@ -108,13 +108,13 @@ dangerous while its hierarchy stands.
   - **Plasma:** guns fire visible bolts, not hitscan shots. Damage ×1.4, and
     ×1.25 more against capitals.
   - **Massive capitals:** hull points ×1.25 on capitals and the carrier.
-  - **Zeal:** small craft within 900 px of a friendly Canticle capital or
+  - **Zeal:** small craft within 900 px of a friendly Litany capital or
     carrier get +15 % attack.
 - **Weaknesses**
   - Bolts are slow and can be dodged: poor against agile craft.
   - A shield that breaks stays down for 10 s before it starts recharging.
   - Missiles and torpedoes deal ×1.5 damage to shields.
-  - **Rout:** when a Canticle carrier or cruiser dies, its side's small craft
+  - **Rout:** when a Litany carrier or cruiser dies, its side's small craft
     within 1500 px take −25 % attack for 20 s.
   - Slow small craft: speed ×0.90.
   - No gunship, no stealth craft.
@@ -204,7 +204,7 @@ dangerous while its hierarchy stands.
 | F0b | **Choosing a faction:** new-campaign screen, match setup, lobby picker and roster sync, seats, bot faction, faction tag in the HUD and panels. | contract |
 | F1 | **Cave Cats:** data file, traits (claws, pounce, blood scent, dark-sight, weak PD), 8 blips, tests. | F0a |
 | F2 | **Lyceum:** data file, traits (beams, focus, sensors, research, slow turnaround, Mirror point defence), 9 blips, tests. | F0a |
-| F3 | **Canticle:** data file, traits (aegis, plasma bolts, zeal, rout), 8 blips, tests. | F0a |
+| F3 | **Litany:** data file, traits (aegis, plasma bolts, zeal, rout), 8 blips, tests. | F0a |
 | F4 | **Balance and integration:** headless faction-duel tool (equal-cost bot fleets, N seeds, win-rate table for all six pairings), `AbstractCombat` weights, bot purchases, docs, `mp_match_test` with mixed factions. | F1–F3 |
 
 Tests every faction package must add: registry integrity (every rostered role

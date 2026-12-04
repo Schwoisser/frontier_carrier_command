@@ -110,7 +110,7 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       hash logs now.
 
 - [ ] **Four factions (spec `specs/factions.md`).** Federation (today's fleet), Cave
-      Cats, Lyceum, Canticle — each with its own hulls, traits and blips, playable in
+      Cats, Lyceum, Litany — each with its own hulls, traits and blips, playable in
       SP and MP. Contract landed 2026-12-04 (`scripts/data/Factions.gd`,
       `PlayerState.faction`, `WarStateManager.side_factions`). Packages F0a/F0b
       (foundation, faction choice) → F1–F3 (one per new faction) → F4 (balance duel
