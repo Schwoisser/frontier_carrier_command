@@ -166,6 +166,7 @@ func push_local_to_state(pid: int = local_peer_id) -> void:
 	ps.current_sector_idx       = current_sector_idx
 	ps.designated_target_idx    = designated_target_idx
 	ps.designated_mission_type  = designated_mission_type
+	ps.designated_mission       = designated_mission
 
 
 # Inverse of push_local_to_state — copy the PlayerState scalars/refs back INTO
@@ -190,6 +191,7 @@ func pull_state_to_local(pid: int = local_peer_id) -> void:
 	current_sector_idx       = ps.current_sector_idx
 	designated_target_idx    = ps.designated_target_idx
 	designated_mission_type  = ps.designated_mission_type
+	designated_mission       = ps.designated_mission
 
 
 # ---------------------------------------------------------------------------
@@ -449,9 +451,21 @@ func tick_war_for_jump(target_idx: int, from_sector_idx: int = -1,
 # tactical scene. Sets hull as-is (NO repair — drydock only), stores the debrief
 # payload for the debrief overlay, and saves. Does not tick the war or change
 # state (Part 8).
-func apply_mission_outcome(final_hull: float, debrief: Dictionary) -> void:
+#
+# `pid` is the commander that owned the mission (§11.9 hazard 2). Resolution
+# runs on the sim tick on every client, so only the LOCAL commander's outcome
+# touches the debrief payload and the save file; a remote owner's carrier hull
+# is recorded on its PlayerState (sim state, identical on every client).
+func apply_mission_outcome(final_hull: float, debrief: Dictionary,
+		pid: int = local_peer_id) -> void:
+	if pid != local_peer_id:
+		if players.has(pid):
+			player(pid).carrier_hull_pct = final_hull
+		return
 	carrier_hull_pct = final_hull
 	debrief_data = debrief
+	if players.has(local_peer_id):
+		push_local_to_state(local_peer_id)
 	SaveManager.save_game()
 
 
@@ -521,12 +535,41 @@ func designate_mission(m: MissionData) -> void:
 	designated_mission     = m
 	designated_target_idx  = m.target_sector_idx if m != null else -1
 	designated_mission_type = int(m.mission_type) if m != null else 0
+	_mirror_local_designation()
 
 
 func clear_designation() -> void:
 	designated_mission      = null
 	designated_target_idx   = -1
 	designated_mission_type = 0
+	_mirror_local_designation()
+
+
+# Clear commander `pid`'s designation — the flat fields for the local commander,
+# its PlayerState otherwise. Used when a tactical instance adopts or resolves a
+# mission owned by a (possibly remote) commander.
+func clear_designation_for(pid: int) -> void:
+	if pid == local_peer_id:
+		clear_designation()
+		return
+	if not players.has(pid):
+		return
+	var ps: PlayerState = player(pid)
+	ps.designated_mission      = null
+	ps.designated_target_idx   = -1
+	ps.designated_mission_type = 0
+
+
+# The flat fields are canonical for the local commander; keep its registry
+# entry's designation in step so instances reading the registry (mission
+# selection, §11.9 hazard 1) see the same pick. No-op without a registry.
+func _mirror_local_designation() -> void:
+	if not players.has(local_peer_id):
+		return
+	var ps: PlayerState = player(local_peer_id)
+	ps.designated_mission      = designated_mission
+	ps.designated_target_idx   = designated_target_idx
+	ps.designated_mission_type = designated_mission_type
 
 
 func carrier_bay_count() -> int:
@@ -583,7 +626,18 @@ func apply_wing_result(wing_idx: int, craft_lost: int, pilot_killed: bool,
 		pilot_wounded: bool, pilot_kills: int, xp_gained: int) -> void:
 	if wing_idx < 0 or wing_idx >= wings.size():
 		return
-	var w: WingData = wings[wing_idx]
+	apply_wing_result_to(wings[wing_idx], craft_lost, pilot_killed,
+		pilot_wounded, pilot_kills, xp_gained)
+
+
+# Write a mission's result onto one WingData — whichever commander's roster it
+# belongs to (§11.9 hazard 2: TacticalView resolves each wing's OWNER roster
+# via _wing_data_for, so a remote commander's wing is never written onto the
+# local flat roster by index).
+func apply_wing_result_to(w: WingData, craft_lost: int, pilot_killed: bool,
+		pilot_wounded: bool, pilot_kills: int, xp_gained: int) -> void:
+	if w == null:
+		return
 	w.apply_losses(craft_lost)
 
 	if w.pilot:
@@ -598,7 +652,7 @@ func apply_wing_result(wing_idx: int, craft_lost: int, pilot_killed: bool,
 			w.pilot.gain_xp(xp_gained)
 
 	if w.craft_count == 0:
-		print("[GameMgr] Wing %d (%s) has no craft remaining." % [wing_idx, w.type_label()])
+		print("[GameMgr] Wing (%s) has no craft remaining." % w.type_label())
 
 
 func consume_resources(fuel_used: float, rockets_used: float,
@@ -637,6 +691,42 @@ func resupply(fuel_amt: float, rockets_amt: float,
 
 func add_score(amount: int) -> void:
 	score += amount
+
+
+# Credit a resolved mission to commander `pid` (§11.9 hazard 2): score, and a
+# missions_succeeded tick when `succeeded`. The local commander writes the flat
+# fields (mirrored into the registry when one exists); a remote commander's
+# PlayerState is written directly. An unregistered remote pid is a no-op.
+func credit_mission_for(pid: int, amount: int, succeeded: bool) -> void:
+	if pid == local_peer_id:
+		score += amount
+		if succeeded:
+			missions_succeeded += 1
+		if players.has(local_peer_id):
+			push_local_to_state(local_peer_id)
+		return
+	if not players.has(pid):
+		return
+	var ps: PlayerState = player(pid)
+	ps.score += amount
+	if succeeded:
+		ps.missions_succeeded += 1
+
+
+# Per-commander variant of resupply (§11.9 hazard 3) — the convoy refills the
+# stores of the commander that called it, not whoever is watching.
+func resupply_for(pid: int, fuel_amt: float, rockets_amt: float,
+		torpedoes_amt: float, munitions_amt: float) -> void:
+	if pid == local_peer_id or not players.has(pid):
+		resupply(fuel_amt, rockets_amt, torpedoes_amt, munitions_amt)
+		if players.has(local_peer_id):
+			push_local_to_state(local_peer_id)
+		return
+	var ps: PlayerState = player(pid)
+	ps.fuel      = minf(1.0, ps.fuel      + fuel_amt)
+	ps.rockets   = minf(1.0, ps.rockets   + rockets_amt)
+	ps.torpedoes = minf(1.0, ps.torpedoes + torpedoes_amt)
+	ps.munitions = minf(1.0, ps.munitions + munitions_amt)
 
 
 # ---------------------------------------------------------------------------

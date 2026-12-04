@@ -49,14 +49,12 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       drop in at their side's edge anchor, probed along Y to stay ≥ 900 px from
       any carrier. Open: an arriving battle supersedes a live designated mission
       (mission objectives pause, battle end resolves it) — confirm in play.
-- [ ] **Battle teardown when the human LEAVES a co-located sector.** The persistent
-      hub assumes ONE carrier crossing sectors; multi-carrier battles are per-sector
-      events. Tearing down other commanders' carriers on jump-out is **unimplemented**.
-      The teardown must also reset `_battle_roster` / `_battle_active` (today the
-      roster only grows for the life of the hub view, so a newcomer elsewhere joins
-      the old battle), and `_end_battle` reports the cumulative per-sector kill
-      ledgers — a second battle in the same sector would re-report the first's
-      kills. Spec §11.4 folds this into "human leaves a sector".
+- [x] ~~**Battle teardown when the human LEAVES a co-located sector.**~~ Done in WP2
+      (2026-12-04): the in-place jump settles the bots left behind with one
+      BattleResult and drops their units (`_release_other_commanders`), a sector
+      the last human leaves is settled and released (`settle_and_release`), both
+      reset `_battle_roster` / `_battle_active`, and `_end_battle` no longer
+      re-reports the already-streamed kill ledgers. (Test: TestSectorTransitions.)
 - [ ] **State-hash exchange across 2 clients** — tactical `compute_state_hash` +
       strategic `StrategicConductor.compute_strategic_hash` at round boundaries.
 
@@ -91,8 +89,9 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       resolution. (Test: TestWarStateManager 51/51.)
 
 - [ ] **Campaign MP, WP2 + WP4 (spec §11.7).** WP1 (`SectorSimDriver`, multi-instance
-      host) and WP3 (`CampaignCommands`, 9 new command kinds) landed 2026-12-04. Next:
-      WP2 transitions as commands, then WP4 lobby boot. Close the hazards in spec §11.9
+      host) and WP3 (`CampaignCommands`, 9 new command kinds) landed 2026-12-04, WP2
+      (`TRAVEL_JUMP`, `CommandData.sector_idx`, enter/leave per §11.4) the same day.
+      Next: WP4 lobby boot. Close the hazards in spec §11.9
       first (per-commander missions, owner-relative `_carrier_id` logic, mission
       resolution as a command).
 - [x] ~~**Shop wing-buy skips the class gate.**~~ Not reachable: the only gated wing

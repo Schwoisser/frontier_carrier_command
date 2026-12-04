@@ -145,7 +145,19 @@ func co_located_battle_for(idx: int) -> Array:
 # two teams; on end it returns a BattleResult to GameManager.apply_battle_result.
 # Pure read of synchronized state — safe to call on every client.
 func build_battle_spec(idx: int):
-	var here: Array = co_located_battle_for(idx)
+	return _spec_for(idx, co_located_battle_for(idx))
+
+
+# Build the BattleSpec for EVERY commander in `idx`, with no co-location rule —
+# a lone human, or two allies, included. Sector transitions (§11.4) use it to
+# seed a freshly spawned live-sector instance and to admit a traveller, which
+# must spawn even where no battle starts. Null only for an empty or invalid
+# sector. Pure read of synchronized state.
+func build_sector_spec(idx: int):
+	return _spec_for(idx, GameManager.commanders_in_sector(idx))
+
+
+func _spec_for(idx: int, here: Array):
 	if here.is_empty():
 		return null
 	if idx < 0 or idx >= WarStateManager.sectors.size():

@@ -14,7 +14,8 @@ extends RefCounted
 #   3. every StrategicConductor.STRATEGIC_TICK_INTERVAL ticks, advance ONE
 #      strategic round, then let each instance pick up commanders that moved
 #      into its sector (_sync_co_located_battle), again in sector order.
-#   (4. sector transitions — work package 2 — slot in after 3.)
+#   4. sector transitions (§11.4, work package 2): every TRAVEL_JUMP validated
+#      this tick moves its commander, in command-apply order.
 #
 # It exposes the same duck-typed surface LockstepEngine already drives a view
 # through (apply_command_external / sim_step_once / compute_state_hash), so the
@@ -38,6 +39,20 @@ extends RefCounted
 # command's peer_id, the global tick). Which instance is the host differs per
 # client, so nothing here may branch on it for sim purposes — the one exception
 # is the inherited single-player-only overlay gate in _strategic_live().
+#
+# TRANSITIONS (§11.4). A TRAVEL_JUMP command only validates and queues; the move
+# runs in step 4, so every sector has stepped before units change hands. A
+# commander leaving a sector is written back to its PlayerState and removed; it
+# then joins the destination's running instance, or a new instance is spawned
+# for it. A sector no human holds any more is settled (one BattleResult) and
+# released. Single-player keeps the old in-place swap: with no other human in
+# the sector and nobody live at the destination, the same instance reloads as
+# the destination (TacticalView._travel_in_place).
+#
+# The ROOT instance (the one that created the driver) is owned by whoever
+# mounted it — Main's current screen, or a test. It is never freed here: when
+# its sector empties it goes dormant (hidden, not stepped) and its owner frees
+# it as before, which takes every other instance with it.
 
 const SimRand = preload("res://scripts/net/SimRandom.gd")
 # Loaded lazily (not preloaded): TacticalView preloads this script, so a
@@ -54,12 +69,16 @@ const MAX_REALTIME_STEPS: int = 5
 var tick: int = 0
 
 var _host: Node = null
+var _root: Node = null
 var _instances: Array = []   # TacticalView nodes, insertion order (sort tie-break)
 var _accum: float = 0.0
+# Travels validated this tick, in command-apply order: {view, pid, dest}.
+var _transitions: Array = []
 
 
 func _init(host: Node) -> void:
 	_host = host
+	_root = host
 	tick = int(host._sim_tick)
 	_instances.append(host)
 
@@ -93,9 +112,8 @@ func instance_for_sector(sector_idx: int) -> Node:
 # co-located battle does on boot; with no spec the instance boots like a
 # fresh sector load. The new instance starts on the current global tick.
 #
-# Work package 1 scope: this is the hosting API only. Deciding WHEN a sector
-# goes live, spawning arrivals into it and settling it on leave are the
-# transition commands of work package 2.
+# _travel calls this when a human enters a sector nobody holds, always with a
+# spec (StrategicConductor.build_sector_spec) so every commander there spawns.
 func spawn_instance(sector_idx: int, spec = null) -> Node:
 	if instance_for_sector(sector_idx) != null:
 		push_error("SectorSimDriver: sector %d is already live" % sector_idx)
@@ -134,18 +152,44 @@ func remove_instance(view: Node) -> void:
 
 
 # TacticalView NOTIFICATION_PREDELETE hook. A hidden instance just leaves the
-# order; the host going away (scene swap, test unmount) takes every hidden
-# instance with it, since nothing else would ever step or free them.
+# order; the root or the host going away (scene swap, test unmount) takes every
+# other instance with it, since nothing else would ever step or free them.
 func on_instance_deleted(view: Node) -> void:
 	_instances.erase(view)
-	if view != _host:
+	if view != _host and view != _root:
 		return
-	for other: Node in _instances:
-		if is_instance_valid(other):
+	var others: Array = _instances.duplicate()
+	if _root != null and _root != view and not others.has(_root):
+		others.append(_root)
+	for other: Node in others:
+		if is_instance_valid(other) and other != _root:
 			other._driver = null
 			other.queue_free()
+	if _root != null and _root != view and is_instance_valid(_root):
+		_root._driver = null
 	_instances.clear()
 	_host = null
+	_root = null
+
+
+# Make `view` the instance this client looks at (§11.4: the local view follows
+# its own carrier). The old host goes hidden and stops pumping / taking input;
+# the new one takes over the pump only if the old one was pumping (tests drive
+# the driver by hand with process off). Local-only — which instance is visible
+# never feeds the sim.
+func set_visible_instance(view: Node) -> void:
+	if view == null or view == _host:
+		return
+	var pumping: bool = _host != null and is_instance_valid(_host) and _host.is_processing()
+	if _host != null and is_instance_valid(_host):
+		_host.set_hidden_instance(true)
+		_host.set_process(false)
+		_host.set_process_input(false)
+	_host = view
+	view.set_hidden_instance(false)
+	view.set_process(pumping)
+	view.set_process_input(true)
+	view.focus_local_carrier()
 
 
 # Single-player frame pump: fixed-timestep accumulator, whole SIM_DT steps,
@@ -175,7 +219,8 @@ func apply_command_external(cmd) -> void:
 		_run_feedback_safe(view, Callable(view, "apply_command_external").bind(cmd))
 
 
-# One global tick: every instance in sector order, then the strategic round.
+# One global tick: every instance in sector order, then the strategic round,
+# then this tick's sector transitions.
 func sim_step_once() -> void:
 	tick += 1
 	var ordered: Array = instances_in_order()
@@ -186,6 +231,28 @@ func sim_step_once() -> void:
 		# A bot commander may have just moved into a live sector.
 		for view: Node in ordered:
 			_run_feedback_safe(view, Callable(view, "_sync_co_located_battle"))
+	process_transitions()
+
+
+# ── Sector transitions (§11.4, work package 2) ───────────────────────────────
+
+# Queue commander `pid` (carrier in `view`) to travel to sector `dest`. Called by
+# TacticalView._apply_command on a validated TRAVEL_JUMP. Under lockstep the move
+# runs at the end of the current global tick; without it (single-player, tests)
+# there is no tick barrier to wait for, so it runs now — the jump lands on the
+# click exactly as the old local _begin_jump did.
+func queue_travel(view: Node, pid: int, dest: int) -> void:
+	_transitions.append({"view": view, "pid": pid, "dest": dest})
+	if not LockstepEngine.active:
+		process_transitions()
+
+
+# Run every queued travel in queue order (= command-apply order, identical on
+# every client).
+func process_transitions() -> void:
+	while not _transitions.is_empty():
+		var t: Dictionary = _transitions.pop_front()
+		_travel(t["view"] as Node, int(t["pid"]), int(t["dest"]))
 
 
 # The strategic hash folded with every live instance's state hash in sector
@@ -203,7 +270,61 @@ func compute_state_hash() -> int:
 
 # ── Internals ────────────────────────────────────────────────────────────────
 
+# One commander's move. Every decision reads synchronized state only (which
+# instances are live, who holds a carrier where); the one client-local branch —
+# switching the visible instance when the traveller is the local commander —
+# never feeds the sim.
+func _travel(src: Node, pid: int, dest: int) -> void:
+	if src == null or not is_instance_valid(src) or not _instances.has(src):
+		return
+	var origin: int = int(src._current_sector_idx)
+	if dest == origin or not bool(src.has_live_commander(pid)):
+		return
+	var dest_view: Node = instance_for_sector(dest)
+	if dest_view == null and not bool(src.has_other_human(pid)):
+		# Nobody else needs this sector and nobody is live at the destination:
+		# reload this instance as the destination (single-player travel).
+		_run_feedback_safe(src, Callable(src, "_travel_in_place").bind(pid, dest))
+		return
+	_run_feedback_safe(src, Callable(src, "depart_commander").bind(pid, dest))
+	if dest_view != null:
+		_run_feedback_safe(dest_view, Callable(dest_view, "admit_traveler").bind(pid, origin))
+	else:
+		dest_view = spawn_instance(dest, StrategicConductor.build_sector_spec(dest))
+		if dest_view != null:
+			_run_feedback_safe(dest_view, Callable(dest_view, "place_traveler").bind(pid, origin))
+	if dest_view != null and pid == int(GameManager.local_peer_id):
+		set_visible_instance(dest_view)
+	if not bool(src.has_human_commander()):
+		_release_instance(src)
+
+
+# Settle a sector no human holds any more and take it out of the sim: one
+# BattleResult for the commanders still on its map (bots hand the fight on to
+# the strategic layer, whose next round resolves them via AbstractCombat), then
+# it leaves the step order. Freed, unless it is the root (see the header).
+func _release_instance(view: Node) -> void:
+	_run_feedback_safe(view, Callable(view, "settle_and_release"))
+	_instances.erase(view)
+	if view == _host:
+		# The local commander holds no carrier here (else it would not be
+		# released). It leaves the step order like on every other client, but
+		# stays visible and keeps pumping the driver until the local view moves.
+		return
+	view.set_hidden_instance(true)
+	view.set_process(false)
+	view.set_process_input(false)
+	if view != _root:
+		view._driver = null
+		view.queue_free()
+
+
 func _route(cmd) -> Node:
+	var sector: int = int(cmd.sector_idx)
+	if sector >= 0:
+		# Explicit sector (stamped by submit_command): only that instance, and a
+		# command for a sector that is no longer live is dropped.
+		return instance_for_sector(sector)
 	if _instances.size() == 1:
 		return _instances[0]
 	var pid: int = int(cmd.peer_id)

@@ -37,6 +37,11 @@ var commander_id: int = 0     # stable id for SimRandom keying; mirrors peer_id 
 var current_sector_idx: int = -1
 var designated_target_idx: int = -1
 var designated_mission_type: int = 0
+# The full designated MissionData (§11.9 hazard 1). Set at designate time by
+# CampaignCommands.designate from the deterministic `mission_candidates` roll,
+# so every client holds the identical object for every commander. Runtime only
+# — not persisted (SaveManager keeps only the two scalars above).
+var designated_mission: MissionData = null
 
 # Bot strategic-AI working state (route plan, current leg, cooldowns). Written
 # ONLY from the deterministic decision pass so it stays lockstep-safe. Runtime
@@ -87,4 +92,5 @@ func reset_defaults() -> void:
 	current_sector_idx = -1
 	designated_target_idx = -1
 	designated_mission_type = 0
+	designated_mission = null
 	ai_scratch = {}

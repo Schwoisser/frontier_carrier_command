@@ -42,6 +42,8 @@ enum Kind {
 	ARMORY_APPLY,      # roster wing i0; d0 = {choices, mods, perks} (String arrays)
 	CARRIER_UPGRADE,   # accept the carrier-class upgrade (no payload)
 	DRYDOCK_REPAIR,    # repair carrier hull to f0 (0..1); costs war ticks
+	# ── Sector transitions (spec §11.4 / §11.7 WP2) ──
+	TRAVEL_JUMP,       # carrier (unit_id) leaves its sector for adjacent sector i0
 }
 
 # Issuing player. 0 == local/single-player authority. Set by the lockstep engine
@@ -61,6 +63,11 @@ var v0: Vector2 = Vector2.ZERO   # vector arg: waypoint / jump destination
 var i1: int = 0                  # second int arg: mission type | loadout slot
 var f0: float = 0.0              # float arg: drydock target hull (64-bit, unlike v0)
 var d0: Dictionary = {}          # structured arg: armory payload
+
+# Sector instance this command acts in (spec §11.3). -1 == "the sender's sector":
+# SectorSimDriver falls back to the instance holding the sender's carrier.
+# submit_command stamps the issuing view's sector so routing is explicit.
+var sector_idx: int = -1
 
 
 # ── Builders ────────────────────────────────────────────────────────────────
@@ -109,6 +116,11 @@ static func call_resupply() -> CommandData:
 static func carrier_jump(unit_id_: int, dest: Vector2) -> CommandData:
 	var c := _make(Kind.CARRIER_JUMP, unit_id_)
 	c.v0 = dest
+	return c
+
+static func travel_jump(unit_id_: int, dest_sector: int) -> CommandData:
+	var c := _make(Kind.TRAVEL_JUMP, unit_id_)
+	c.i0 = dest_sector
 	return c
 
 static func designate_mission(sector_idx: int, mission_type: int) -> CommandData:
@@ -172,7 +184,7 @@ func to_dict() -> Dictionary:
 	return {
 		"p": peer_id, "t": exec_tick, "k": kind, "u": unit_id,
 		"i": i0, "s": s0, "x": v0.x, "y": v0.y,
-		"j": i1, "f": f0, "d": d0.duplicate(true),
+		"j": i1, "f": f0, "d": d0.duplicate(true), "q": sector_idx,
 	}
 
 static func from_dict(d: Dictionary) -> CommandData:
@@ -186,6 +198,7 @@ static func from_dict(d: Dictionary) -> CommandData:
 	c.v0        = Vector2(float(d.get("x", 0.0)), float(d.get("y", 0.0)))
 	c.i1        = int(d.get("j", 0))
 	c.f0        = float(d.get("f", 0.0))
+	c.sector_idx = int(d.get("q", -1))
 	var payload: Variant = d.get("d", {})
 	c.d0        = (payload as Dictionary).duplicate(true) if payload is Dictionary else {}
 	return c

@@ -50,6 +50,8 @@ func _ready() -> void:
 		load("res://tests/unit/TestInsysJump.gd").new(),
 		load("res://tests/unit/TestCampaignCommands.gd").new(),
 		load("res://tests/unit/TestSectorSimDriver.gd").new(),
+		load("res://tests/unit/TestSectorTransitions.gd").new(),
+		load("res://tests/unit/TestMissionOwnership.gd").new(),
 	]
 
 	# Suites that instantiate a scene (the replay-determinism harness) need to

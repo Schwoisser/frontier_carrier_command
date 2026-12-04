@@ -117,9 +117,9 @@ func _test_team_elimination_fires_when_a_side_is_gone() -> void:
 	_unmount(v)
 
 
-# _begin_jump reloads the sector locally and is NOT on the command path, so it
-# would reassign unit ids on one client only. Resupply shares one _transport_id
-# across all players. Both are campaign surfaces with no place in a skirmish.
+# Sector travel (TRAVEL_JUMP) needs the strategic layer a skirmish does not
+# run until work package 4. Resupply draws on the strategic war state. Both
+# are campaign surfaces with no place in a skirmish.
 func _test_no_sector_travel_or_resupply_in_a_match() -> void:
 	var v := _mount("1v1", _roster(2, [0, 1]))
 	eq("no travel jump points in a match", (v._travel_jps as Array).size(), 0)

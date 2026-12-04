@@ -194,7 +194,7 @@ left half-working — several of these were desyncs, not just dead UI:
 | Friendly base / SHOP / DRYDOCK | No base spawns, so the context buttons stay dim. Loadout is resolved pre-match. |
 | STRATEGIC overlay | Overlays force-pause the sim, which stops that peer driving the tick barrier and freezes the match for **everyone**. |
 | Space pause | Same reason — one player pausing would freeze every client. The key is inert in a match. |
-| Resupply | One `_transport_id` shared by all players, and it draws on the strategic war state. (The transport's steering was also fixed to resolve its **own** carrier via `_carrier_for`, closing the latent per-client divergence rather than merely making it unreachable.) |
+| Resupply | It draws on the strategic war state. (Runs are now per commander, see §11.5.) (The transport's steering was also fixed to resolve its **own** carrier via `_carrier_for`, closing the latent per-client divergence rather than merely making it unreachable.) |
 
 `_process` additionally refuses to honour `_paused` / `_overlay_active` while
 the lockstep engine is live — a backstop so no future overlay can strand the
@@ -327,7 +327,7 @@ every client on the same tick.
 | STRATEGIC overlay | On, but **non-pausing** in a match. Mission designation becomes a command. |
 | Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command. Repair costs war ticks, which is a shared resource, so it must be synced. |
 | Space pause | Stays inert in a match: one player pausing would freeze everyone. |
-| Resupply transport | Per carrier, not one shared `_transport_id`. |
+| Resupply transport | Per carrier, not one shared `_transport_id`. **Done (2026-12-04):** `_resupply_runs` holds one owner-stamped run per commander; the transport docks with its caller's carrier and refills that commander. The MP gate in `_can_call_resupply` still stands. |
 | Kill streaming | Already on the sim tick (`_war_flush_timer` inside `_sim_step`). In v2 every live instance flushes into the shared war state, which stays deterministic because instances step in sector order (§11.3). |
 
 ### 11.6 Performance budget
@@ -386,13 +386,14 @@ sectors at once.
   only).
 
 **Hazards still open (WP2 / WP4 must close these before MP can boot into the campaign):**
-1. **Mission resolution is local-player and UI-driven.** `_resolve_mission_consequences` and
+Hazards 1–3 are **closed (2026-12-04)**; see the note after the list.
+1. ~~**Mission resolution is local-player and UI-driven.**~~ `_resolve_mission_consequences` and
    `GameManager.apply_mission_outcome` credit the local player and save; debrief *dismissal*
    (a local click) changes sim state. Needs a command or a UI-independent auto-resolve.
-2. **`GameManager.designated_mission` is the local player's.** `_ready` / `_load_sector` adopt
+2. ~~**`GameManager.designated_mission` is the local player's.**~~ `_ready` / `_load_sector` adopt
    it, so clients would give one sector different missions. Bind missions per commander. WP3
    keeps only `(sector, type)` for a remote commander.
-3. **`_carrier_id` is per-client but some sim logic keys on it:** CARRIER DESTROYED →
+3. ~~**`_carrier_id` is per-client but some sim logic keys on it:**~~ CARRIER DESTROYED →
    `_end_mission`, scramble on hull loss, resupply, jump notif/camera. In a bot-only instance it
    points at a bot. Must become owner-relative.
 4. **Feedback outside the driver window isn't muted.** Transitions that call `spawn_jump_fx`
@@ -407,3 +408,20 @@ sectors at once.
    screens display only the local player's fields.
 8. **`mp_match_test.sh` can fail spuriously** when host and client stop one tick apart. Compare
    only the common prefix of the hash logs.
+
+**How hazards 1–3 were closed:**
+- **Per-commander missions.** `PlayerState.designated_mission` (runtime-only) keeps the full
+  `MissionData` for remote commanders; the local designation is mirrored into the registry.
+  **Pick rule:** an instance adopts the designation of the lowest-owner-id *human* commander
+  who is in the sector and whose designation targets it (`_adopt_designated_mission`). That
+  commander is `_mission_owner`. Without one, the owner is the lowest-id human in the instance;
+  a bot-only instance has no owner and credits no one.
+- **UI-independent resolution.** The end timer in `_sim_step` calls `_resolve_mission()`, which
+  credits the owner (`GameManager.credit_mission_for`), records each human participant's hull
+  (`apply_mission_outcome(hull, debrief, pid)`; only the local pid saves), and clears the owner's
+  designation. The debrief overlay is display-only; dismissal just closes it. Hidden instances
+  resolve the same way without an overlay. Team-elimination and battle outcomes are the owner's
+  side, so every client agrees on `_mission_state`; only the banner colour is local.
+- **Owner-relative carrier logic.** CARRIER DESTROYED, CARRIER_STRIKE reinforcement anchoring,
+  DEFEND contact, RECON seeding and `_carrier_for`'s fallback use the owner's carrier. Scramble
+  and resupply act per commander. `_carrier_id` remains for camera, HUD, notifs and input.

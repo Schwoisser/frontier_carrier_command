@@ -224,6 +224,10 @@ static func designate(target: Object, side: int, sector_idx: int,
 	if target == GameManager:
 		GameManager.designate_mission(pick)
 	else:
+		# Remote commanders keep the full MissionData too (§11.9 hazard 1): the
+		# pick is a pure function of the synced war state, so every client
+		# stores an identical object and any instance can adopt it.
+		target.designated_mission = pick
 		target.designated_target_idx = pick.target_sector_idx
 		target.designated_mission_type = int(pick.mission_type)
 	return true

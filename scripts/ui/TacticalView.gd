@@ -10,6 +10,10 @@ const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
 const TacticalBotControllerScript = preload("res://scripts/sim/TacticalBotController.gd")
 const SectorSimDriverScript = preload("res://scripts/sim/SectorSimDriver.gd")
 
+# Emitted once per BattleResult this sector hands to the strategic layer
+# (_write_battle_result) — battle end, or settlement when the last human leaves.
+signal battle_result_written(result)
+
 # =============================================================================
 #  TacticalView — real-time RTS combat layer
 #  Zoomable / free-pan camera. All drawing via _draw() primitives.
@@ -751,6 +755,11 @@ var _local_carrier_lost: bool = false
 # Null / false in every other flow. Runtime-only; not persisted.
 var _battle_roster = null   # BattleSpec — untyped for cold-boot class-cache safety
 var _battle_active := false
+# Roster owners that travelled OUT of this sector mid-battle (§11.4). Their
+# carrier and wings are gone and their PlayerState already holds the writeback,
+# so the battle's BattleResult must not report them a second time. Their roster
+# slot stays (wing offsets must not move); a rejoin clears the mark.
+var _departed_owners: Dictionary = {}
 # Mid-session arrival placement (_arrival_spawn_pos): minimum gap from any live
 # carrier, and how many edge-corridor slots to probe before falling back.
 const ARRIVAL_CLEARANCE: float = 900.0
@@ -765,8 +774,11 @@ const LOCKSTEP_STALL_FRAMES_WARN: int = 12   # ~0.2 s at 60 fps
 # Set when a peer drops or the host vanishes. Sticky — the match cannot recover
 # (v1 has no reconnect, spec §8), so the banner stays up until the player leaves.
 var _net_lost_msg: String = ""
-var _carrier_prev_hull := 1.0   # previous-frame hull, used to detect new damage
-var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications
+# Previous-step hull per human commander (pid -> float), used to detect new
+# carrier damage for auto-scramble. Keyed by owner so every commander's carrier
+# scrambles its OWN wings (§11.9 hazard 3), never "whoever is watching".
+var _carrier_prev_hulls: Dictionary = {}
+var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications (local view only)
 var _primary_id      := -1
 var _selected_id     := -1      # selected wing id
 
@@ -1191,8 +1203,16 @@ var _carrier_hit_flash: float = 0.0
 var _mission_state := "active"  # "active" | "success" | "failure" | "resolved"
 var _end_timer     := 0.0
 var _end_label     := ""
+# Banner colour only: did the LOCAL player's side win? _mission_state is the
+# mission OWNER's outcome (sim state, identical on every client); in PvP the
+# two can differ, so the end banner reads this instead. Never read by the sim.
+var _end_local_won := false
 
 var _mission: MissionData = null
+# Commander (peer / owner id) whose designated mission `_mission` is (§11.9
+# hazard 1). -1 = no designation adopted — _mission_owner_id() then falls back
+# to the lowest-id human commander on this map. See _adopt_designated_mission.
+var _mission_owner: int = -1
 
 # Persistent-hub flow: the sector whose tactical map is currently loaded. Mirror
 # of GameManager.current_sector_idx; authoritative runtime value while playing.
@@ -1373,9 +1393,10 @@ var _notif_ttl: float  = 0.0
 
 # ---------------------------------------------------------------------------
 # Resupply state
-var _resupply_called  := false
-var _resupply_done    := false
-var _transport_id     := -1
+# Per-commander supply runs (§11.9 hazard 3): pid -> {"transport": int unit id,
+# "done": bool}. One call per commander per sector visit; the transport is
+# stamped with the caller's owner id and docks with THAT commander's carrier.
+var _resupply_runs: Dictionary = {}
 var _btn_resupply     := Rect2()
 var _resupply_hover   := false
 var _resupply_msg     := ""
@@ -1593,15 +1614,17 @@ func _ready() -> void:
 	if _current_sector_idx < 0:
 		_current_sector_idx = WarStateManager.hq_index()
 	_mission = null
-	if GameManager.designated_mission != null \
-			and GameManager.designated_target_idx == _current_sector_idx:
-		_mission = GameManager.designated_mission
-	elif GameManager.current_mission != null:
+	_mission_owner = -1
+	# Per-commander pick (§11.9 hazard 1) — see _adopt_designated_mission.
+	if not _adopt_designated_mission(_current_sector_idx) \
+			and GameManager.current_mission != null:
 		# Legacy single-mission entry path (and standalone runs that pre-set it).
 		_mission = GameManager.current_mission
+		_mission_owner = GameManager.local_peer_id
 	# Standalone fallback (no campaign loaded) — keep TacticalView runnable solo.
 	if _mission == null and WarStateManager.sectors.is_empty():
 		_mission = MissionGenerator.generate_mission()
+		_mission_owner = GameManager.local_peer_id
 		_current_sector_idx = _mission.target_sector_idx
 	_ai_tuning = _enemy_ai_tuning(_enemy_tuning_tier())
 	# War-tick feedback (Part 10) — buffer control flips during a tick and flush
@@ -1843,8 +1866,6 @@ func _sim_step() -> void:
 	if _notif_ttl > 0.0:
 		_notif_ttl -= delta
 
-	var carrier: TUnit = _units.get(_carrier_id) as TUnit
-
 	# Friendly-base dock (Part 6) — when the carrier first parks at a friendly
 	# base, replenish WINGS for free (refill craft / replace KIA pilots / model
 	# maintenance). The carrier HULL is NOT healed here — drydock-only repair, at
@@ -1858,13 +1879,22 @@ func _sim_step() -> void:
 	elif not at_base_now and _docked_at_base:
 		_docked_at_base = false
 
-	# Resupply dock check
-	var transport: TUnit = _units.get(_transport_id) as TUnit
-	if transport != null and carrier != null:
-		if transport.hull > 0.0 and not _resupply_done:
-			if carrier.position.distance_to(transport.position) <= DOCK_RANGE:
-				_do_resupply()
-		elif transport.hull <= 0.0 and not _resupply_done:
+	# Resupply dock check — each commander's transport docks with THAT
+	# commander's carrier (§11.9 hazard 3), in ascending owner order.
+	var run_pids: Array = _resupply_runs.keys()
+	run_pids.sort()
+	for rpid: int in run_pids:
+		var run: Dictionary = _resupply_runs[rpid]
+		if bool(run["done"]):
+			continue
+		var transport: TUnit = _units.get(int(run["transport"])) as TUnit
+		var run_carrier: TUnit = _carrier_of(rpid)
+		if transport == null or run_carrier == null:
+			continue
+		if transport.hull > 0.0:
+			if run_carrier.position.distance_to(transport.position) <= DOCK_RANGE:
+				_do_resupply(rpid)
+		elif rpid == GameManager.local_peer_id:
 			_resupply_msg     = "TRANSPORT DESTROYED"
 			_resupply_msg_ttl = 3.0
 
@@ -1888,16 +1918,22 @@ func _sim_step() -> void:
 		unit.hull = minf(1.0, unit.hull + Weapons.CAP_REPAIR_RATE * delta)
 	_perf_end("dock_repair")
 
-	# Auto-scramble: if the carrier just took damage, launch every ready wing.
-	# A combat-survivability reflex (not a mission ticker) — keep it live while the
-	# mission is active OR resolved (combat continues in the persistent sector).
+	# Auto-scramble: if a human commander's carrier just took damage, launch
+	# every ready wing THAT commander owns (§11.9 hazard 3 — per owner, not per
+	# viewer). A combat-survivability reflex (not a mission ticker) — keep it
+	# live while the mission is active OR resolved (combat continues in the
+	# persistent sector). Bot commanders are driven by TacticalBotController.
 	if _scramble_cooldown > 0.0:
 		_scramble_cooldown = maxf(0.0, _scramble_cooldown - delta)
-	if carrier != null and _can_navigate():
-		var ch: float = carrier.hull
-		if ch < _carrier_prev_hull - 0.0001:
-			_scramble_ready_wings()
-		_carrier_prev_hull = ch
+	if _can_navigate():
+		for spid: int in _instance_human_ids():
+			var s_carrier: TUnit = _carrier_of(spid)
+			if s_carrier == null:
+				continue
+			var ch: float = s_carrier.hull
+			if ch < float(_carrier_prev_hulls.get(spid, 1.0)) - 0.0001:
+				_scramble_ready_wings(spid)
+			_carrier_prev_hulls[spid] = ch
 
 	_perf_begin("mission")
 	if _mission_state == "active":
@@ -1906,7 +1942,7 @@ func _sim_step() -> void:
 	elif _mission_state in ["success", "failure"]:
 		_end_timer -= delta
 		if _end_timer <= 0.0:
-			_resolve_and_show_debrief()
+			_resolve_mission()
 	# "resolved": mission is over; no mission tickers, but combat keeps running
 	# (the live-sector loops above already executed regardless of _mission_state).
 	_perf_end("mission")
@@ -2905,7 +2941,8 @@ func _draw_hud() -> void:
 	# line carries the "one call · adjacent friendly sector" rule.
 	var can_resupply := _can_call_resupply()
 	_btn_resupply = Rect2(960, 0, 320, 44)
-	var in_transit := _resupply_called and not _resupply_done
+	var local_run: Dictionary = _resupply_run(GameManager.local_peer_id)
+	var in_transit := not local_run.is_empty() and not bool(local_run["done"])
 	var rb_bg: Color
 	var rb_bdr: Color
 	var rb_txt: Color
@@ -3071,12 +3108,14 @@ func _draw_hud() -> void:
 	# ── Mission state overlay ─────────────────────────────────────────────
 	# Only the brief success/failure flash before the debrief overlay opens —
 	# "resolved" (post-debrief, player back in the live sector) shows nothing.
+	# Colour is the LOCAL side's result (_end_local_won); _mission_state is the
+	# mission owner's, which in PvP is the other side half the time.
 	if _mission_state == "success" or _mission_state == "failure":
-		var bg_col := Color(0.0, 0.28, 0.10, 0.82) if _mission_state == "success" \
+		var bg_col := Color(0.0, 0.28, 0.10, 0.82) if _end_local_won \
 			else Color(0.28, 0.0, 0.0, 0.82)
 		draw_rect(Rect2(340, 290, 600, 80), bg_col)
 		draw_rect(Rect2(340, 290, 600, 80), C_HUD_BDR, false, 1.5)
-		var oc := C_ACCENT if _mission_state == "success" else C_DANGER
+		var oc := C_ACCENT if _end_local_won else C_DANGER
 		var el_w := font.get_string_size(_end_label,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
 		draw_string(font, Vector2(640.0 - el_w * 0.5, 340),
@@ -3662,13 +3701,10 @@ func _input(event: InputEvent) -> void:
 	# camera, zoom and the rosette stay frozen behind the scrim.
 	if _overlay_active():
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-			# The debrief overlay must clear the resolved mission on close (not just
-			# tear down the panel) so the player lands back in the live sector with
-			# _mission_state == "resolved". Other overlays close plainly.
-			if _overlay_kind == OverlayKind.DEBRIEF:
-				_on_debrief_dismissed()
-			else:
-				close_overlay()
+			# The debrief is display-only: the mission was already cleared on the
+			# sim tick it resolved (_resolve_mission), so every overlay closes
+			# plainly.
+			close_overlay()
 			get_viewport().set_input_as_handled()
 		return
 
@@ -4713,10 +4749,10 @@ func _spawn_all() -> void:
 func _spawn_sector_contents() -> void:
 	# Campaign-only furniture. A networked match is a single tactical battle on
 	# one map (spec §8): there is nowhere to travel to, no friendly base to dock
-	# at, and no ambient stealth encounter to seed. Crucially, _begin_jump is NOT
-	# on the command path — it unloads and reloads the sector locally, which
-	# would reassign unit ids on that client alone and desync the match
-	# instantly. So the travel jump points must not exist in the first place.
+	# at, and no ambient stealth encounter to seed. Sector travel is a
+	# TRAVEL_JUMP command now (§11.4), but a skirmish has no strategic layer to
+	# travel on until work package 4 lifts the match gates, so the travel jump
+	# points must not exist in the first place.
 	if not _mp_active():
 		_setup_jump_points()
 		_setup_travel_jps()
@@ -4878,10 +4914,16 @@ func _spawn_sector_fleets(sector_idx: int, policy: int) -> void:
 # carrier + wings), loads the destination sector's contents, and repositions
 # the carrier at the arrival anchor. War repair is NOT performed here (drydock
 # only). The reciprocal-arrival geometry and jump FX are refined by Part 2/10.
-func _load_sector(dest_idx: int) -> void:
+# `pid` is the travelling commander (-1 = the local one); the in-place swap is
+# taken for whichever commander is alone in the sector (§11.4), so position,
+# camera and selection follow that owner rather than "the local player".
+func _load_sector(dest_idx: int, pid: int = -1) -> void:
 	if dest_idx < 0 or dest_idx >= WarStateManager.sectors.size():
 		return
-	if not (_carrier_id in _units):
+	var tpid: int = GameManager.local_peer_id if pid < 0 else pid
+	var is_local: bool = tpid == GameManager.local_peer_id
+	var tcid: int = _commander_carrier_id(tpid)
+	if not (tcid in _units):
 		return
 	_paused = true
 
@@ -4895,26 +4937,25 @@ func _load_sector(dest_idx: int) -> void:
 	# war with EMPTY kill dicts — re-passing the cumulative _enemy/_friendly_killed
 	# tallies would double-subtract already-streamed kills.
 	_flush_pending_kills()
-	GameManager.tick_war_for_jump(dest_idx, _current_sector_idx, {}, {})
+	if is_local:
+		GameManager.tick_war_for_jump(dest_idx, _current_sector_idx, {}, {})
+	else:
+		GameManager.player(tpid).current_sector_idx = dest_idx
 
 	_unload_sector()
 	_reset_kill_ledgers()
 
 	_current_sector_idx = dest_idx
 
-	# Arrival handoff (Part 3): if the carrier just arrived at the sector the
-	# player designated, adopt the designated mission as the live _mission and
-	# clear the designation so it can't re-trigger on a future pass through this
-	# sector. Otherwise the destination has no objective — the ambient sector
-	# garrison (Part 4) is the battlefield.
-	if GameManager.designated_target_idx == dest_idx \
-			and GameManager.designated_mission != null:
-		_mission = GameManager.designated_mission
-		# Part 8 objective entry — objective resolution in place hooks here;
-		# for now adopting _mission + clearing designation is enough.
-		GameManager.clear_designation()
-	else:
-		_mission = null
+	# Arrival handoff (Part 3): if a commander here designated this sector,
+	# adopt that mission (per-commander rule, _adopt_designated_mission) and
+	# clear ITS OWNER's designation so it can't re-trigger on a future pass.
+	# Otherwise the destination has no objective — the ambient sector garrison
+	# (Part 4) is the battlefield.
+	_mission = null
+	_mission_owner = -1
+	if _adopt_designated_mission(dest_idx):
+		GameManager.clear_designation_for(_mission_owner)
 	# Mechanism A: a fresh sector starts "cold" — contact-gated schedules wait
 	# for the carrier/wings to reach the engagement.
 	_mission_engaged_time = -1.0
@@ -4925,10 +4966,40 @@ func _load_sector(dest_idx: int) -> void:
 
 	_spawn_sector_contents()
 
-	# Arrive at the reciprocal jump point — the destination's travel JP whose
-	# neighbor_idx points back at the sector just left — offset ~250 px inward so
-	# the carrier doesn't immediately re-trigger _carrier_on_travel_jp. Falls back
-	# to the friendly-edge anchor when no reciprocal exists.
+	# Arrive at the reciprocal jump point (see _reciprocal_arrival), then
+	# reposition the carrier + re-form its airborne wings around it.
+	var arrival: Array = _reciprocal_arrival(origin_idx)
+	_reset_commander_for_arrival(tpid, arrival[0], arrival[1])
+
+	var tcarrier: TUnit = _units.get(tcid) as TUnit
+	if is_local and tcarrier != null:
+		cam_pos = tcarrier.position
+	# Arrival FX — world-anchored hyperspace burst at the drop-in point. Replaces
+	# the legacy thin jump-in flash; the richer burst reads as a real jump.
+	if tcarrier != null:
+		spawn_jump_fx(tcarrier.position, "arrival")
+	_mission_state = "active"
+	_mission_time = 0.0
+	# The destination may already hold another commander's carrier.
+	_sync_co_located_battle()
+	# Re-select first airborne wing.
+	if is_local:
+		_selected_id = -1
+		for u: TUnit in _units.values():
+			if u.is_wing and _is_local_unit(u) and not u.docked:
+				_selected_id = u.id
+				break
+	_paused = false
+	queue_redraw()
+
+
+# Arrival anchor for a carrier that jumped in from `origin_idx`: the reciprocal
+# jump point — this sector's travel JP whose neighbor_idx points back at the
+# sector just left — offset ~250 px inward so the carrier doesn't immediately
+# re-trigger _carrier_on_travel_jp, facing into the sector. Falls back to the
+# friendly-edge anchor when no reciprocal exists. Pure function of the sector
+# layout, so identical on every client. Returns [pos: Vector2, facing: float].
+func _reciprocal_arrival(origin_idx: int) -> Array:
 	var arrival := Vector2(1415.0, WORLD_H * 0.5)
 	var arrival_facing := 0.0
 	var center := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
@@ -4944,38 +5015,27 @@ func _load_sector(dest_idx: int) -> void:
 			# Face into the sector (away from the edge we arrived through).
 			arrival_facing = inward.angle()
 			break
-	# Reposition carrier + re-form airborne wings around it.
-	_reset_carrier_for_arrival(arrival, arrival_facing)
-
-	if _carrier_id in _units:
-		cam_pos = _units[_carrier_id].position
-	# Arrival FX — world-anchored hyperspace burst at the drop-in point. Replaces
-	# the legacy thin jump-in flash; the richer burst reads as a real jump.
-	spawn_jump_fx(_units[_carrier_id].position, "arrival")
-	_mission_state = "active"
-	_mission_time = 0.0
-	# The destination may already hold another commander's carrier.
-	_sync_co_located_battle()
-	# Re-select first airborne wing.
-	_selected_id = -1
-	for u: TUnit in _units.values():
-		if u.is_wing and _is_local_unit(u) and not u.docked:
-			_selected_id = u.id
-			break
-	_paused = false
-	queue_redraw()
+	return [arrival, arrival_facing]
 
 
-# Single tuning site for the jump fuel debit.
-func _apply_jump_cost() -> void:
-	GameManager.consume_resources(JUMP_FUEL_COST, 0.0, 0.0, 0.0)
+# Single tuning site for the jump fuel debit, charged to the travelling
+# commander: GameManager's flat fields for the local one (mirrored into the
+# registry when there is one), its PlayerState for anyone else.
+func _apply_jump_cost(pid: int = GameManager.local_peer_id) -> void:
+	var target: Object = CampaignCmds.commander(pid)
+	if target == GameManager:
+		GameManager.consume_resources(JUMP_FUEL_COST, 0.0, 0.0, 0.0)
+		CampaignCmds.sync_local(GameManager)
+	elif target != null:
+		target.fuel = maxf(0.0, float(target.fuel) - JUMP_FUEL_COST)
 
 
-# Inter-sector travel (Part 2). Guards (valid neighbour, carrier alive, no
-# overlay/jump in flight, enough fuel), debits fuel, stamps the pending-jump
-# record so the destination arrives at the reciprocal jump point, then hands off
-# to _load_sector (which advances the war one tick and saves — we do NOT tick
-# the war ourselves here).
+# Inter-sector travel (Part 2), local entry point. Guards (valid neighbour,
+# carrier alive, no jump in flight, enough fuel) and submits a TRAVEL_JUMP
+# command; _apply_command re-validates it against synchronized state and the
+# sector driver runs the move (SectorSimDriver._travel, §11.4). In
+# single-player the command applies on the spot and the lone commander takes
+# the in-place swap below, so the jump lands on the click exactly as before.
 func _begin_jump(neighbor_idx: int) -> void:
 	if _jumping:
 		return
@@ -4989,36 +5049,48 @@ func _begin_jump(neighbor_idx: int) -> void:
 		return
 	if GameManager.fuel < JUMP_FUEL_COST:
 		return
-	# Jumping out of a live designated-mission sector ABANDONS it — the normal
-	# travel JP is the leave/withdraw affordance now (the dedicated exit jump node
-	# + RETREAT button were removed). Resolve inline, no debrief (jumping forfeits
-	# it); _load_sector resets _mission/_mission_state on arrival.
-	#   RECON  — bank whatever nodes were scanned (tiers 1/2/0; tier 3 auto-ended).
-	#   others — tactical withdrawal: 50%-kill consolation via the _retreated path.
-	if _mission != null and _mission_state == "active":
-		# Capture flip-suppression before resolving (it keys off the live state),
-		# so we settle the occupied sector's deferred flip exactly as _end_mission
-		# would — the jump path bypasses _end_mission.
-		var was_flip_suppressed := _flip_suppressed_for_mission()
-		if _mission.mission_type == MissionData.MissionType.RECON:
-			_mission.outcome_tier = _nodes_done()
-			_resolve_mission_consequences()
-			_notif("RECON BANKED — %d/3 NODES" % _nodes_done(), 3.0)
-		else:
-			_retreated = true
-			_resolve_mission_consequences()
-			_notif("MISSION ABANDONED — TACTICAL WITHDRAWAL", 3.0)
-		if was_flip_suppressed:
-			_settle_occupied_flip()
+	submit_command(CommandDataScript.travel_jump(_carrier_id, neighbor_idx))
+
+
+# TRAVEL_JUMP validation, on the tick the command executes and against
+# synchronized state only: a live commander carrier, an adjacent destination,
+# navigation allowed here, and the OWNER's fuel. The move itself is queued on
+# the driver, which runs it after every sector has stepped this tick.
+func _apply_travel_jump(carrier: TUnit, dest: int) -> void:
+	if not carrier.is_carrier or carrier.ai_controlled or carrier.hull <= 0.0:
+		return
+	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
+		return
+	var here: SectorData = WarStateManager.sectors[_current_sector_idx]
+	if not here.adjacent_indices.has(dest):
+		return
+	if not _can_navigate():
+		return
+	var pid: int = carrier.owner_peer_id
+	var cmdr: Object = CampaignCmds.commander(pid)
+	if cmdr == null or float(cmdr.fuel) < JUMP_FUEL_COST:
+		return
+	_get_driver().queue_travel(self, pid, dest)
+
+
+# The in-place swap (the pre-§11.4 _begin_jump body): commander `pid` is the
+# only human in this sector and nobody is live at `neighbor_idx`, so this
+# instance unloads and reloads as the destination. Any bot commanders sharing
+# the sector are settled and dropped first — they stay behind on the strategic
+# layer. Called by SectorSimDriver._travel.
+func _travel_in_place(pid: int, neighbor_idx: int) -> void:
+	_abandon_mission_on_departure(pid)
 
 	_jumping = true
-	_apply_jump_cost()
+	_apply_jump_cost(pid)
 	# Departure FX at the carrier's current position before the sector unloads.
-	if _carrier_id in _units:
-		spawn_jump_fx(_units[_carrier_id].position, "departure")
+	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
+	if c != null:
+		spawn_jump_fx(c.position, "departure")
 	WarStateManager.pending_jump_from = _current_sector_idx
 	WarStateManager.pending_jump_to = neighbor_idx
-	_load_sector(neighbor_idx)
+	_release_other_commanders(pid)
+	_load_sector(neighbor_idx, pid)
 	_jumping = false
 
 
@@ -5089,9 +5161,7 @@ func _unload_sector() -> void:
 	_encounter_timer = 0.0
 	_primary_id = -1
 	_inspect_id = -1
-	_resupply_called = false
-	_resupply_done = false
-	_transport_id = -1
+	_resupply_runs.clear()
 
 
 # Zero the per-mission kill ledgers for a fresh sector. Called after the jump
@@ -5168,9 +5238,16 @@ func _flush_pending_kills() -> void:
 # wings around it. Docked wings stay docked (preserve dock_timer). Clears
 # combat momentum + AI engagement state so no stale enemy id is carried over.
 func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
-	if not (_carrier_id in _units):
+	_reset_commander_for_arrival(GameManager.local_peer_id, pos, facing)
+
+
+# _reset_carrier_for_arrival for any commander: keyed on the owner, never on
+# "local", so every client re-forms a travelling fleet identically.
+func _reset_commander_for_arrival(pid: int, pos: Vector2, facing: float) -> void:
+	var cid: int = _commander_carrier_id(pid)
+	if not (cid in _units):
 		return
-	var carrier: TUnit = _units[_carrier_id]
+	var carrier: TUnit = _units[cid]
 	carrier.position = pos
 	carrier.facing = facing
 	carrier.velocity = Vector2.ZERO
@@ -5178,7 +5255,7 @@ func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
 	# Re-form airborne wings around the carrier; clear engagement state.
 	var slot := 0
 	for u: TUnit in _units.values():
-		if not (u.is_wing and _is_local_unit(u)):
+		if not (u.is_wing and not u.ai_controlled and u.owner_peer_id == pid):
 			continue
 		u.velocity = Vector2.ZERO
 		u.order = WingOrder.ESCORT
@@ -5198,6 +5275,260 @@ func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
 		u.position = carrier.position + Vector2(rf_behind + foff.x, slot_y + foff.y)
 		u.facing = carrier.facing
 		slot += 1
+
+
+# ---------------------------------------------------------------------------
+# Sector transitions (§11.4, work package 2)
+# ---------------------------------------------------------------------------
+# The per-instance half of SectorSimDriver._travel. Runs on every client on the
+# same tick and reads synchronized state only (owners, _carrier_ids, the
+# commander registry, sector layout) — never the local player, camera or
+# selection, except in focus_local_carrier, which is view-only.
+
+# Carrier id of commander `pid` on this map: its _carrier_ids entry, falling back
+# to _carrier_id for the local commander (a standalone run with no entry).
+func _commander_carrier_id(pid: int) -> int:
+	var fallback: int = _carrier_id if pid == GameManager.local_peer_id else -1
+	return int(_carrier_ids.get(pid, fallback))
+
+
+# Human commander? Plain single-player has no registry entry for its (human)
+# local player, so an unregistered owner counts as human.
+func _is_human_owner(pid: int) -> bool:
+	if GameManager.players.has(pid):
+		return not bool(GameManager.player(pid).is_bot)
+	return true
+
+
+func has_live_commander(pid: int) -> bool:
+	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
+	return c != null and c.hull > 0.0
+
+
+# Does a human other than `exclude_pid` hold a carrier here? A wrecked
+# commander carrier counts — it stays in the sector until the mission flow
+# moves it, and its sector must not be torn down under it.
+func has_other_human(exclude_pid: int) -> bool:
+	for oid: int in _carrier_ids:
+		if oid != exclude_pid and _is_human_owner(oid):
+			return true
+	return false
+
+
+func has_human_commander() -> bool:
+	for oid: int in _carrier_ids:
+		if _is_human_owner(oid):
+			return true
+	return false
+
+
+# Commander `pid` leaves this sector for `dest_idx` while the sector stays live
+# (another human holds it) or while the destination is already live. Pays the
+# jump, writes hull / wings / pilots back to its PlayerState, moves it on the
+# strategic map, and removes its carrier and wings. Its roster slot stays, so
+# the battle's own BattleResult skips it (_departed_owners) and a rejoin keeps
+# its wing offset.
+func depart_commander(pid: int, dest_idx: int) -> void:
+	_abandon_mission_on_departure(pid)
+	_apply_jump_cost(pid)
+	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
+	if c != null:
+		spawn_jump_fx(c.position, "departure")
+	_flush_pending_kills()
+	_write_back_commander(pid)
+	if pid == GameManager.local_peer_id:
+		GameManager.tick_war_for_jump(dest_idx, _current_sector_idx, {}, {})
+	else:
+		GameManager.player(pid).current_sector_idx = dest_idx
+	_remove_commander_units(pid)
+	if _battle_owner_ids().has(pid):
+		_departed_owners[pid] = true
+
+
+# Jumping out of a live designated-mission sector ABANDONS it, if `pid` owns
+# the mission. Shared by the in-place swap and the split path (depart_commander).
+func _abandon_mission_on_departure(pid: int) -> void:
+	# Jumping out of a live designated-mission sector ABANDONS it — the normal
+	# travel JP is the leave/withdraw affordance now (the dedicated exit jump node
+	# + RETREAT button were removed). Resolve inline, no debrief (jumping forfeits
+	# it); _load_sector resets _mission/_mission_state on arrival.
+	#   RECON  — bank whatever nodes were scanned (tiers 1/2/0; tier 3 auto-ended).
+	#   others — tactical withdrawal: 50%-kill consolation via the _retreated path.
+	# Only the mission OWNER's departure abandons it (§11.9); anyone else
+	# leaving just drops the objective with the sector unload.
+	if _mission != null and _mission_state == "active" and pid == _mission_owner_id():
+		# Capture flip-suppression before resolving (it keys off the live state),
+		# so we settle the occupied sector's deferred flip exactly as _end_mission
+		# would — the jump path bypasses _end_mission.
+		var was_flip_suppressed := _flip_suppressed_for_mission()
+		if _mission.mission_type == MissionData.MissionType.RECON:
+			_mission.outcome_tier = _nodes_done()
+			_resolve_mission_consequences()
+			_notif("RECON BANKED — %d/3 NODES" % _nodes_done(), 3.0)
+		else:
+			_retreated = true
+			_resolve_mission_consequences()
+			_notif("MISSION ABANDONED — TACTICAL WITHDRAWAL", 3.0)
+		if was_flip_suppressed:
+			_settle_occupied_flip()
+
+
+# Commander `pid` jumped in from `origin_idx` and this sector is already live:
+# join the running instance through the arrival path — roster merge (slots
+# never move), the battle starts only if both sides now field a live
+# commander, and the carrier drops in at the reciprocal jump point.
+func admit_traveler(pid: int, origin_idx: int) -> void:
+	if _carrier_ids.has(pid):
+		return
+	var spec = StrategicConductor.build_sector_spec(_current_sector_idx)
+	if spec == null:
+		return
+	var traveller = null
+	for cs in spec.commanders:
+		if int(cs.owner_id) == pid:
+			traveller = cs
+			break
+	if traveller == null:
+		return
+	_departed_owners.erase(pid)
+	var was_active: bool = _battle_active
+	_merge_battle_roster(spec, [traveller])
+	begin_battle(spec)
+	if not was_active and _battle_active:
+		# Same rule as _sync_co_located_battle: no new battle inside the brief
+		# success/failure banner window.
+		if _mission_state != "active" and _mission_state != "resolved":
+			_battle_active = false
+		else:
+			_mission_state = "active"
+			_local_carrier_lost = false
+	var arrival: Array = _reciprocal_arrival(origin_idx)
+	_spawn_battle_commander(traveller, arrival[0])
+	_reset_commander_for_arrival(pid, arrival[0], arrival[1])
+	spawn_jump_fx(arrival[0], "arrival")
+	_notif("%s JUMPED IN" % String(traveller.display_name), 4.0)
+
+
+# The traveller in a freshly spawned instance (SectorSimDriver.spawn_instance
+# already minted every commander from the sector spec): move it to the
+# reciprocal jump point it came through.
+func place_traveler(pid: int, origin_idx: int) -> void:
+	var arrival: Array = _reciprocal_arrival(origin_idx)
+	_reset_commander_for_arrival(pid, arrival[0], arrival[1])
+	spawn_jump_fx(arrival[0], "arrival")
+
+
+# No human holds this sector any more: settle it once. Drains the streaming
+# kill ledger with one flip evaluation, writes ONE BattleResult for the
+# commanders still on the map (bots; the strategic layer takes their fight on
+# from here), and resets the battle state. The driver then frees the instance.
+func settle_and_release() -> void:
+	_settle_occupied_flip()
+	if _battle_roster != null:
+		_write_battle_result(-1)
+	_battle_roster = null
+	_battle_active = false
+	_departed_owners.clear()
+
+
+# The driver made this the visible instance (the local commander's carrier is
+# here now): point the local-carrier reads, camera and selection at it. View
+# state only.
+func focus_local_carrier() -> void:
+	var cid: int = int(_carrier_ids.get(GameManager.local_peer_id, -1))
+	if cid in _units:
+		_carrier_id = cid
+		cam_pos = (_units[cid] as TUnit).position
+	_selected_id = -1
+	for u: TUnit in _units.values():
+		if u.is_wing and _is_local_unit(u) and not u.docked:
+			_selected_id = u.id
+			break
+	queue_redraw()
+
+
+# In-place swap prelude: the traveller `pid` is the only human here, so every
+# other roster commander (bots) stays behind on the strategic layer. Settle them
+# with one BattleResult, drop their units, and reset the battle state; the
+# traveller's wings go back to roster slot 0 (no roster in the next sector until
+# a co-location sync builds one, which puts the on-map commander first).
+func _release_other_commanders(pid: int) -> void:
+	if _battle_roster == null:
+		return
+	_flush_pending_kills()
+	_departed_owners[pid] = true   # not part of this settlement — it travels on
+	_write_battle_result(-1)
+	for oid: int in _battle_owner_ids():
+		if oid != pid:
+			_remove_commander_units(oid)
+	_battle_roster = null
+	_battle_active = false
+	_departed_owners.clear()
+	for u: TUnit in _units.values():
+		if u.is_wing and not u.ai_controlled and u.owner_peer_id == pid:
+			u.wing_idx = u.roster_idx
+	_rebuild_wing_index()
+
+
+# Write commander `pid`'s live fleet back to its campaign state: carrier hull,
+# and per roster wing the craft lost, pilot KIA when every craft is down, and
+# kills / XP for the pilot. Local commander → GameManager's flat fields
+# (mirrored into the registry); anyone else → its PlayerState.
+func _write_back_commander(pid: int) -> void:
+	var target: Object = CampaignCmds.commander(pid)
+	if target == null:
+		return
+	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
+	if c != null:
+		target.carrier_hull_pct = c.hull
+	var by_wing: Dictionary = {}   # roster_idx -> [craft spawned, craft alive, kills]
+	for u: TUnit in _units.values():
+		if not u.is_wing or u.ai_controlled or u.owner_peer_id != pid or u.roster_idx < 0:
+			continue
+		var rec: Array = by_wing.get(u.roster_idx, [0, 0, 0])
+		rec[0] = int(rec[0]) + 1
+		if u.hull > 0.0:
+			rec[1] = int(rec[1]) + 1
+		rec[2] = int(rec[2]) + u.kills
+		by_wing[u.roster_idx] = rec
+	var roster: Array = target.wings
+	var ridxs: Array = by_wing.keys()
+	ridxs.sort()
+	for ridx: int in ridxs:
+		if ridx >= roster.size():
+			continue
+		var rec: Array = by_wing[ridx]
+		var spawned: int = int(rec[0])
+		var alive: int = int(rec[1])
+		var kills: int = int(rec[2])
+		# XP per kill matches _evaluate_wing_reports; no mission bonus on a jump.
+		GameManager.apply_wing_result_to(roster[ridx] as WingData, spawned - alive,
+			alive == 0, false, kills, kills * 12)
+	CampaignCmds.sync_local(target)
+
+
+# Remove commander `pid`'s carrier and wings from this map (dead hulls too).
+func _remove_commander_units(pid: int) -> void:
+	var gone: Array = []
+	for id: int in _units:
+		var u: TUnit = _units[id]
+		if u.owner_peer_id == pid and not u.ai_controlled and (u.is_carrier or u.is_wing):
+			gone.append(id)
+	for id: int in gone:
+		_units.erase(id)
+	_carrier_ids.erase(pid)
+	_rebuild_wing_index()
+	if gone.has(_selected_id):
+		_selected_id = -1
+	if gone.has(_inspect_id):
+		_inspect_id = -1
+
+
+func _rebuild_wing_index() -> void:
+	_wing_index.clear()
+	for u: TUnit in _units.values():
+		if u.is_wing:
+			_register_wing_craft(u)
 
 
 # ---------------------------------------------------------------------------
@@ -5271,13 +5602,126 @@ func _side_color(u: TUnit) -> Color:
 
 # The carrier that owns `u` — its escort anchor, RTB destination and dock point.
 # Single-player always resolves to the one carrier; multiplayer resolves per
-# owning peer so a teammate's bomber does not try to land on your deck.
+# owning peer so a teammate's bomber does not try to land on your deck. A unit
+# whose owner has no carrier here (an owner-0 mission prop in a match) falls
+# back to the mission owner's carrier — sim state, identical on every client —
+# never to _carrier_id, which is the local player's and differs per client.
 func _carrier_for(u: TUnit) -> TUnit:
-	if u != null and _carrier_ids.has(u.owner_peer_id):
-		var c: TUnit = _units.get(_carrier_ids[u.owner_peer_id]) as TUnit
-		if c != null:
-			return c
-	return _units.get(_carrier_id) as TUnit
+	if u != null:
+		var own: TUnit = _carrier_of(u.owner_peer_id)
+		if own != null:
+			return own
+	return _mission_owner_carrier()
+
+
+# ---------------------------------------------------------------------------
+# Mission ownership (§11.9 hazards 1-3)
+#
+# The sim never asks "the local player's carrier" (_carrier_id differs per
+# client and per hidden instance). It asks for a COMMANDER's carrier: a unit's
+# owner (_carrier_for), or the mission owner — the commander whose designated
+# mission this instance is running (_mission_owner), else the lowest-id human
+# commander on the map. Single-player: both resolve to the one local carrier.
+# ---------------------------------------------------------------------------
+
+# Bots are registered with is_bot; anyone else (the local commander, a remote
+# human, an unregistered match peer) is human.
+func _is_human_commander(pid: int) -> bool:
+	if GameManager.players.has(pid):
+		return not GameManager.player(pid).is_bot
+	return true
+
+
+# Human commanders with a carrier on THIS map, ascending owner id.
+func _instance_human_ids() -> Array[int]:
+	var out: Array[int] = []
+	for pid: int in _carrier_ids:
+		if _is_human_commander(pid):
+			out.append(pid)
+	out.sort()
+	return out
+
+
+# Commander `pid`'s carrier on this map, or null. A map that never populated
+# _carrier_ids (legacy / test mounts) resolves the local commander through
+# _carrier_id.
+func _carrier_of(pid: int) -> TUnit:
+	if _carrier_ids.has(pid):
+		return _units.get(int(_carrier_ids[pid])) as TUnit
+	if _carrier_ids.is_empty() and pid == GameManager.local_peer_id:
+		return _units.get(_carrier_id) as TUnit
+	return null
+
+
+# The commander that owns this instance's objective: the adopted designation's
+# owner, else the lowest-id human with a carrier here, else -1 (a bot-only
+# instance — nobody is credited). Pure function of synchronized state.
+func _mission_owner_id() -> int:
+	if _mission_owner >= 0:
+		return _mission_owner
+	var ids: Array[int] = _instance_human_ids()
+	if not ids.is_empty():
+		return ids[0]
+	return GameManager.local_peer_id if _carrier_ids.is_empty() else -1
+
+
+func _mission_owner_carrier() -> TUnit:
+	return _carrier_of(_mission_owner_id())
+
+
+# The mission owner's side (0 / 1). Carriers are never erased on death, so a
+# dead owner still reports its side; no owner carrier falls back to side 0.
+func _mission_owner_team() -> int:
+	var c: TUnit = _mission_owner_carrier()
+	return c.team if c != null else 0
+
+
+# Mission-selection rule (§11.9 hazard 1). Among HUMAN commanders, in ascending
+# owner id, the first whose designated mission targets `sector_idx` AND who is
+# currently in `sector_idx` owns this instance's objective. Every commander is
+# read through CampaignCmds.commander (flat fields for the local one, its
+# PlayerState otherwise) and every designation carries the full MissionData
+# (CampaignCommands.designate stores it for remote commanders too), so the pick
+# is identical on every client whichever human is local. Bots never designate
+# a tactical objective. Single-player: only the local commander exists, so this
+# is exactly the old "adopt GameManager.designated_mission" check. Sets
+# _mission + _mission_owner and returns true on adoption.
+func _adopt_designated_mission(sector_idx: int) -> bool:
+	for pid: int in _designating_human_ids():
+		var co: Object = CampaignCmds.commander(pid)
+		if co == null:
+			continue
+		var m: MissionData = co.designated_mission
+		if m == null or int(co.designated_target_idx) != sector_idx:
+			continue
+		if _commander_sector(co) != sector_idx:
+			continue
+		_mission = m
+		_mission_owner = pid
+		return true
+	return false
+
+
+# Every human commander (registry humans plus the local one), ascending id.
+func _designating_human_ids() -> Array[int]:
+	var out: Array[int] = []
+	var local_pid: int = GameManager.local_peer_id
+	if _is_human_commander(local_pid):
+		out.append(local_pid)
+	for pid: int in GameManager.players:
+		if pid != local_pid and _is_human_commander(pid):
+			out.append(pid)
+	out.sort()
+	return out
+
+
+# A commander's strategic sector; an unplaced (-1) commander sits at HQ, the
+# same default _ready applies to the local hub.
+func _commander_sector(co: Object) -> int:
+	var s: int = int(co.current_sector_idx)
+	if s < 0 and not WarStateManager.sectors.is_empty():
+		s = WarStateManager.hq_index()
+	return s
 
 
 # The WingData backing a player wing craft, resolved against its OWNER's roster
@@ -5542,11 +5986,26 @@ func _spawn_battle_commander(cs, at: Vector2) -> TUnit:
 # roster so _spawn_all routes to _spawn_battle_fleets and arms the
 # side-elimination terminator. The caller loads the sector (or it is loading)
 # so _spawn_all paints the carriers. A second call just re-points the roster.
+#
+# The side-elimination terminator is armed only when the spec fields a live
+# commander on BOTH sides: a lone traveller's sector, or two allies, is a roster
+# (for spawning and wing offsets) but no battle — armed, it would end at once
+# in a one-sided "victory".
 func begin_battle(spec) -> void:
 	_battle_roster = spec
-	_battle_active = spec != null
+	_battle_active = spec != null and _spec_side_live(spec, 0) and _spec_side_live(spec, 1)
 	if spec != null and int(spec.sector_idx) >= 0:
 		_current_sector_idx = int(spec.sector_idx)
+
+
+# Owners who travelled out keep their roster slot but no longer field a side.
+func _spec_side_live(spec, team: int) -> bool:
+	for cs in spec.commanders:
+		if _departed_owners.has(int(cs.owner_id)):
+			continue
+		if int(cs.team) == team and float(cs.carrier_hull_pct) > 0.0:
+			return true
+	return false
 
 
 # Ask the StrategicConductor whether the current sector is a co-located battle
@@ -5789,14 +6248,16 @@ func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 	return u
 
 
-func _scramble_ready_wings() -> void:
+# Launch every ready player-commanded wing owned by commander `pid`. The
+# notification (and its cooldown) is local feedback for the local commander only.
+func _scramble_ready_wings(pid: int) -> void:
 	var launched := 0
 	for unit: TUnit in _units.values():
-		if unit.is_wing and _is_local_unit(unit) \
+		if unit.is_wing and not unit.ai_controlled and unit.owner_peer_id == pid \
 				and unit.docked and unit.hull > 0.0 and unit.dock_timer <= 0.0:
 			_launch_wing(unit)
 			launched += 1
-	if launched > 0 and _scramble_cooldown <= 0.0:
+	if launched > 0 and pid == GameManager.local_peer_id and _scramble_cooldown <= 0.0:
 		_notif("CARRIER UNDER ATTACK — SCRAMBLE", 3.0)
 		_scramble_cooldown = 8.0
 
@@ -9207,7 +9668,10 @@ func _check_team_elimination() -> void:
 		_match_winner_team = DRAW_TEAM
 	else:
 		_match_winner_team = 1 if dead_0 else 0
+	# Banner text + sound are the LOCAL view; _mission_state is the mission
+	# owner's result so every client holds the same sim state (§11.9).
 	var won: bool = _match_winner_team == _local_team
+	var owner_won: bool = _match_winner_team == _mission_owner_team()
 	var label: String
 	if _match_winner_team == DRAW_TEAM:
 		label = "MUTUAL DESTRUCTION — DRAW"
@@ -9215,7 +9679,7 @@ func _check_team_elimination() -> void:
 		label = "ENEMY FLEET ELIMINATED — VICTORY"
 	else:
 		label = "YOUR FLEET WAS ELIMINATED — DEFEAT"
-	_end_mission(label, won)
+	_end_mission(label, owner_won, won)
 
 
 # Battle terminator — runs in place of the mission ladder while _battle_active.
@@ -9235,12 +9699,14 @@ func _check_battle_outcome() -> void:
 	if bool(alive[0]) and bool(alive[1]):
 		return
 	var winner: int = _battle_winning_team(bool(alive[0]), bool(alive[1]))
+	# Sim outcome is the mission owner's side; the banner is the local view.
+	var owner_won: bool = winner != -1 and winner == _mission_owner_team()
 	if winner == -1:
-		_end_battle_with_banner("BATTLE DRAWN — MUTUAL ELIMINATION", false, -1)
+		_end_battle_with_banner("BATTLE DRAWN — MUTUAL ELIMINATION", false, -1, false)
 	elif winner == _local_team:
-		_end_battle_with_banner("BATTLE WON — ENEMY FLEET ELIMINATED", true, winner)
+		_end_battle_with_banner("BATTLE WON — ENEMY FLEET ELIMINATED", owner_won, winner, true)
 	else:
-		_end_battle_with_banner("BATTLE LOST — OUR FLEET ELIMINATED", false, winner)
+		_end_battle_with_banner("BATTLE LOST — OUR FLEET ELIMINATED", owner_won, winner, false)
 
 
 # 0 / 1 for the surviving side, -1 for mutual elimination.
@@ -9252,16 +9718,20 @@ func _battle_winning_team(alive0: bool, alive1: bool) -> int:
 	return -1
 
 
-func _end_battle_with_banner(label: String, success: bool, winning_team: int) -> void:
+# `success` is the mission owner's outcome (sim state); `local_won` only
+# colours the banner and picks the sound for this client.
+func _end_battle_with_banner(label: String, success: bool, winning_team: int,
+		local_won: bool) -> void:
 	_mission_state = "success" if success else "failure"
 	_end_label = label
+	_end_local_won = local_won
 	_end_timer = 2.8
 	_battle_active = false
 	# A battle is a contested-sector engagement — settle its flip from the final
 	# rosters exactly like a flip-suppressed mission.
 	_settle_occupied_flip()
 	print("[Tactical] %s" % label)
-	if success:
+	if local_won:
 		SoundManager.success()
 	else:
 		SoundManager.failure()
@@ -9269,20 +9739,34 @@ func _end_battle_with_banner(label: String, success: bool, winning_team: int) ->
 
 
 # Tactical → strategic exit (frozen contract, BattleResult.gd): per-commander
-# survival, carrier hull, surviving wings and resources, plus the kill ledgers,
-# handed to GameManager.apply_battle_result.
+# survival, carrier hull, surviving wings and resources, handed to
+# GameManager.apply_battle_result. The kill ledgers are NOT re-reported: every
+# capital death already streamed to the sector (_flush_pending_kills, and
+# _settle_occupied_flip drained the rest just before this), so passing the
+# cumulative _enemy/_friendly_killed_by_class would subtract them twice.
 func _end_battle(winning_team: int) -> void:
+	_write_battle_result(winning_team)
+
+
+# Build and apply this sector's BattleResult for every roster commander still
+# here (owners who travelled out were written back on departure). The single
+# place a battle reports to the strategic layer; battle_result_written lets
+# tests count it.
+func _write_battle_result(winning_team: int) -> void:
 	var result = BattleResultScript.new()
 	result.sector_idx = _current_sector_idx
 	result.winning_team = winning_team
-	# Duplicate so a later _reset_kill_ledgers doesn't mutate the handed-off result.
-	result.enemy_killed_by_class = _enemy_killed_by_class.duplicate()
-	result.friendly_killed_by_class = _friendly_killed_by_class.duplicate()
 	if _battle_roster != null:
 		for cs in _battle_roster.commanders:
+			if _departed_owners.has(int(cs.owner_id)):
+				continue
 			result.commanders.append(_build_commander_outcome(cs, winning_team))
+	# apply_battle_result ends by pulling the local commander's PlayerState into
+	# the flat fields, so make sure the registry holds the live values first.
+	CampaignCmds.sync_local(GameManager)
 	if GameManager.has_method("apply_battle_result"):
 		GameManager.apply_battle_result(result)
+	battle_result_written.emit(result)
 
 
 func _build_commander_outcome(spec, winning_team: int):
@@ -9352,17 +9836,22 @@ func _run_bot_controllers() -> void:
 		_apply_command(cmd)
 
 
-func _end_mission(label: String, success: bool) -> void:
+# `success` is the mission owner's outcome (sim state, identical on every
+# client). `local_won` (defaults to `success` — single-player and co-op, where
+# the local player is on the owner's side) only colours the banner and picks
+# the sound for this client.
+func _end_mission(label: String, success: bool, local_won: bool = success) -> void:
 	# Mechanism B: capture flip-suppression while the mission is still "active",
 	# then settle the occupied sector's control once from the final rosters.
 	var was_flip_suppressed := _flip_suppressed_for_mission()
 	_mission_state = "success" if success else "failure"
 	_end_label     = label
+	_end_local_won = local_won
 	_end_timer     = 2.8
 	if was_flip_suppressed:
 		_settle_occupied_flip()
 	print("[Tactical] %s" % label)
-	if success:
+	if local_won:
 		SoundManager.success()
 	else:
 		SoundManager.failure()
@@ -9471,7 +9960,10 @@ func _spawn_carrier_strike_reinforcement(src_name: String) -> void:
 	# them ~2800 px to one side of the player centroid (just outside the enemy
 	# carrier's 1900 px Standoff-Drift envelope) so they actually arrive at the
 	# fight. Falls back to the legacy right-edge corridor if the cluster is empty.
-	var ref_pos: Vector2 = _units[_carrier_id].position if _carrier_id in _units else Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
+	# Anchor on the mission OWNER's carrier (§11.9) — _carrier_id is per client.
+	var ref_carrier: TUnit = _mission_owner_carrier()
+	var ref_pos: Vector2 = ref_carrier.position if ref_carrier != null \
+		else Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
 	var centroid := _player_cluster_centroid(ref_pos, 6000.0)
 	if centroid == Vector2.INF:
 		centroid = ref_pos
@@ -9514,12 +10006,13 @@ func _any_player_near_enemy(radius: float) -> bool:
 	return false
 
 
-# True if the carrier is within `radius` of any surviving NPC-capital ally —
-# the "relief reached" test for RELIEVE (Mechanism A).
+# True if the mission owner's carrier is within `radius` of any surviving
+# NPC-capital ally — the "relief reached" test for RELIEVE (Mechanism A).
 func _carrier_near_npc_ally(radius: float) -> bool:
-	if not (_carrier_id in _units):
+	var oc: TUnit = _mission_owner_carrier()
+	if oc == null:
 		return false
-	var cpos: Vector2 = _units[_carrier_id].position
+	var cpos: Vector2 = oc.position
 	var r2 := radius * radius
 	for u: TUnit in _units.values():
 		if u.is_npc_capital and u.hull > 0.0 and cpos.distance_squared_to(u.position) <= r2:
@@ -9534,9 +10027,10 @@ func _mission_contact(radius: float) -> bool:
 	if _mission == null:
 		return false
 	if _mission.mission_type == MissionData.MissionType.DEFEND and _station_id in _units:
-		if not (_carrier_id in _units):
+		var oc: TUnit = _mission_owner_carrier()
+		if oc == null:
 			return false
-		return _units[_carrier_id].position.distance_to(_units[_station_id].position) <= radius
+		return oc.position.distance_to(_units[_station_id].position) <= radius
 	return _any_player_near_enemy(radius)
 
 
@@ -9572,8 +10066,10 @@ func _check_mission() -> void:
 			SoundManager.failure()
 		return
 
-	# Universal failure: carrier destroyed
-	if _carrier_id in _units and _units[_carrier_id].hull <= 0.0:
+	# Universal failure: the mission OWNER's carrier destroyed (§11.9 hazard 3).
+	# An ally commander's carrier dying does not fail someone else's objective.
+	var owner_carrier: TUnit = _mission_owner_carrier()
+	if owner_carrier != null and owner_carrier.hull <= 0.0:
 		_end_mission("CARRIER DESTROYED", false)
 		return
 
@@ -9673,7 +10169,7 @@ func _check_mission() -> void:
 		MissionData.MissionType.RECON:
 			# Auto-end only on full success — all 3 nodes scanned. Partial
 			# clears (1 / 2 nodes) bank when the player JUMPs out of the sector
-			# (_begin_jump stamps outcome_tier = _nodes_done()); _finish reads
+			# (_travel_in_place stamps outcome_tier = _nodes_done()); _finish reads
 			# outcome_tier to apply the tier-scaled reward.
 			if _scan_done:
 				if _mission != null:
@@ -9776,18 +10272,20 @@ func _check_mission() -> void:
 #                                       INTERCEPT leaks). NO kill batch (Part 4
 #                                       streams capital deaths to the sector
 #                                       during play); NO war tick; NO repair.
-#    * _resolve_and_show_debrief()    — orchestrator: evaluate → consequences →
-#                                       apply_mission_outcome (hull as-is, save) →
-#                                       host the debrief overlay → arm the
-#                                       designated-mission clear on dismiss.
+#    * _resolve_mission()             — orchestrator, on the sim tick: evaluate →
+#                                       consequences (owner-credited) →
+#                                       apply_mission_outcome per human (debrief +
+#                                       save local-only) → clear the mission →
+#                                       host the display-only debrief overlay.
 #  The player stays in the live sector throughout — no scene swap to DEBRIEF.
 # ===========================================================================
 
-# Aggregate per-wing performance, apply the results to GameManager, and return
-# the display reports. Multi-craft wings aggregate per wing_idx so each wing is
-# reported once. craft_lost = launch count - live count at mission end; pilot KIA
-# only when every craft of the wing is dead. Returns
-# {pilot_reports: Array, wing_reports: Array}.
+# Aggregate per-wing performance, apply the results to each wing's OWNER roster
+# (_wing_data_for — §11.9 hazard 2; bot rosters are written back by
+# apply_battle_result instead), and return the display reports. Multi-craft
+# wings aggregate per wing_idx so each wing is reported once. craft_lost =
+# launch count - live count at mission end; pilot KIA only when every craft of
+# the wing is dead. Returns {pilot_reports: Array, wing_reports: Array}.
 func _evaluate_wing_reports() -> Dictionary:
 	var pilot_reports: Array = []
 	var wing_reports:  Array = []
@@ -9846,8 +10344,9 @@ func _evaluate_wing_reports() -> Dictionary:
 			"craft_lost": craft_lost,
 			"model":      wd.model_label(),
 		})
-		GameManager.apply_wing_result(unit.wing_idx, craft_lost,
-			pilot_kia, pilot_wounded, wing_kills, xp)
+		if _is_human_commander(unit.owner_peer_id):
+			GameManager.apply_wing_result_to(wd, craft_lost,
+				pilot_kia, pilot_wounded, wing_kills, xp)
 
 	return {"pilot_reports": pilot_reports, "wing_reports": wing_reports}
 
@@ -9901,17 +10400,15 @@ func _resolve_mission_consequences() -> int:
 		match _mission.outcome_tier:
 			3:
 				score_gained = int(round(float(base_recon) * 1.2))
-				GameManager.add_score(score_gained)
-				GameManager.missions_succeeded += 1
+				_credit_mission_owner(score_gained, true)
 				_mission_state = "success"
 			2:
 				score_gained = base_recon
-				GameManager.add_score(score_gained)
-				GameManager.missions_succeeded += 1
+				_credit_mission_owner(score_gained, true)
 				_mission_state = "success"
 			1:
 				score_gained = base_recon / 2
-				GameManager.add_score(score_gained)
+				_credit_mission_owner(score_gained, false)
 				_mission_state = "failure"
 			_:
 				score_gained = 0
@@ -9928,16 +10425,14 @@ func _resolve_mission_consequences() -> int:
 		match tier:
 			3:
 				score_gained = int(round(float(base_score) * 1.20))
-				GameManager.add_score(score_gained)
-				GameManager.missions_succeeded += 1
+				_credit_mission_owner(score_gained, true)
 			2:
 				score_gained = base_score
-				GameManager.add_score(score_gained)
-				GameManager.missions_succeeded += 1
+				_credit_mission_owner(score_gained, true)
 			1:
 				score_gained = base_score / 2
 				if score_gained > 0:
-					GameManager.add_score(score_gained)
+					_credit_mission_owner(score_gained, false)
 		# Apply supply-credit nudge — one credit per delivered transport.
 		if tier > 0:
 			WarStateManager.apply_resupply_credit(tier)
@@ -9950,15 +10445,13 @@ func _resolve_mission_consequences() -> int:
 			score_gained = int(round(float(base_score) * 1.20))
 		else:
 			score_gained = base_score
-		GameManager.add_score(score_gained)
-		if tier != 1:
-			GameManager.missions_succeeded += 1
+		_credit_mission_owner(score_gained, tier != 1)
 	elif is_logistic_strike and _mission.outcome_tier == 1:
 		# Partial LOGISTIC_STRIKE — one transport killed but the rest got
 		# through. Half score, no mission-completion credit, no debit.
 		score_gained = int(round(float(100 * _mission.difficulty) * 0.5))
 		if score_gained > 0:
-			GameManager.add_score(score_gained)
+			_credit_mission_owner(score_gained, false)
 	elif _retreated:
 		# Tactical withdrawal: 50% of per-kill score, no mission completion.
 		var kill_total := 0
@@ -9966,7 +10459,7 @@ func _resolve_mission_consequences() -> int:
 			kill_total += int(_enemy_killed_by_class[k]) * int(KILL_SCORE.get(k, 0))
 		score_gained = int(float(kill_total) * RETREAT_SCORE_MULT)
 		if score_gained > 0:
-			GameManager.add_score(score_gained)
+			_credit_mission_owner(score_gained, false)
 
 	# ── Discretionary war-state side-effects (NOT map deaths) ──────────────
 	var sector_idx: int = _mission.target_sector_idx if _mission else -1
@@ -10047,12 +10540,22 @@ func _resolve_mission_consequences() -> int:
 	return score_gained
 
 
-# Orchestrator (Part 8). Resolves a mission in place: evaluate the wing reports,
-# apply the scoring + war-state consequences, record the outcome (hull as-is — NO
-# repair, NO war tick, decision #2/#3/#7), build the debrief payload, and host the
-# debrief overlay. The player stays in the live sector — dismissing the debrief
-# (DebriefScreen.dismissed) closes the overlay and clears the designation.
-func _resolve_and_show_debrief() -> void:
+# Score + missions_succeeded go to the commander that owns the objective
+# (§11.9 hazard 2), never implicitly to the local player. A bot-only instance
+# (owner -1) credits nobody.
+func _credit_mission_owner(amount: int, succeeded: bool) -> void:
+	GameManager.credit_mission_for(_mission_owner_id(), amount, succeeded)
+
+
+# Orchestrator (Part 8, §11.9 hazard 2). Resolves a mission in place ON THE SIM
+# TICK, identically on every client and in hidden instances: evaluate the wing
+# reports (each wing onto its owner's roster), apply the scoring + war-state
+# consequences (credited to the mission owner), record every human commander's
+# carrier hull as-is (NO repair, NO war tick, decision #2/#3/#7), then clear the
+# mission straight away. The debrief is display-only: the LOCAL commander, if it
+# fought here, gets the payload + save (apply_mission_outcome, local-only) and,
+# in a visible instance, the overlay. Dismissing it only closes the panel.
+func _resolve_mission() -> void:
 	# Snapshot control + supply tier BEFORE the consequence hooks (which can flip
 	# a sector via reinforcement / friendly-loss edits) so the WAR UPDATE panel
 	# diffs against the pre-resolution state.
@@ -10061,14 +10564,9 @@ func _resolve_and_show_debrief() -> void:
 	for s in WarStateManager.sectors:
 		ctrl_before.append(s.control)
 
+	var owner: int = _mission_owner_id()
 	var reports: Dictionary = _evaluate_wing_reports()
 	var score_gained: int = _resolve_mission_consequences()
-
-	# Hull as-is — no auto-repair anywhere except drydock (decision #7).
-	var final_hull := clampf(
-		_units[_carrier_id].hull if _carrier_id in _units else 0.2,
-		0.05, 1.0
-	)
 
 	# Diff sector changes against the pre-resolution snapshot.
 	var sector_changes: Array = []
@@ -10080,52 +10578,65 @@ func _resolve_and_show_debrief() -> void:
 				"to":   WarStateManager.sectors[i].control,
 			})
 
-	var debrief := {
-		"mission_type":    _mission.type_label() if _mission else "UNKNOWN",
-		"sector_name":     WarStateManager.sectors[_mission.target_sector_idx].sector_name \
-			if _mission else "—",
-		"outcome":         _mission_state,
-		"score_gained":    score_gained,
-		"total_score":     GameManager.score,
-		"pilot_reports":   reports.get("pilot_reports", []),
-		"wing_reports":    reports.get("wing_reports", []),
-		"sector_changes":  sector_changes,
-		"supply_tier":     WarStateManager.supply_tier,
-		"supply_tier_before": tier_before,
-		"war_ticks":       WarStateManager.war_tick_count,
-		"hull_pct_at_rtb": final_hull,
-		"enemy_killed":    _enemy_killed_by_class.duplicate(),
-		"friendly_killed": _friendly_killed_by_class.duplicate(),
-	}
+	# Every human commander that fought here records its own carrier hull. A
+	# legacy mount with no _carrier_ids resolves the owner (local) instead.
+	var fought: Array[int] = _instance_human_ids()
+	if fought.is_empty() and owner >= 0:
+		fought.append(owner)
+	var local_pid: int = GameManager.local_peer_id
+	var local_fought := false
+	for pid: int in fought:
+		var c: TUnit = _carrier_of(pid)
+		# Hull as-is — no auto-repair anywhere except drydock (decision #7).
+		var final_hull := clampf(c.hull if c != null else 0.2, 0.05, 1.0)
+		if pid != local_pid:
+			GameManager.apply_mission_outcome(final_hull, {}, pid)
+			continue
+		local_fought = true
+		var is_owner: bool = pid == owner
+		var outcome: String = _mission_state if is_owner \
+			else ("success" if _end_local_won else "failure")
+		var debrief := {
+			"mission_type":    _mission.type_label() if _mission else "UNKNOWN",
+			"sector_name":     WarStateManager.sectors[_mission.target_sector_idx].sector_name \
+				if _mission else "—",
+			"outcome":         outcome,
+			"score_gained":    score_gained if is_owner else 0,
+			"total_score":     GameManager.score,
+			"pilot_reports":   reports.get("pilot_reports", []),
+			"wing_reports":    reports.get("wing_reports", []),
+			"sector_changes":  sector_changes,
+			"supply_tier":     WarStateManager.supply_tier,
+			"supply_tier_before": tier_before,
+			"war_ticks":       WarStateManager.war_tick_count,
+			"hull_pct_at_rtb": final_hull,
+			"enemy_killed":    _enemy_killed_by_class.duplicate(),
+			"friendly_killed": _friendly_killed_by_class.duplicate(),
+		}
+		# Hull as-is + debrief + save — local client only (no war tick, no
+		# state change, no repair).
+		GameManager.apply_mission_outcome(final_hull, debrief, pid)
 
-	# Record hull as-is + debrief + save (no war tick, no state change, no repair).
-	GameManager.apply_mission_outcome(final_hull, debrief)
+	# The mission is over on the tick it resolves — not when (or whether) a
+	# debrief is dismissed. This also covers hidden instances, which never show
+	# an overlay.
+	_clear_designated_mission()
 
-	_show_debrief_overlay()
+	if local_fought and not _hidden:
+		_show_debrief_overlay()
 
 
-# Host the DebriefScreen via the Part 10 overlay manager. The `dismissed` signal
-# replaces the legacy go_to(BASE) Continue handler — dismissing closes the overlay
-# and leaves the player in the live sector (mission cleared, designation cleared).
+# Host the DebriefScreen via the Part 10 overlay manager. Display-only: the
+# mission was already resolved and cleared by _resolve_mission, so dismissing
+# just closes the overlay and leaves the player in the live sector.
 func _show_debrief_overlay() -> void:
-	# A hidden instance shows no overlay, so nothing would ever dismiss it and
-	# _mission_state would stay "success"/"failure" — re-resolving the mission
-	# every tick. Clear it straight away instead.
-	if _hidden:
-		_clear_designated_mission()
-		return
 	var panel := DebriefScreenScene.instantiate()
 	panel.dismissed.connect(_on_debrief_dismissed)
 	open_overlay(OverlayKind.DEBRIEF, panel)
 
 
-# Debrief dismissed — tear down the overlay and stay in the live sector. The
-# mission is over: clear the designated-mission tracker, null _mission, and set
-# _mission_state = "resolved" so every mission-specific ticker hard-stops while
-# combat (AI / weapons / projectiles) keeps running.
 func _on_debrief_dismissed() -> void:
 	close_overlay()
-	_clear_designated_mission()
 
 
 # Clear the just-resolved mission: null the designation + _mission, mark the
@@ -10134,8 +10645,18 @@ func _on_debrief_dismissed() -> void:
 # ambient sector garrison and enemy carrier-launched wings — are LEFT in _units;
 # the sector persists and stays live.
 func _clear_designated_mission() -> void:
-	GameManager.clear_designation()
+	# Clear the OWNER's designation (§11.9) — only while it still points at this
+	# objective, so a new designation the owner made mid-mission survives. An
+	# ambient-sector resolution (no _mission, e.g. CARRIER DESTROYED in transit)
+	# still drops the owner's pending designation, as before.
+	var owner: int = _mission_owner_id()
+	if owner >= 0:
+		var co: Object = CampaignCmds.commander(owner)
+		if co != null and (_mission == null \
+				or int(co.designated_target_idx) == _mission.target_sector_idx):
+			GameManager.clear_designation_for(owner)
 	_mission = null
+	_mission_owner = -1
 	_mission_state = "resolved"
 	_end_timer = 0.0
 
@@ -11463,17 +11984,23 @@ func _draw_minimap(font: Font) -> void:
 # Resupply
 # ---------------------------------------------------------------------------
 
-func _can_call_resupply() -> bool:
-	# One call per sector visit (reset on sector load). Availability keys off the
-	# CURRENT sector, not a designated mission — a supply run can reach the carrier
-	# whenever it's in friendly space or adjacent to it. (Previously gated on the
-	# mission target sector, so it never fired in an ambient friendly sector.)
-	if _resupply_called:
+# Commander `pid`'s supply run in this sector, or an empty Dictionary.
+func _resupply_run(pid: int) -> Dictionary:
+	return _resupply_runs.get(pid, {})
+
+
+func _can_call_resupply(pid: int = GameManager.local_peer_id) -> bool:
+	# One call per commander per sector visit (reset on sector load).
+	# Availability keys off the CURRENT sector, not a designated mission — a
+	# supply run can reach the carrier whenever it's in friendly space or
+	# adjacent to it. (Previously gated on the mission target sector, so it
+	# never fired in an ambient friendly sector.)
+	if _resupply_runs.has(pid):
 		return false
 	# Campaign-only: resupply draws on the strategic war state (a friendly
-	# adjacent sector), and there is a single _transport_id, so two players
-	# calling it in a match would fight over one transport. v1 skirmish has no
-	# supply layer (spec §8).
+	# adjacent sector) and its spawn key (sector, tick) would give two players
+	# calling on the same tick the same lane. v1 skirmish has no supply layer
+	# (spec §8).
 	if _mp_active():
 		return false
 	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
@@ -11484,8 +12011,11 @@ func _can_call_resupply() -> bool:
 	return here.has_friendly_adjacent(WarStateManager.sectors)
 
 
-func _call_resupply() -> void:
-	_resupply_called = true
+# Spawn commander `pid`'s supply transport (§11.9 hazard 3): stamped with the
+# caller's owner id and side, so it steers to and docks with THAT commander's
+# carrier (_carrier_for / the dock check in _sim_step) and refills THAT
+# commander's stores.
+func _call_resupply(pid: int = GameManager.local_peer_id) -> void:
 	# Deterministic (Agent #5): the transport's entry lane was a bare
 	# randf_range. CALL_RESUPPLY is a networked command, so the spawn must be a
 	# pure function of already-synchronized state — the sim tick it executes on.
@@ -11494,9 +12024,11 @@ func _call_resupply() -> void:
 		SimRand.randf_range_key(rs_key, WORLD_H * 0.25, WORLD_H * 0.75))
 
 	# Spawn transport unit
+	var owner_carrier: TUnit = _carrier_of(pid)
 	var t := TUnit.new()
 	t.id = _next_id; _next_id += 1
-	t.team = 0
+	t.team = owner_carrier.team if owner_carrier != null else 0
+	t.owner_peer_id = pid
 	t.unit_type = "transport"
 	t.position = spawn_pos
 	t.facing = 0.0
@@ -11509,14 +12041,14 @@ func _call_resupply() -> void:
 	t.attack_range = 0.0
 	t.detect_range = 200.0
 	_units[t.id] = t
-	_transport_id = t.id
+	_resupply_runs[pid] = {"transport": t.id, "done": false}
 	_jump_in(spawn_pos)
 	print("[Tactical] Resupply transport inbound.")
 
-	_maybe_spawn_interceptor(spawn_pos)
+	_maybe_spawn_interceptor(spawn_pos, t.id)
 
 
-func _maybe_spawn_interceptor(spawn_pos: Vector2) -> void:
+func _maybe_spawn_interceptor(spawn_pos: Vector2, transport_id: int) -> void:
 	if _mission == null:
 		return
 	var target: SectorData = WarStateManager.sectors[_mission.target_sector_idx]
@@ -11542,24 +12074,32 @@ func _maybe_spawn_interceptor(spawn_pos: Vector2) -> void:
 	rng.seed = SimRand.mix([ic_key, 5])
 	var interceptor := _new_enemy(itype, spawn_pos + offset, rng)
 	interceptor.ai_state = "pursue"
-	interceptor.target_id = _transport_id
+	interceptor.target_id = transport_id
 	_jump_in(spawn_pos + offset)
 	print("[Tactical] Interceptor launched: %s" % itype)
 
 
-func _do_resupply() -> void:
-	_resupply_done = true
-	GameManager.resupply(
-		1.0 - GameManager.fuel,
-		1.0 - GameManager.rockets,
-		1.0 - GameManager.torpedoes,
-		1.0 - GameManager.munitions
-	)
-	if _transport_id in _units:
-		_units.erase(_transport_id)
-	_transport_id = -1
-	_resupply_msg     = "RESUPPLY COMPLETE"
-	_resupply_msg_ttl = 3.0
+# Commander `pid`'s transport docked: refill THAT commander's stores (flat fields
+# for the local commander, its PlayerState otherwise). The status line is local
+# feedback for the local commander only.
+func _do_resupply(pid: int) -> void:
+	var run: Dictionary = _resupply_runs.get(pid, {})
+	run["done"] = true
+	_resupply_runs[pid] = run
+	var cmdr: Object = CampaignCmds.commander(pid)
+	if cmdr != null:
+		GameManager.resupply_for(pid,
+			1.0 - float(cmdr.fuel),
+			1.0 - float(cmdr.rockets),
+			1.0 - float(cmdr.torpedoes),
+			1.0 - float(cmdr.munitions))
+	var tid: int = int(run.get("transport", -1))
+	if tid in _units:
+		_units.erase(tid)
+	run["transport"] = -1
+	if pid == GameManager.local_peer_id:
+		_resupply_msg     = "RESUPPLY COMPLETE"
+		_resupply_msg_ttl = 3.0
 	print("[Tactical] Resupply complete — all resources restored.")
 
 
@@ -11577,6 +12117,10 @@ func _do_resupply() -> void:
 # stamps peer+exec_tick, broadcasts the command, and applies it on the scheduled
 # tick on every client (via apply_command_external) — never inline here.
 func submit_command(cmd) -> void:
+	# Route by the issuing view's sector (§11.3): the driver hands the command
+	# to the instance for cmd.sector_idx, or drops it if that sector is gone.
+	if int(cmd.sector_idx) < 0:
+		cmd.sector_idx = _current_sector_idx
 	if _lockstep != null and _lockstep.active:
 		_lockstep.submit(cmd)
 	else:
@@ -11661,8 +12205,8 @@ func _apply_command(cmd) -> void:
 
 	# Resupply has no target unit — handle before the unit lookup/gate.
 	if cmd.kind == K.CALL_RESUPPLY:
-		if _can_call_resupply():
-			_call_resupply()
+		if _can_call_resupply(cmd.peer_id):
+			_call_resupply(cmd.peer_id)
 		queue_redraw()
 		return
 
@@ -11722,6 +12266,8 @@ func _apply_command(cmd) -> void:
 				_launch_wing(unit)
 		K.CARRIER_JUMP:
 			_begin_insys_jump(unit, cmd.v0)
+		K.TRAVEL_JUMP:
+			_apply_travel_jump(unit, cmd.i0)
 	queue_redraw()
 
 
@@ -12729,12 +13275,10 @@ func _reconcile_wings_to_loadout(pid: int) -> void:
 					_dock_wing_craft_for_loadout(c)
 
 
-# Commander `pid`'s carrier on this map, or null. The local commander resolves
-# through _carrier_id (single-player may not populate _carrier_ids).
+# Commander `pid`'s carrier on this map, or null. Resolved through _carrier_ids
+# (never _carrier_id, which in a bot-only instance anchors on a bot's carrier).
 func _commander_carrier(pid: int) -> TUnit:
-	var cid: int = _carrier_id if pid == GameManager.local_peer_id \
-		else int(_carrier_ids.get(pid, -1))
-	return _units.get(cid) as TUnit
+	return _carrier_of(pid)
 
 
 # Mint the TUnits for a wing that has no live craft yet (freshly bought in the
@@ -13607,8 +14151,9 @@ func _spawn_recon(fleet: Dictionary) -> void:
 	# starting beacon. Other two stay hidden until detected or pinged.
 	if _scan_nodes.size() > 0:
 		var seed_pos := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
-		if _carrier_id in _units:
-			seed_pos = (_units[_carrier_id] as TUnit).position
+		var seed_carrier: TUnit = _mission_owner_carrier()
+		if seed_carrier != null:
+			seed_pos = seed_carrier.position
 		var nearest_idx := 0
 		var nearest_d2: float = INF
 		for i in _scan_nodes.size():
@@ -14518,15 +15063,17 @@ func _spawn_friendly_base() -> void:
 	_base_pos = Vector2(900.0, WORLD_H * 0.5)
 
 
-# True when the live carrier is parked within DOCK_RADIUS of the friendly base.
-# Gate for the SHOP / DRYDOCK context buttons + the free wing-replenish dock.
+# True when the LOCAL commander's own carrier is parked within DOCK_RADIUS of
+# the friendly base. Gate for the SHOP / DRYDOCK context buttons + the free
+# wing-replenish dock, all of which act on the local commander's flat state.
+# Resolved through _carrier_of, not _carrier_id: in a bot-only instance
+# _carrier_id anchors on a bot's carrier, whose docking must not replenish the
+# local roster (§11.9 hazard 3).
 func _carrier_at_friendly_base() -> bool:
 	if _base_pos == Vector2.ZERO:
 		return false
-	if not (_carrier_id in _units):
-		return false
-	var c: TUnit = _units[_carrier_id]
-	if c.hull <= 0.0:
+	var c: TUnit = _carrier_of(GameManager.local_peer_id)
+	if c == null or c.hull <= 0.0:
 		return false
 	return c.position.distance_to(_base_pos) <= DOCK_RADIUS
 
@@ -14536,10 +15083,10 @@ func _carrier_at_friendly_base() -> bool:
 # pure navigation, no failure, no debrief). The brief success/failure banner
 # window ("success" / "failure", before the debrief overlay opens) blocks travel.
 func _can_navigate() -> bool:
-	# Inter-sector travel is campaign-only. _begin_jump unloads and reloads the
-	# sector locally — not on the command path — so in a match it would reassign
-	# unit ids on one client and desync instantly. _travel_jps is already empty
-	# in a match (see _spawn_sector_contents); this is the explicit second gate.
+	# Inter-sector travel is campaign-only. It now runs as a TRAVEL_JUMP command
+	# (§11.4), but a networked match has no strategic layer to travel on until
+	# work package 4 lifts the match gates. _travel_jps is already empty in a
+	# match (see _spawn_sector_contents); this is the explicit second gate.
 	if _mp_active():
 		return false
 	return _mission_state == "active" or _mission_state == "resolved"
