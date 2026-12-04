@@ -1,6 +1,6 @@
 # Frontier Carrier Command
 
-Real-time strategy, top-down 2D. Abstract radar/blip aesthetic — fully procedural, no art assets. Godot 4.6, GDScript.
+Real-time strategy, top-down 2D. Ships are moving from procedural radar blips to image sprites (see Visual Style); HUD and effects are still procedural. Godot 4.6, GDScript.
 
 > **Unfinished work lives in [TODO.md](TODO.md)** — the running list of pending tasks (the multi-commander campaign effort, live-verification items, open design questions). Check it before starting new work and add to it as tasks surface.
 
@@ -8,9 +8,15 @@ Real-time strategy, top-down 2D. Abstract radar/blip aesthetic — fully procedu
 
 ## Visual Style
 
-All rendering via Godot `draw_*` API (no sprites, no textures). Monochrome radar aesthetic: dark background, geometric blips, dashed route lines. Do not add image assets or scene-based nodes for visuals.
+**The game is moving from procedural blips to image sprites** (decided 2026-12-04). Ships, stations and transports are drawn from PNG sprites under `assets/sprites/`; the asset list, file names and art brief are in `specs/sprite-assets.md`.
 
-The blip geometry, palette, and effect rules are specified in `SPRITES.md` and visualised in `Frontier Carrier Command Sprites.html` (a Claude-Design-generated SVG sprite sheet). When adding or revising a blip, mirror the SVG geometry from that sheet directly into `draw_*` calls — the sheet is the design source of truth, but rendering stays procedural.
+- **A sprite that doesn't exist yet falls back to the procedural blip**, so the game always runs with a partial set. Don't polish procedural blips any more; new ships get a simple placeholder only.
+- **One draw entry point per ship**, keyed by `(faction, role)` (see `specs/factions.md` §4). Add or swap a sprite there, never at individual call sites.
+- **Colour still means side.** The sprite carries its faction's own colours; the game draws the side marker (friend / ally / enemy) on top. Don't bake side colours into a sprite.
+- **The sim never reads sprite data.** Hit radii, hardpoint positions, ranges and sizes come from data tables, never from a texture's size or pixels (lockstep determinism).
+- **Still procedural for now:** HUD, overlays, the war map, weapon and jump effects, trails. They use the `draw_*` API until their rework is decided. Audio stays procedural.
+
+`SPRITES.md`, `docs/rendering.md` and `Frontier Carrier Command Sprites.html` describe the old procedural blips. They stay valid for the fallback blips and the HUD, not as the target look for ships.
 
 ## Core Loop
 

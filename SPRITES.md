@@ -1,5 +1,7 @@
 # Frontier Carrier Command — Sprite Descriptions
 
+> **2026-12-04: superseded for ships.** Ship art is now image sprites; the asset list and art brief are in `specs/sprite-assets.md`. This file still describes the procedural fallback blips, the HUD and the effects.
+
 Prompt-ready visual specs for Claude Design (or any image generator). Every sprite shares one global aesthetic so the whole set reads as one game.
 
 ---

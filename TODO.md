@@ -116,6 +116,13 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       (foundation, faction choice) → F1–F3 (one per new faction) → F4 (balance duel
       tool, AbstractCombat weights).
 
+- [ ] **Sprite rework (spec `specs/sprite-assets.md`).** Ships move from procedural
+      blips to PNG sprites under `assets/sprites/`. Asset list + art brief written
+      2026-12-04 (35 ship sprites in group A, 21 variants / neutral hulls in B,
+      projectiles and effects in C). Nothing generated yet. Needs: the sprite renderer
+      behind the `(faction, role)` draw entry point, the game-drawn side marker, a
+      data table for draw sizes, and a brief for group D (backgrounds, HUD, icons).
+
 ## Open design question
 
 - [x] ~~**What is a multiplayer match?**~~ **Decided 2026-12-04: MP works like the
