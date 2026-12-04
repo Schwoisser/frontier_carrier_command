@@ -1,0 +1,132 @@
+extends "res://tests/TestBase.gd"
+
+# ── Replay-determinism harness (multiplayer Phase 1) ─────────────────────────
+#
+# The regression test §3 of specs/multiplayer-plan.md calls for: "run two local
+# sims from the same seed + command log, assert identical state hash at tick K".
+# This is that harness.
+#
+# What it actually proves. Lockstep desyncs when the simulation reads ANYTHING
+# that is not shared between peers — wall-clock time, an unseeded global
+# randf()/randi(), an rng.randomize(), a render-frame counter, hover/selection
+# state. Every one of those also varies between two runs in the SAME process, so
+# replaying an identical (seed, command log) pair twice and comparing the
+# canonical state hash catches the whole class. It is the cheap, fully automated
+# half of the determinism guarantee.
+#
+# What it does NOT prove, and why that is handled elsewhere: it cannot catch sim
+# logic that branches on PER-CLIENT state which happens to be constant within
+# one process (TacticalView._local_team, _selected_id, cam_zoom). That invariant
+# is held by construction instead — _local_team and the _is_local_unit /
+# _is_friendly_view / _fog_hidden helpers are documented as rendering-and-HUD
+# only, and the sim reads the side-indexed visibility sets, which are identical
+# on every peer. A reviewer checking a new sim branch should check that rule.
+#
+# The two sims are run SEQUENTIALLY rather than side-by-side: TacticalView talks
+# to the GameManager / WarStateManager autoload singletons, so two live instances
+# in one process would mutate each other's campaign state and the test would
+# measure that interference instead of determinism.
+
+const TacticalScene = preload("res://scenes/TacticalView.tscn")
+const CommandDataScript = preload("res://scripts/net/CommandData.gd")
+
+const SEED: int = 0x5EED_1234
+const SECTORS: int = 18
+# Long enough for spawn scatter, AI acquisition, first weapon fire and the first
+# projectile impacts to have happened; short enough to keep the suite quick.
+const TICKS: int = 240
+# Hashes are compared at every checkpoint, not just the end — an early
+# divergence otherwise hides behind a later one, and knowing WHEN two runs split
+# is most of the debugging.
+const CHECKPOINTS: Array[int] = [1, 30, 90, 240]
+
+
+func _init() -> void:
+	super("Determinism")
+
+
+func run() -> void:
+	var a := _replay(_command_log())
+	var b := _replay(_command_log())
+	_compare("identical seed + command log", a, b)
+
+	# A DIFFERENT command log must produce a different trajectory. Without this
+	# the suite would still pass if compute_state_hash were stubbed to a
+	# constant, or if commands never reached the sim at all.
+	var c := _replay(_divergent_command_log())
+	ok("different command log diverges", a["hashes"] != c["hashes"])
+
+	# The hash must actually move as the sim advances — a frozen hash would make
+	# every equality check above vacuous.
+	ok("state hash advances with the sim",
+		a["hashes"][0] != a["hashes"][a["hashes"].size() - 1])
+
+	# Both runs must have had something to simulate.
+	ok("units were spawned", int(a["units"]) > 0)
+
+
+# ── Harness ─────────────────────────────────────────────────────────────────
+
+# Boot a fresh campaign + tactical view, apply `log` at its scheduled ticks,
+# step TICKS fixed steps, and return the checkpoint hashes.
+#   log: { tick:int -> Array[CommandData] }
+func _replay(log: Dictionary) -> Dictionary:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		return {"hashes": [], "units": 0}
+
+	# Deterministic campaign — same seed, same map, same roster, same garrisons.
+	GameManager.new_campaign(SECTORS, SEED)
+
+	var view: Node = TacticalScene.instantiate()
+	# The sim must never advance off the frame clock during the replay; we step
+	# it by hand so the tick count is exact.
+	view.set_process(false)
+	tree.root.add_child(view)
+
+	var hashes: Array = []
+	for t in range(1, TICKS + 1):
+		if log.has(t):
+			for cmd in log[t]:
+				view.apply_command_external(cmd)
+		view.sim_step_once()
+		if CHECKPOINTS.has(t):
+			hashes.append(view.compute_state_hash())
+
+	var unit_count: int = view._units.size()
+	tree.root.remove_child(view)
+	view.free()
+	return {"hashes": hashes, "units": unit_count}
+
+
+func _compare(label: String, a: Dictionary, b: Dictionary) -> void:
+	var ha: Array = a["hashes"]
+	var hb: Array = b["hashes"]
+	eq("%s — checkpoint count" % label, ha.size(), CHECKPOINTS.size())
+	eq("%s — same checkpoint count" % label, ha.size(), hb.size())
+	for i in mini(ha.size(), hb.size()):
+		eq("%s — hash @ tick %d" % [label, CHECKPOINTS[i]], ha[i], hb[i])
+
+
+# ── Command logs ────────────────────────────────────────────────────────────
+# Unit ids are assigned in a deterministic spawn order, so addressing units by
+# id across two replays is sound. Ids are kept low and the commands harmless
+# (orders + waypoints) so a roster change doesn't make the test brittle: a
+# command naming a unit that doesn't exist is dropped by _apply_command's null
+# guard, which still exercises the command path.
+
+func _command_log() -> Dictionary:
+	return {
+		10: [CommandDataScript.set_order(1, 1)],                        # ATTACK
+		25: [CommandDataScript.add_waypoint(2, Vector2(4000, 6000))],
+		40: [CommandDataScript.set_order(3, 3)],                        # PATROL
+		70: [CommandDataScript.set_order(1, 5)],                        # RECON
+		120: [CommandDataScript.carrier_jump(0, Vector2(5000, 7000))],
+	}
+
+
+func _divergent_command_log() -> Dictionary:
+	return {
+		10: [CommandDataScript.set_order(1, 4)],                        # RECALL
+		25: [CommandDataScript.add_waypoint(2, Vector2(9000, 2000))],
+	}

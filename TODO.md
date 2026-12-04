@@ -14,21 +14,35 @@ match-setup (N-vs-N + bot fill), M2 multi-carrier tactical battle, M4-prep
 commander registry), M6b (strategic state hash), and the real-time lockstep
 strategic clock. **Full test suite green (no known failures).**
 
+**2026-12-04 merge with the Oct multiplayer line (Agents #5–#8).** Both lines had
+built N carriers, carrier in-system jump and AI opponents separately; the newer
+(remote) implementations won. Kept from remote: the N-carrier registry
+(`_carrier_ids`, per-peer wing offsets, team elimination), the jump (WARP button,
+time acceleration removed), co-op AI + lobby difficulty, MP HUD, determinism
+harness, perf. Dropped from the local line: M2's own multi-carrier spawn, the
+local `CARRIER_JUMP` implementation, and the lobby bots-per-team stepper / MP
+seat boot (`NetManager` seats). The campaign's co-located battle
+(`begin_battle(BattleSpec)` → `BattleResult`) and the bot-commander pass were
+re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
+`TestCampaignBattle`.
+
 ---
 
 ## Needs live verification (built, but never run in-app / multi-client)
 
-- [ ] **2-client MP smoke test.** The whole netcode path (ENet connect, lockstep
-      command sync, input-delay, stall-on-missing-input, host-snapshot resync) has
-      **never been run with two instances.** `NetManager` / `LockstepEngine`.
+- [ ] **MP match, live with humans.** Headless N-process runs pass
+      (`tests/tools/mp_match_test.sh` 1v1 / 2v2 / coop → LOCKSTEP OK, 2026-12-04);
+      never played in-app across machines.
 - [ ] **Real-time strategic clock pacing.** `StrategicConductor.STRATEGIC_TICK_INTERVAL`
       (=600 sim ticks ≈ 20 s) drives bot movement + war production. Tune for feel.
       Also confirm the new "war breathes in real time even in single-player"
       behavior is wanted (the war no longer advances per-jump).
 - [ ] **Co-located multi-carrier battle, live.** Spawn one carrier per commander,
       team colours (`C_ALLY`), per-team fog, side-elimination win/lose. Wired via
-      `StrategicConductor.build_battle_spec` → `TacticalView.begin_battle`; only
-      unit-tested at the data level. Dev hook: F10 `_debug_start_test_battle`.
+      `StrategicConductor.build_battle_spec` → `TacticalView.begin_battle` →
+      `_spawn_battle_fleets` (remote N-carrier spawn). Covered headlessly by
+      `TestCampaignBattle`; never seen in-app. Note it only triggers from
+      `_spawn_all` (first boot), not when a commander arrives mid-session.
 - [ ] **Battle teardown when the human LEAVES a co-located sector.** The persistent
       hub assumes ONE carrier crossing sectors; multi-carrier battles are per-sector
       events. Tearing down other commanders' carriers on jump-out is **unimplemented**.
@@ -44,13 +58,12 @@ strategic clock. **Full test suite green (no known failures).**
       centroid). Still TODO (M4 full): the `_move_wing` owner-dispatch refactor,
       sophisticated target selection, evasion. Needs **live** co-located-battle
       verification. (Test: TestTacticalBotController 15/15.)
-- [x] ~~**Carrier in-system jump.**~~ Built: `_begin_insys_jump` + `_tick_insys_jumps`
-      + `_fire_insys_jump`. ~10s sim-tick channel → per-carrier fleet teleport →
-      cooldown, via `CommandData.CARRIER_JUMP` (human [J]+click, bot `_apply_command`).
-      Folds into `compute_state_hash`. Follow-ups: time-acceleration NOT yet ripped
-      out (separate plan item — both coexist); multi-carrier **human** jump targeting
-      uses `_carrier_id` (local carrier) — fine for SP, needs live multi-carrier check.
-      (Test: TestCarrierJump 35/35.)
+- [x] ~~**Carrier in-system jump.**~~ Remote implementation (Agent #6, WARP button,
+      replaces time acceleration) kept; the local one was dropped in the merge.
+- [ ] **Unit test for the in-system jump.** Only `MpSmoke` exercises it; the local
+      `TestCarrierJump` was removed with the local implementation.
+- [ ] **Bot commanders can't jump.** `TacticalBotController` never issues
+      `CARRIER_JUMP`; the remote jump has no bot path yet.
 - [ ] **AbstractCombat balance parity.** Tune so off-screen outcomes ≈ tactical
       outcomes for the same matchup, or the campaign tilts by whether a human was
       present. `scripts/net/AbstractCombat.gd` tuning constants are first-pass guesses.
@@ -65,6 +78,11 @@ strategic clock. **Full test suite green (no known failures).**
       resolution. (Test: TestWarStateManager 51/51.)
 
 ## Open design question
+
+- [ ] **What is a multiplayer match?** The remote line made it a single tactical
+      battle with no campaign behind it (`specs/multiplayer-plan.md` §8); the
+      multi-commander plan wanted MP to be the shared campaign with bot fill.
+      Today: MP = skirmish, the strategic clock and bot commanders run only in SP.
 
 - [ ] **Multiple humans in DIFFERENT sectors under one lockstep sim.** The real-time
       clock makes the *strategic* layer one continuous lockstep sim, but *tactical*
@@ -81,8 +99,6 @@ strategic clock. **Full test suite green (no known failures).**
       neighbour). Suite now fully green.
 - [x] ~~`WarStateManager.start_campaign` does not reset `war_tick_count`.~~ Now resets
       it to 0 in `start_campaign` (determinism: bot/SimRandom keys fold on the tick).
-- [ ] Remove the F10 `_debug_start_test_battle` hook in `TacticalView` once the
-      conductor-driven co-located battle is verified live.
 
 ## Docs to update
 

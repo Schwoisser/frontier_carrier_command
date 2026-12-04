@@ -6,6 +6,34 @@ Combat-relevant behaviour of specific units — enemy capitals, the player carri
 
 Hull silhouettes and lineage live in `wing-abilities.md` (one description per ship class; enemies fly the same hulls as the matching player capital). This section only covers what is *different* about enemy units in combat.
 
+### Team model (single-player and multiplayer)
+
+`TUnit.team` is the **hostility axis** and stays binary: 0 and 1 are the two
+sides, and `a.team != b.team` is the whole hostility rule. Every multiplayer
+mode is two-sided (1v1 / 2v2 / 4v4 are two human teams of 1 / 2 / 4; co-op is
+humans on team 0 against an AI on team 1), so this is sufficient — players
+*within* a side are separated by `TUnit.owner_peer_id`.
+
+Two fields carry what `team` used to imply:
+
+- **`owner_peer_id`** — command authority. `_apply_command` rejects a networked
+  command whose issuing peer doesn't own the target unit.
+- **`ai_controlled`** — who drives movement each tick. In single-player this is
+  exactly the team 0 / team 1 split; in PvP a *human* carrier sits on team 1 and
+  must still run the player order state machine, so the `_move_friendly` /
+  `_move_enemy` dispatch keys off control, not side. The per-tick side ordering
+  (team 0 then team 1) is unchanged — it is observable, so it must not drift.
+
+**Friendly fire is off.** `_find_target_for_weapon` resolves `target_team` as
+the attacker's opposite side, so a unit can never acquire anything on its own
+side. This is existing behaviour, not an added rule, in both co-op and PvP.
+
+**Carriers.** `_carrier_ids` maps peer → carrier unit id; `_carrier_id` remains
+the *local* player's. `_carrier_for(u)` resolves a unit's own carrier for
+escort, RTB, docking and hangar anchoring — without it a teammate's bomber would
+escort and land on your deck. RTB rearm debits the **owner's** stores
+(`GameManager.consume_resources_for`).
+
 ### Enemy Capitals
 
 Loadouts mirror the matching player capital (see `WEAPONS_TABLE` lowercase keys `frigate / destroyer / cruiser / carrier / support_carrier`). Player-exclusive active abilities — Surge / Long Lance Salvo / Siege Mode — are not available to enemies.

@@ -47,7 +47,22 @@ const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 
 const INPUT_DELAY: int = 4          # ticks between submit and execution
 const STATE_HASH_INTERVAL: int = 30 # ticks between state-hash cross-checks
-const MAX_ADVANCES_PER_CALL: int = 8 # cap catch-up so try_advance can't freeze a frame
+# Catch-up cap. A client that falls behind must close the gap, but doing it in
+# one frame is a hitch, and at match scale a hitch is expensive: a contested
+# 4v4 tick costs ~23 ms, so a flat 8-tick burst is ~185 ms of frozen frame.
+# Worse, that frame's own input is then late, which can feed the next stall.
+#
+# So catch-up is bounded by WALL-CLOCK BUDGET first and tick count second: keep
+# stepping while the frame still has budget, up to a hard ceiling. The budget
+# adapts automatically to how heavy the sim actually is, which a fixed tick
+# count cannot.
+#
+# NOTE: this governs HOW MANY confirmed ticks are consumed per frame, never
+# WHETHER a tick runs — a tick still only advances once every peer has
+# reported. Pacing is local; the barrier decides correctness. Two clients
+# choosing different budgets stay in lockstep, they just render differently.
+const MAX_ADVANCES_PER_CALL: int = 8      # hard ceiling, budget permitting
+const CATCHUP_BUDGET_USEC: int = 8000     # ~8 ms of a 16.7 ms frame
 
 var active: bool = false
 var confirmed_tick: int = 0         # highest tick fully simulated
@@ -221,7 +236,14 @@ func drive(view) -> int:
 # ticks advanced this call (0 == stalled / waiting for players).
 func try_advance(view) -> int:
 	var advanced: int = 0
+	var started_usec: int = Time.get_ticks_usec()
 	while advanced < MAX_ADVANCES_PER_CALL:
+		# Spend at most CATCHUP_BUDGET_USEC per frame on catch-up. Always allow
+		# the FIRST tick through regardless — the sim must advance even when a
+		# single tick already blows the budget, or a heavy match would stop
+		# dead instead of merely running slow.
+		if advanced > 0 and Time.get_ticks_usec() - started_usec >= CATCHUP_BUDGET_USEC:
+			break
 		var next_tick: int = confirmed_tick + 1
 		if not _tick_complete(next_tick):
 			break  # stall — waiting on a peer's input for next_tick

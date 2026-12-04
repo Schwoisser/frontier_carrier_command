@@ -49,7 +49,7 @@ Selection is **single-unit** — there is no drag-rect, no shift-click multi-sel
 Top bar is 44 px tall, two rows. The wings panel starts at `y = 44` (directly below).
 
 - **Row 1**: mission type tag | PRIMARY target name + inline hull bar | context-button cluster (STRATEGIC · SHOP · DRYDOCK) | JUMP button | RESUPPLY panel
-- **Row 2**: carrier HULL bar | FUEL bar | AMMO (munitions) bar | ZOOM readout | TIME chip | (RESUPPLY panel spans both rows). Bars sourced from `GameManager.fuel` and `GameManager.munitions`. Rocket and torpedo stores are tracked but not surfaced in the top bar; they're consumed on RTB docking via `_consume_carrier_ammo_on_dock`.
+- **Row 2**: carrier HULL bar | FUEL bar | AMMO (munitions) bar | ZOOM readout | WARP chip (Carrier In-System Jump) | (RESUPPLY panel spans both rows). Bars sourced from `GameManager.fuel` and `GameManager.munitions`. Rocket and torpedo stores are tracked but not surfaced in the top bar; they're consumed on RTB docking via `_consume_carrier_ammo_on_dock`.
 
 The PRIMARY target tag (mission type → target name + inline hull bar) is shown only while a designated mission is live; in an ambient sector with no designated mission the slot is blank.
 
@@ -59,11 +59,41 @@ The PRIMARY target tag (mission type → target name + inline hull bar) is shown
 - **SHOP** (`_btn_shop`) — base-gated. Opens the loadout / shop / armory overlay. Enabled only when `_carrier_at_friendly_base()`; otherwise dims with a `DOCK AT BASE` hint.
 - **DRYDOCK** (`_btn_drydock`) — base-gated. Opens the hull-repair overlay. Same `DOCK AT BASE` gate / hint as SHOP.
 
+**WARP chip** (`_btn_insysjump`, row 2 beside the ZOOM readout) — the Carrier In-System Jump. Four states, each labelled so the chip alone says what the ability is doing: `WARP READY` (accent, charged), `PICK DEST` (accent, armed and waiting for the destination click), `CHANNELING Ns` (danger tint, windup running), `WARP Ns` (dim, cooling down). This chip replaced the removed TIME-acceleration control — see § Carrier In-System Jump.
+
 **JUMP button** (`_btn_jump`, in the 790–946 column). Enabled (accent) when the carrier is parked on a travel jump point (`_carrier_on_travel_jp() >= 0`), there's enough fuel (`GameManager.fuel >= JUMP_FUEL_COST = 0.10`), and travel is allowed (`_can_navigate()` — mission `active` or `resolved`). Label reads `[ JUMP ▶ ]  -10% FUEL` when ready; otherwise `LOW FUEL` (on a JP but fuel-starved) or `MOVE TO JUMP POINT` (not on a JP). Press to travel to the adjacent sector (departure FX + war tick — see § Jump Points & Friendly Base).
 
 **Abandoning a mission** has no dedicated button or exit node — you simply **JUMP out** of the sector via a normal travel jump point while a designated mission is still live (`_mission_state == "active"`). `_begin_jump` resolves it as a tactical withdrawal before the sector unloads: RECON banks its tiered partial (`outcome_tier = _nodes_done()`, "RECON BANKED"); every other mission takes the `_retreated` path — a non-success outcome with a 50%-kill consolation score, plus its `_settle_occupied_flip` for flip-suppressed missions. No debrief overlay (jumping forfeits it). Post-resolution sector-to-sector travel is the same JUMP, just with no live mission to abandon.
 
 - **RESUPPLY panel** — far right, danger-tint border, spans both rows (`_btn_resupply`, 320×44). See § Resupply.
+
+## Carrier In-System Jump
+
+The carrier's tactical redeploy, and the **replacement for the removed movement
+time-acceleration control** (which could not survive lockstep — every client has
+to advance the sim at the same rate). Constants and state live in
+`TacticalView.gd`; the full design rationale is `specs/multiplayer-plan.md` §4.
+
+| | |
+|---|---|
+| Arm | Click the WARP chip, or press **[J]**. **Esc** disarms. |
+| Commit | The next left-click on empty world space is the destination. Issued as the networked `CMD_CARRIER_JUMP` command, so it executes on the same sim tick on every client. |
+| Channel | `CARRIER_INSYS_JUMP_CHANNEL = 10 s`, **uninterruptible**. Taking fire neither pauses nor cancels it — **only the carrier's death does**. |
+| Reach | `CARRIER_INSYS_JUMP_RANGE = 7000 px`. A click past the ring is **clamped onto it**, not rejected. |
+| Cooldown | `CARRIER_INSYS_JUMP_COOLDOWN = 60 s`, per carrier. |
+| Resolution | The carrier **and every unit the same peer owns** (wings, escorts, docked craft) teleport together, preserving formation offsets. Offsets beyond `CARRIER_INSYS_JUMP_GATHER = 900 px` collapse onto that ring, so a far-flung wing arrives *with* the fleet rather than an equal distance from the destination. Velocity and trails are cleared. |
+
+**It is sim state, not UI state** — `TUnit.insys_jump_remaining` / `_cooldown` /
+`_dest` tick in whole `SIM_DT` steps from `_sim_step` and are folded into the
+lockstep state hash. Only the *armed* flag is local (each client arms its own
+ability; only the issued command crosses the wire).
+
+**Counterplay is the whole design.** The channel is telegraphed to everyone: a
+charge ring that contracts as the jump nears, plus a dashed vector to the
+destination, drawn for **every** channeling carrier — cyan for your own, danger
+red for an enemy's, subject to fog. The only counter is killing the carrier
+before the timer lands, which requires seeing it charge. While armed, the player
+also sees the reach envelope and a preview marker at the clamped destination.
 
 ## Overlays
 
@@ -159,6 +189,31 @@ In-mission feedback surfaces in three layers:
 War-tick chips fire whenever the war advances (`advance_war`, triggered by jump / drydock / periodic tick). Per-tick sector flips are buffered (`_wartick_pending_flips`) and flushed when `war_advanced` fires: up to `WARTICK_FLIP_CHIPS = 3` explicit per-sector flip chips, then a `+N MORE` rollup.
 
 WINCHESTER fires when `_wing_is_dry()` returns true for a wing (every hardpoint cannot fire); the wing auto-RTBs and the chip plus a red `WINCHESTER` label on the wing panel row are shown.
+
+## Multiplayer HUD
+
+Shown only while a networked match is live (`_mp_active()`); single-player draws
+none of it. One right-edge panel in the empty column above the minimap
+(`MP_PANEL_X = 1016`, `MP_PANEL_Y = 52`, width 256), so nothing existing is
+de-prioritised to make room.
+
+- **Header** — match mode (plus the AI difficulty in co-op) and the lockstep `confirmed_tick`.
+- **Player rows**, grouped with **your own side first**. Each row: a side stripe using the same three-way read the blips use (`C_FRIENDLY` yours / `C_ALLY` a teammate's / `C_ENEMY`), the player name with `(YOU)`, carrier hull (read from the live TUnit — the authoritative sim value), that player's own FUEL and AMMO micro-bars, live craft count, round-trip time where ENet can report it (the host sees every client; a client only sees the server — an unknown RTT simply drops off the row), and a `DESTROYED` tag once their carrier is gone.
+- **Net status line** distinguishes the two ways a networked match looks frozen — which otherwise both read as a hang:
+  - `WAITING FOR PLAYERS…` once the lockstep barrier has advanced zero ticks for `LOCKSTEP_STALL_FRAMES_WARN = 12` frames (~0.2 s). Transient.
+  - `<NAME> DISCONNECTED` / `CONNECTION LOST` — **sticky**, because v1 has no reconnect (`specs/multiplayer-plan.md` §8). Outranks the stall warning.
+
+**Side colours.** `_side_color(u)` resolves a blip against `_local_team`:
+`C_ENEMY` for the other side; within your own side, `C_FRIENDLY` for hulls you
+own and `C_ALLY` for a teammate's — so you can tell at a glance which bombers
+you can actually order. Single-player never produces the ally tint.
+
+**Order SFX is local-only.** Under lockstep every client replays every peer's
+commands, so the `wing_order` confirm and the in-system-jump tone are gated to
+the issuing player. Sim state is identical either way — only the speaker differs.
+
+**Co-op shared vision** needed no HUD work: `_visible_enemy_ids` is a per-*side*
+set every friendly sensor feeds, so teammates share detection by construction.
 
 ## Audio
 

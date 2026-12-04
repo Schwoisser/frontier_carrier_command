@@ -35,6 +35,8 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | `SectorMapGenerator` | Procedural sector map (syllable names, adjacency graph) |
 | `SaveManager` | JSON save/load (`user://save.json`) |
 | `SoundManager` | Procedural audio via `AudioStreamGenerator` — no audio files |
+| `NetManager` | ENet transport, lobby roster, team assignment, match seed (multiplayer) |
+| `LockstepEngine` | Deterministic lockstep tick barrier + command sync (multiplayer) |
 
 ## Scene / Script Map
 
@@ -47,8 +49,9 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | *(overlay)* | `LoadoutScreen.gd` | Hosted overlay — wing selection (DEPLOY/RESERVE/STANDBY), bay budget, UPGRADE tab; emits `closed(launched)` |
 | *(overlay)* | `DebriefScreen.gd` | Hosted overlay — mission debrief and war update; emits `dismissed` (refit/shop lives in LoadoutScreen) |
 | *(node)* | `WarMapDisplay.gd` | Reusable war map renderer (used by StrategicOverlay) |
+| `LobbyScreen.tscn` | `LobbyScreen.gd` | Multiplayer pre-match lobby — host/join, mode, co-op difficulty, ready handshake |
 
-> The old scene-chain screens (`BaseScreen`, `BriefingScreen`, `JumpTransition`) were **deleted** in the dead-flow cleanup — `GameManager.State` is now just `{ MENU, TACTICAL }`; loadout/shop/drydock/debrief are in-tactical overlays, and in-sector jumps use the `JUMP_FX_LIFE` TTL transient.
+> The old scene-chain screens (`BaseScreen`, `BriefingScreen`, `JumpTransition`) were **deleted** in the dead-flow cleanup — `GameManager.State` is now `{ MENU, TACTICAL, LOBBY }` (LOBBY is the multiplayer pre-match screen; a match loads the SAME `TACTICAL` scene, not a fork); loadout/shop/drydock/debrief are in-tactical overlays, and in-sector jumps use the `JUMP_FX_LIFE` TTL transient.
 
 ## Data Classes
 
@@ -69,9 +72,46 @@ Domain references are split into focused files under `docs/`. They are **not aut
 - `docs/wings-overview.md` — wing roster table, ordnance, loadout/reserve, shop, armory mechanics, wing orders
 - `docs/wing-abilities.md` — signature-behavior table + small-craft airframes (Scout … Stealth Fighter)
 - `docs/capital-wings.md` — player capitals (Frigate / Destroyer / Cruiser), captain system, capital armory
-- `docs/combat.md` — damage formula, hardpoint/firing-arc system, variants, projectiles, movement physics, fog of war, hazards
-- `docs/combat-units.md` — enemy capitals, player-carrier auto behaviors, enemy carrier-launched wings
+- `docs/combat.md` — damage formula, hardpoint/firing-arc system, variants, projectiles, movement physics, determinism (lockstep RNG), fog of war, hazards
+- `docs/combat-units.md` — team/ownership model, enemy capitals, player-carrier auto behaviors, enemy carrier-launched wings
 - `docs/tactical-ui.md` — pause, world dimensions, top-bar HUD, overlays, camera, selection, minimap, audio
 - `docs/rendering.md` — procedural draw rules, SVG-to-world mapping (`_svg_pt`), blip palette, FX
 - `docs/personas.md` — project-specific personas for `/persona` (RTS designer, combat/balance, AI, Godot engineer, radar HUD, FX)
+- `specs/multiplayer-plan.md` — multiplayer: deterministic lockstep, team/ownership model, carrier in-system jump, co-op AI, what is deliberately out of scope
 - @docs/conventions.md — Godot 4.6 / GDScript gotchas (always loaded)
+
+## Multiplayer
+
+Same-battle real-time multiplayer on the tactical layer — 1v1 / 2v2 / 4v4 /
+co-op-vs-AI, LAN / direct-IP. **`specs/multiplayer-plan.md` is the source of
+truth**; the short version for anyone touching the sim:
+
+- **Deterministic lockstep.** Only player *commands* cross the wire. Every
+  client runs the identical sim in tick-lock, so **any gameplay value derived
+  from unsynchronized state desyncs the match**. Never introduce a bare
+  `randf()` / `randi()` / `rng.randomize()` on a gameplay path — route it
+  through `SimRandom` with a key built from already-synchronized state (sim
+  tick, unit ids, the match seed). Cosmetic-only values may keep a local RNG if
+  they never feed a sim read.
+- **Everything that mutates sim state is a `CommandData`** routed through
+  `TacticalView.submit_command()` → `_apply_command()`. Camera, selection,
+  inspect and hover are local and stay direct in `_input`.
+- **The sim advances only in whole `SIM_DT = 1/30` steps** via `_sim_step()`.
+- **`_local_team` is rendering / fog / HUD only — the sim must never branch on
+  it.** Same for `_selected_id` and `cam_zoom`. This is the one determinism rule
+  the replay harness cannot check for you.
+- **`team` is binary** (two sides, the hostility axis); `owner_peer_id` is
+  command authority and `ai_controlled` picks the movement state machine.
+- **`team == 0` almost always means something more specific.** Before writing
+  it, decide which of the three you mean, because single-player can't tell them
+  apart but PvP can: `not u.ai_controlled` ("player-commanded" — every passive
+  ability gate), `_is_friendly_view(u)` ("on my side" — colour, hit-tests),
+  `_is_local_unit(u)` ("mine to command" — panels, hotkeys). Side-indexed sim
+  data is read through `_vis_set_for(team)` / `_last_known_for(team)`, never by
+  touching `_visible_enemy_ids` directly.
+- **Guards:** `tests/unit/TestDeterminism.gd` (replay the same seed + command
+  log twice, compare state hashes) and `tests/unit/TestLockstepEngine.gd`.
+  `tests/unit/TestMultiplayerSim.gd` guards the team-0-vs-ownership confusions
+  above. `tests/tools/MpSmoke.gd` is a manual single-player end-to-end run, and
+  `tests/tools/mp_match_test.sh <mode> <players>` launches a real N-process
+  ENet match and diffs every client's state-hash log against the host's.

@@ -58,6 +58,11 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 - **Gate the host's world input while an overlay is active, and have the overlay signal its own exit.**
   Why: without an early `if _overlay_active(): return` in the host's `_input` (plus suppressing camera pan), clicks and hotkeys leak through to the world behind the overlay. The hosted screen should emit an exit signal (e.g. `closed(launched)` / `dismissed`) that the host connects to `close_overlay`, rather than calling a global scene-swap (`Main.go_to`) — the host owns teardown and stays the single point that resumes the sim and tears down the `CanvasLayer`.
 
+### Autoload access
+
+- **Reference an autoload by its GLOBAL NAME (`NetManager.is_active()`), not by path (`get_node("/root/NetManager")`).**
+  Why: the path form throws `Can't use get_node() with absolute paths from outside the active scene tree` the moment the caller is detached — which the replay-determinism harness does deliberately, and which also happens during teardown. The global is resolved at parse time and always valid. `@onready var x = get_node_or_null("/root/Foo")` is fine (it only runs in-tree) and is the right shape when you genuinely need a null-guard for a build without the autoload.
+
 ## Signals (Godot 4 callable form)
 
 - **Use `obj.signal_name.connect(callable)`, not the legacy string form.**

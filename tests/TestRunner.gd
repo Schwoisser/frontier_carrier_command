@@ -36,11 +36,17 @@ func _ready() -> void:
 		load("res://tests/unit/TestBotCommander.gd").new(),
 		load("res://tests/unit/TestMigrationEvents.gd").new(),
 		load("res://tests/unit/TestMatchSetup.gd").new(),
-		load("res://tests/unit/TestMultiCarrierBattle.gd").new(),
 		load("res://tests/unit/TestStrategicConductor.gd").new(),
 		load("res://tests/unit/TestTacticalBotController.gd").new(),
-		load("res://tests/unit/TestCarrierJump.gd").new(),
+		load("res://tests/unit/TestDeterminism.gd").new(),
+		load("res://tests/unit/TestMultiplayerSim.gd").new(),
+		load("res://tests/unit/TestCampaignBattle.gd").new(),
 	]
+
+	# Suites that instantiate a scene (the replay-determinism harness) need to
+	# add_child onto the live tree; doing that from inside _ready fails with
+	# "parent node is busy setting up children". One frame of slack fixes it.
+	await get_tree().process_frame
 
 	print("\n========== FRONTIER CARRIER COMMAND — TEST RUN ==========")
 	var total_fail := 0

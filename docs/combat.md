@@ -175,11 +175,33 @@ There is **no unit-vs-unit separation** — units may overlap freely. Why: the r
 
 `velocity`, `accel`, `turn_rate` are mission-only state — not persisted in saves. `_launch_wing` zeroes `velocity` so a relaunched wing doesn't carry pre-dock momentum.
 
+## Determinism (lockstep)
+
+Combat resolution has **no unseeded randomness**. Every roll that used to call
+global `randf()` — the cannon hit gate, the damage roll, ACE crit, missile /
+torpedo evasion, PD-curtain intercept — now draws from `SimRandom`
+(`scripts/net/SimRandom.gd`), a pure function of an integer key built only from
+already-synchronized state: the sim tick, unit ids, the hardpoint index, the
+projectile id. Same key → same value on every client, every run.
+
+Rolls that would otherwise share a key tuple (the hit gate and the damage roll
+on the same shot) are separated by per-purpose salts (`_SALT_CANNON_HIT`,
+`_SALT_CANNON_DMG`, `_SALT_ACE_CRIT`, …) so they draw from independent streams
+instead of correlating.
+
+**The hit/miss gate stayed binary** rather than folding evasion into a damage
+multiplier (the plan's alternative). The miss is a visible tell — it draws an
+overshoot tracer — and damage-scaling would have deleted that feedback.
+
+`tests/unit/TestDeterminism.gd` is the regression guard; see
+`specs/multiplayer-plan.md` §3 for the full rules on what may and may not keep a
+local RNG (short version: cosmetic-only values that never feed a sim read).
+
 ## Fog of War
 
 Enemy units are hidden unless detected by a friendly unit within its `detect_range`.
 
-- `_update_visibility()` runs every frame and populates `_visible_enemy_ids: Dictionary`.
+- `_update_visibility()` runs every frame and populates **two per-side sets** in one pass: `_visible_enemy_ids` ("what team 0 sees of team 1") and `_visible_friendly_ids` (the mirror). They are indexed by *side*, not by client, and are identical on every peer — which is what makes it safe for the sim (targeting) and not just the view to read them. Rendering goes through `_vis_set_for(_local_team)` / `_fog_hidden(u)`, because a client on team 1 sees through the mirrored set. Co-op shared vision is free: every friendly sensor feeds the same per-side set.
 - Invisible enemies are excluded from: unit drawing, trails, minimap blips, right-click inspection, and friendly target acquisition.
 - Friendly `detect_range`: wings 500–1000 (Scout 1000, Stealth Fighter 800, others 500), carrier 280, escort target / transport 200, station 0.
 - Enemy `detect_range` controls AI aggro range, not player visibility — read from `ENEMY_STATS[6]`.

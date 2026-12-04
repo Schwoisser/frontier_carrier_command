@@ -74,7 +74,10 @@ func _ready() -> void:
 	m.target_sector_idx       = battle_idx
 	m.archetype               = 0   # MIXED_SCRAP
 	m.difficulty              = 5
-	m.threat_level            = 5
+	# MissionData.threat_level is a String label ("CLEAR" / "LOW" / … ), not a
+	# 1-5 int — it changed shape after this bench was written, which left the
+	# bench failing to parse and therefore silently unrunnable.
+	m.threat_level            = "SEVERE"
 	m.primary_objective       = "Bench"
 	m.secondary_objective     = "Bench"
 	m.generated_reason        = "Synthetic perf bench"
