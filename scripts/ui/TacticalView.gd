@@ -160,7 +160,7 @@ const DOCK_RANGE := 45.0
 const ENEMY_STATS := {
 	# defense = evasion (0–1). Bigger silhouette → lower value (easier to hit).
 	# Capital classes mirror player WING_STATS for the matching airframe — see
-	# docs/combat.md § Enemy Capitals (parity by class; asymmetry comes from
+	# docs/combat-units.md § Enemy Capitals (parity by class; asymmetry comes from
 	# captain perks / lack of player-only abilities, not stat tiers).
 	"carrier":         [ 14.0, 0.90, 0.05, 180.0,   0.0,  10.0,   8.0, 0.15 ],
 	"support_carrier": [ 17.6, 0.65, 0.10, 200.0,   0.0,  60.0,  14.0, 0.20 ],
@@ -891,7 +891,7 @@ const INSYS_JUMP_COOLDOWN_TICKS := int(INSYS_JUMP_COOLDOWN_SECONDS / SIM_DT) # 1
 # flank offset from the player cluster so it threatens the brawl.
 const CARRIER_STRIKE_REINFORCEMENT_TIMES: Array[float] = [45.0, 120.0]
 
-# STRIKE mission posture / escape mechanic. See docs/strategic-layer.md
+# STRIKE mission posture / escape mechanic. See docs/mission-types.md
 # § Mission Types #5.
 const STRIKE_WITHDRAW_SPEED_MUL  := 1.35  # runner is a real threat once it starts
 const STRIKE_ESCAPE_HULL         := 0.25  # kill window isn't razor-thin on the open map
@@ -5335,7 +5335,7 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 	# STRIKE-only posture pass — applies the MissionData.archetype roll to the
 	# primary target. Gated by mission_type so CARRIER_STRIKE (which shares this
 	# spawn helper) is unaffected. Posture state is stamped on the primary TUnit
-	# and read by _move_enemy / _capital_ai_step. See docs/strategic-layer.md
+	# and read by _move_enemy / _capital_ai_step. See docs/mission-types.md
 	# § Mission Types #5.
 	if _mission and _mission.mission_type == MissionData.MissionType.STRIKE \
 			and _primary_id in _units:
@@ -6184,7 +6184,7 @@ func _logistic_transport_escape(transport: TUnit) -> void:
 # escaped). `destroyed_real` is the count of NON-DECOY transports the player
 # actually killed — decoys (archetype 2) don't count toward the tally.
 #
-# Outcome tier ladder (also surfaced in docs/strategic-layer.md § Mission Types
+# Outcome tier ladder (also surfaced in docs/mission-types.md
 # #7 and consumed by _finish for score / debit / missions_succeeded):
 #   3 — every real transport destroyed → 2-tick debit, full score + 20% bonus
 #   2 — 2 real transports destroyed    → 1-tick debit, full score
@@ -8935,7 +8935,7 @@ func _check_mission() -> void:
 			# escaped (any transport reaching jump-out ends the mission, no
 			# matter how many are still on the board). Outcome tier is driven
 			# by how many non-decoy transports were destroyed; see
-			# docs/strategic-layer.md § Mission Types #7.
+			# docs/mission-types.md #7.
 			var live: int = 0
 			var destroyed_real: int = 0
 			for tid in _logistic_transport_ids:
@@ -13257,7 +13257,7 @@ func _closest_point_on_segment(a: Vector2, b: Vector2, p: Vector2) -> Vector2:
 # jump-out point further along the same enemy edge, escorted by a destroyer
 # and a pair of frigates.
 #
-# Tiered outcome (see docs/strategic-layer.md § Mission Types #7):
+# Tiered outcome (see docs/mission-types.md #7):
 # the mission ends as soon as every transport is gone (destroyed or escaped);
 # the count of destroyed non-decoy transports drives outcome_tier 0–3 and the
 # scaled production debit applied to the sector.

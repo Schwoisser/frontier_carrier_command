@@ -61,13 +61,17 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 
 ## Detail Docs
 
-Domain references are split into focused files under `docs/`. Read whichever matches the change you're making.
+Domain references are split into focused files under `docs/`. They are **not auto-loaded** — read whichever matches the change you're making before touching that area.
 
-- @docs/strategic-layer.md — sector map, war simulation, carrier progression, mission types, save format
-- @docs/wings-overview.md — wing roster table, ordnance, loadout/reserve, armory mechanics, order panel
-- @docs/wing-abilities.md — per-airframe lineage, hardpoints, signature abilities, captain system, capital armory
-- @docs/combat.md — enemy capital roster + carrier hangars, hardpoint/firing-arc system, movement physics, hazards, fog of war
-- @docs/tactical-ui.md — pause, world dimensions, top-bar HUD, camera controls, selection, minimap, audio
-- @docs/rendering.md — procedural draw rules, SVG-to-world mapping (`_svg_pt`), blip palette
-- @docs/conventions.md — Godot 4.6 / GDScript gotchas
-- @docs/personas.md — project-specific personas for `/persona` (RTS designer, combat/balance, AI, Godot engineer, radar HUD)
+- `docs/war-simulation.md` — sector map generation, fleets, production, migration, casualties/flip policy, how the war advances
+- `docs/mission-types.md` — the 12 mission types: generation, spawn layout, win/fail, outcome tiers
+- `docs/strategic-layer.md` — carrier progression, friendly base, save format + runtime-only state
+- `docs/wings-overview.md` — wing roster table, ordnance, loadout/reserve, shop, armory mechanics, wing orders
+- `docs/wing-abilities.md` — signature-behavior table + small-craft airframes (Scout … Stealth Fighter)
+- `docs/capital-wings.md` — player capitals (Frigate / Destroyer / Cruiser), captain system, capital armory
+- `docs/combat.md` — damage formula, hardpoint/firing-arc system, variants, projectiles, movement physics, fog of war, hazards
+- `docs/combat-units.md` — enemy capitals, player-carrier auto behaviors, enemy carrier-launched wings
+- `docs/tactical-ui.md` — pause, world dimensions, top-bar HUD, overlays, camera, selection, minimap, audio
+- `docs/rendering.md` — procedural draw rules, SVG-to-world mapping (`_svg_pt`), blip palette, FX
+- `docs/personas.md` — project-specific personas for `/persona` (RTS designer, combat/balance, AI, Godot engineer, radar HUD, FX)
+- @docs/conventions.md — Godot 4.6 / GDScript gotchas (always loaded)

@@ -86,6 +86,6 @@ strategic clock. **Full test suite green (no known failures).**
 
 ## Docs to update
 
-- [ ] `CLAUDE.md` + `docs/strategic-layer.md` describe "war ticks fire 1 per jump" —
+- [ ] `CLAUDE.md` + `docs/war-simulation.md` describe "war ticks fire 1 per jump" —
       now the war advances on the **real-time strategic clock**, not per jump. Update
       once the pacing is confirmed.

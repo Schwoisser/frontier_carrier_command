@@ -246,7 +246,7 @@ func _test_migration_capital_flow_to_contested() -> void:
 	# Donor has destroyers/cruisers but no frigates. The frigate pass sends nothing
 	# (none available), but the independent CAPITAL flow sends one capital — cheapest
 	# class first (destroyer before cruiser) — to the contested neighbour. See
-	# docs/strategic-layer.md § Migration → "Capital flow … contested neighbour (always)".
+	# docs/war-simulation.md § Migration → "Capital flow … contested neighbour (always)".
 	var w: Node = _new_war()
 	var donor := _new_sector(3, SectorData.SectorControl.FRIENDLY)
 	donor.friendly_fleet = {"frigates": 0, "destroyers": 2, "cruisers": 1, "support_carriers": 0, "carriers": 0}

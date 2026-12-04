@@ -130,7 +130,7 @@ Three columns:
 
 Perk slots come from `PilotData.perk_slots()` (1 below rank 4, 2 at rank 4+). A new pilot starts with 1 pick (constructor default). Additional picks are awarded on rank-up at ranks 3 and 5 via `gain_xp`. A pilot at rank 5 has 2 slots and 3 picks accumulated — the extra pick is wasted unless the system grows a third slot tier later. KIA pilots lose perks (the WingData reference goes null → `_des_pilot` returns null on load).
 
-For captain perks (capital wings), see `wing-abilities.md` § Captain System.
+For captain perks (capital wings), see `capital-wings.md` § Captain System.
 
 ## Wing Orders
 
