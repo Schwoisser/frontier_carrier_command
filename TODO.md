@@ -41,11 +41,22 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       team colours (`C_ALLY`), per-team fog, side-elimination win/lose. Wired via
       `StrategicConductor.build_battle_spec` → `TacticalView.begin_battle` →
       `_spawn_battle_fleets` (remote N-carrier spawn). Covered headlessly by
-      `TestCampaignBattle`; never seen in-app. Note it only triggers from
-      `_spawn_all` (first boot), not when a commander arrives mid-session.
+      `TestCampaignBattle`; never seen in-app. Triggers at first boot (`_spawn_all`)
+      AND mid-session via `TacticalView._sync_co_located_battle()` — after each
+      real-time strategic round (bot moved in) and at the end of `_load_sector`
+      (human travelled in). Arrivals join a running battle; with none running, a
+      battle starts only if both sides field a live commander carrier. Arrivals
+      drop in at their side's edge anchor, probed along Y to stay ≥ 900 px from
+      any carrier. Open: an arriving battle supersedes a live designated mission
+      (mission objectives pause, battle end resolves it) — confirm in play.
 - [ ] **Battle teardown when the human LEAVES a co-located sector.** The persistent
       hub assumes ONE carrier crossing sectors; multi-carrier battles are per-sector
       events. Tearing down other commanders' carriers on jump-out is **unimplemented**.
+      The teardown must also reset `_battle_roster` / `_battle_active` (today the
+      roster only grows for the life of the hub view, so a newcomer elsewhere joins
+      the old battle), and `_end_battle` reports the cumulative per-sector kill
+      ledgers — a second battle in the same sector would re-report the first's
+      kills. Spec §11.4 folds this into "human leaves a sector".
 - [ ] **State-hash exchange across 2 clients** — tactical `compute_state_hash` +
       strategic `StrategicConductor.compute_strategic_hash` at round boundaries.
 
@@ -60,8 +71,7 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       verification. (Test: TestTacticalBotController 15/15.)
 - [x] ~~**Carrier in-system jump.**~~ Remote implementation (Agent #6, WARP button,
       replaces time acceleration) kept; the local one was dropped in the merge.
-- [ ] **Unit test for the in-system jump.** Only `MpSmoke` exercises it; the local
-      `TestCarrierJump` was removed with the local implementation.
+- [x] ~~**Unit test for the in-system jump.**~~ `TestInsysJump` (63 asserts).
 - [x] ~~**Bot commanders can't jump.**~~ `TacticalBotController` now issues
       `CARRIER_JUMP` when the enemy centroid is ≥ `JUMP_MIN_DIST` (4000) away and the
       drive is charged, landing `JUMP_STANDOFF` (2500) short. Approach only — no
@@ -82,18 +92,24 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
 
 ## Open design question
 
-- [ ] **What is a multiplayer match?** The remote line made it a single tactical
-      battle with no campaign behind it (`specs/multiplayer-plan.md` §8); the
-      multi-commander plan wanted MP to be the shared campaign with bot fill.
-      Today: MP = skirmish, the strategic clock and bot commanders run only in SP.
+- [x] ~~**What is a multiplayer match?**~~ **Decided 2026-12-04: MP works like the
+      campaign** — the shared multi-commander campaign with bot fill, not a one-off
+      skirmish. Today's code still treats MP as a skirmish (`specs/multiplayer-plan.md`
+      §8; the strategic clock and bot commanders are gated on `not _mp_active()`).
+      Spec: `specs/multiplayer-plan.md` §11 (work packages in §11.7).
 
-- [ ] **Multiple humans in DIFFERENT sectors under one lockstep sim.** The real-time
-      clock makes the *strategic* layer one continuous lockstep sim, but *tactical*
-      combat is per-sector. Decide: do all clients simulate the whole world while
-      each renders only its own sector, or does the tactical sim run only for
-      co-located clusters? Currently unresolved.
+- [x] ~~**Multiple humans in DIFFERENT sectors under one lockstep sim.**~~ Decided
+      2026-12-04: every client simulates every *live* sector (one with a human in it)
+      and renders its own; host-streamed sectors rejected. Spec §11.1–11.2.
+- [ ] **Campaign-MP open decisions** (spec §11.8): keep skirmish as a lobby mode?
+      host save in the first cut? late join / reconnect? real desync resync?
 
 ## Known issues / cleanup
+
+- [ ] **Battle-end tests write the real save.** `TestCampaignBattle`'s battle-end
+      cases reach `SaveManager.save_game()`, which writes `user://save.json` — a
+      test run can overwrite a live campaign save. Point SaveManager at a test path
+      under the runner.
 
 - [x] ~~**Pre-existing test failure:** `TestCampaignProduction._test_migration_only_frigates`.~~
       Resolved: it was a **stale test** asserting pre-capital-flow behavior, not a code

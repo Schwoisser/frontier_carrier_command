@@ -749,6 +749,10 @@ var _local_carrier_lost: bool = false
 # Null / false in every other flow. Runtime-only; not persisted.
 var _battle_roster = null   # BattleSpec — untyped for cold-boot class-cache safety
 var _battle_active := false
+# Mid-session arrival placement (_arrival_spawn_pos): minimum gap from any live
+# carrier, and how many edge-corridor slots to probe before falling back.
+const ARRIVAL_CLEARANCE: float = 900.0
+const ARRIVAL_PROBE_STEPS: int = 9
 
 # ── Multiplayer HUD state (Agent #8) ──────────────────────────────────────
 # Consecutive frames the lockstep barrier advanced ZERO ticks. The barrier
@@ -1687,6 +1691,8 @@ func _sim_step() -> void:
 	if not _mp_active() and not _overlay_active() \
 			and _sim_tick % StrategicConductor.STRATEGIC_TICK_INTERVAL == 0:
 		StrategicConductor.advance_strategic_round(1, "realtime")
+		# A bot commander may have just moved into the human's sector.
+		_sync_co_located_battle()
 
 	# Bot-commander decision pass (M4). Runs BEFORE the movement loops so the
 	# orders/launches a bot issues this tick take effect this tick. Commands are
@@ -4946,6 +4952,8 @@ func _load_sector(dest_idx: int) -> void:
 	spawn_jump_fx(_units[_carrier_id].position, "arrival")
 	_mission_state = "active"
 	_mission_time = 0.0
+	# The destination may already hold another commander's carrier.
+	_sync_co_located_battle()
 	# Re-select first airborne wing.
 	_selected_id = -1
 	for u: TUnit in _units.values():
@@ -5501,11 +5509,7 @@ func _spawn_battle_fleets() -> void:
 				_carrier_id = int(_carrier_ids[pid])
 				local_set = true
 			continue
-		var ps: PlayerState = GameManager.player(pid)
-		for wd_reset: WingData in ps.wings:
-			wd_reset.mission_iron_gut_used = false
-		var carrier := _spawn_match_carrier(pid, int(cs.team), ps)
-		_spawn_match_wings(pid, int(cs.team), ps, carrier)
+		var carrier := _spawn_battle_commander(cs, _carrier_spawn_anchor(int(cs.team), pid))
 		if bool(cs.is_local_human) and not local_set:
 			_carrier_id = carrier.id
 			local_set = true
@@ -5516,6 +5520,20 @@ func _spawn_battle_fleets() -> void:
 			if _carrier_ids.has(pid):
 				_carrier_id = int(_carrier_ids[pid])
 				break
+
+
+# Mint one commander's carrier at `at` plus its wing roster. The carrier is placed
+# BEFORE the wings so they form up around it. Shared by the first-boot spawn and
+# the mid-session arrival path so both build an identical fleet.
+func _spawn_battle_commander(cs, at: Vector2) -> TUnit:
+	var pid: int = int(cs.owner_id)
+	var ps: PlayerState = GameManager.player(pid)
+	for wd_reset: WingData in ps.wings:
+		wd_reset.mission_iron_gut_used = false
+	var carrier := _spawn_match_carrier(pid, int(cs.team), ps)
+	carrier.position = at
+	_spawn_match_wings(pid, int(cs.team), ps, carrier)
+	return carrier
 
 
 # Strategic → tactical handoff (frozen contract, BattleSpec.gd). Stores the
@@ -5540,6 +5558,118 @@ func _maybe_begin_co_located_battle() -> void:
 	var spec = StrategicConductor.build_battle_spec(int(GameManager.current_sector_idx))
 	if spec != null:
 		begin_battle(spec)
+
+
+# Mid-session co-location (the first-boot path above only runs from _spawn_all).
+# Called after every strategic round (a bot commander may have moved into the
+# human's sector) and after the human's own travel jump (the destination may
+# already hold a commander). An ARRIVAL is a commander the conductor places here
+# whose carrier has never been on this map (no _carrier_ids entry) — so calling
+# this twice, or every round while the cluster persists, never double-spawns.
+# Arrivals join a running battle; with no battle running, a new one starts only
+# when both sides would field a live commander carrier (an ally passing through
+# alone does not trigger a one-sided instant "victory"). Pure function of the
+# synchronized commander registry + sim state. Inert in a networked match.
+func _sync_co_located_battle() -> void:
+	if _mp_active():
+		return
+	var spec = StrategicConductor.build_battle_spec(int(GameManager.current_sector_idx))
+	if spec == null:
+		return
+	var arrivals: Array = []
+	for cs in spec.commanders:
+		if not _carrier_ids.has(int(cs.owner_id)) \
+				and GameManager.player(int(cs.owner_id)).carrier_hull_pct > 0.0:
+			arrivals.append(cs)
+	if arrivals.is_empty():
+		return
+	var starting: bool = not _battle_active
+	if starting:
+		# The battle terminator only runs while _mission_state is "active"; in the
+		# 2.8 s success/failure banner window, wait — the next round retries.
+		if _mission_state != "active" and _mission_state != "resolved":
+			return
+		if not (_battle_side_live(spec, 0, arrivals) and _battle_side_live(spec, 1, arrivals)):
+			return
+	_merge_battle_roster(spec, arrivals)
+	begin_battle(spec)
+	if starting:
+		_mission_state = "active"
+		_local_carrier_lost = false
+	for cs in arrivals:
+		var at: Vector2 = _arrival_spawn_pos(int(cs.team), int(cs.owner_id))
+		_spawn_battle_commander(cs, at)
+		spawn_jump_fx(at, "arrival")
+		_notif("%s JUMPED IN" % String(cs.display_name), 4.0)
+
+
+# Does `team` field a live commander carrier — one already on the map with hull,
+# or an arrival about to spawn (arrivals are pre-filtered to hull > 0)?
+func _battle_side_live(spec, team: int, arrivals: Array) -> bool:
+	for cs in spec.commanders:
+		if int(cs.team) != team:
+			continue
+		if arrivals.has(cs):
+			return true
+		var c: TUnit = _units.get(int(_carrier_ids.get(int(cs.owner_id), -1))) as TUnit
+		if c != null and c.hull > 0.0:
+			return true
+	return false
+
+
+# Rewrite spec.commanders so roster SLOTS never move: _peer_wing_offset is the
+# commander's index in the roster, and wings already on the map carry the offset
+# they were minted with. Existing roster entries keep their slot (refreshed from
+# the new spec when the commander is still here, so the at-entry resources the
+# writeback reports are current); with no roster yet, the commanders already on
+# the map (the local human, minted at slot 0) go first. Arrivals append last.
+func _merge_battle_roster(spec, arrivals: Array) -> void:
+	var fresh: Dictionary = {}   # owner_id -> CommanderSpec from the new spec
+	for cs in spec.commanders:
+		fresh[int(cs.owner_id)] = cs
+	var merged: Array = []
+	var seen: Dictionary = {}
+	if _battle_roster != null:
+		for old in _battle_roster.commanders:
+			var oid: int = int(old.owner_id)
+			merged.append(fresh.get(oid, old))
+			seen[oid] = true
+	else:
+		for cs in spec.commanders:
+			if _carrier_ids.has(int(cs.owner_id)):
+				merged.append(cs)
+				seen[int(cs.owner_id)] = true
+	for cs in arrivals:
+		if not seen.has(int(cs.owner_id)):
+			merged.append(cs)
+			seen[int(cs.owner_id)] = true
+	spec.commanders = merged
+
+
+# Where a mid-session arrival drops in: its side's deployment anchor (team 0 on
+# the left edge corridor, team 1 on the right, slot-spread down Y), walked along
+# the edge in ARRIVAL_CLEARANCE steps — 0, +1, -1, +2, -2 … — until no carrier
+# (commander or NPC) is within ARRIVAL_CLEARANCE. Pure function of unit
+# positions and the roster, so identical on every client; no RNG.
+func _arrival_spawn_pos(team: int, pid: int) -> Vector2:
+	var base: Vector2 = _carrier_spawn_anchor(team, pid)
+	var margin: float = WORLD_H * 0.1
+	for k in ARRIVAL_PROBE_STEPS:
+		var ring: int = ceili(float(k) / 2.0)
+		var dir: float = 1.0 if k % 2 == 1 else -1.0
+		var y: float = clampf(base.y + dir * float(ring) * ARRIVAL_CLEARANCE,
+			margin, WORLD_H - margin)
+		var cand := Vector2(base.x, y)
+		if _clear_of_carriers(cand, ARRIVAL_CLEARANCE):
+			return cand
+	return base
+
+
+func _clear_of_carriers(pos: Vector2, radius: float) -> bool:
+	for u: TUnit in _units.values():
+		if u.is_carrier and u.hull > 0.0 and u.position.distance_to(pos) < radius:
+			return false
+	return true
 
 
 func _spawn_wings() -> void:

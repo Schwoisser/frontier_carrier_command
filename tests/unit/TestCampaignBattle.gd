@@ -15,7 +15,12 @@ extends "res://tests/TestBase.gd"
 #   4. side elimination ends the battle (local human dying alone does not),
 #   5. the CommanderOutcome reports survival and roster-relative wing indices,
 #   6. a bot carrier far from the enemy starts the in-system jump (WARP) through
-#      the real _apply_command path.
+#      the real _apply_command path,
+#   7. MID-SESSION ARRIVAL (_sync_co_located_battle): a commander moving into the
+#      human's sector after boot spawns into the running map — right owner/team,
+#      existing units untouched, clear of other carriers, idempotent, joins a
+#      running battle without moving roster slots, ends by side elimination, and
+#      fires from both the strategic clock and the human's own travel jump.
 
 const TacticalScene = preload("res://scenes/TacticalView.tscn")
 const BattleSpecScript = preload("res://scripts/net/BattleSpec.gd")
@@ -36,6 +41,13 @@ func run() -> void:
 	_test_side_elimination_ends_battle()
 	_test_commander_outcome()
 	_test_bot_carrier_warps_toward_far_enemy()
+	_test_arrival_spawns_into_running_map()
+	_test_arrival_twice_does_not_duplicate()
+	_test_lone_ally_arrival_does_not_start_battle()
+	_test_arrival_joins_active_battle()
+	_test_arrival_battle_ends_on_elimination()
+	_test_arrival_via_strategic_clock()
+	_test_arrival_via_travel_jump()
 
 
 func _seats() -> Array:
@@ -172,4 +184,178 @@ func _test_bot_carrier_warps_toward_far_enemy() -> void:
 		v.sim_step_once()
 	ok("bot foe carrier is channeling a jump", foe.insys_jump_remaining > 0.0)
 	ok("bot foe jumps toward the enemy side", foe.insys_jump_dest.x < foe.position.x)
+	_unmount(v)
+
+
+# ── Mid-session arrival ─────────────────────────────────────────────────────
+
+# Mount with NO pre-set roster: the human boots alone (bots start in other
+# sectors), exactly the state a mid-session arrival interrupts.
+func _mount_solo() -> Node:
+	GameManager.local_peer_id = HUMAN
+	GameManager.start_multi_commander_campaign(18, 4242, _seats())
+	var v: Node = TacticalScene.instantiate()
+	v.set_process(false)
+	(Engine.get_main_loop() as SceneTree).root.add_child(v)
+	return v
+
+
+func _move_to_human(pid: int) -> void:
+	GameManager.player(pid).current_sector_idx = int(GameManager.current_sector_idx)
+
+
+func _snapshot_ids(v: Node) -> Dictionary:
+	var out: Dictionary = {}
+	for id: int in v._units:
+		out[id] = v._units[id].position
+	return out
+
+
+func _count_carriers_of(v: Node, pid: int) -> int:
+	var n: int = 0
+	for u in v._units.values():
+		if u.is_carrier and u.owner_peer_id == pid:
+			n += 1
+	return n
+
+
+func _test_arrival_spawns_into_running_map() -> void:
+	var v := _mount_solo()
+	ok("precondition: boot was not a battle", not v._battle_active)
+	ok("precondition: foe not on the map", not v._carrier_ids.has(BOT_FOE))
+	var before: Dictionary = _snapshot_ids(v)
+	var human_carrier: int = v._carrier_id
+	_move_to_human(BOT_FOE)
+	v._sync_co_located_battle()
+	ok("arrival starts the battle", v._battle_active)
+	ok("arrival carrier spawned", v._carrier_ids.has(BOT_FOE))
+	var foe = v._units[v._carrier_ids[BOT_FOE]]
+	eq("arrival owner", int(foe.owner_peer_id), BOT_FOE)
+	eq("arrival team", int(foe.team), 1)
+	var foe_wings: int = 0
+	for u in v._units.values():
+		if u.is_wing and u.owner_peer_id == BOT_FOE:
+			foe_wings += 1
+			if u.team != 1:
+				ok("arrival wing on team 1", false)
+	ok("arrival wings spawned", foe_wings > 0)
+	var untouched := true
+	for id: int in before:
+		if not v._units.has(id) or v._units[id].position != before[id]:
+			untouched = false
+	ok("existing units untouched", untouched)
+	eq("local carrier unchanged", v._carrier_id, human_carrier)
+	eq("human keeps roster slot 0", v._peer_wing_offset(HUMAN), 0)
+	var clear := true
+	for u in v._units.values():
+		if u.is_carrier and u.id != foe.id and u.hull > 0.0 \
+				and u.position.distance_to(foe.position) < v.ARRIVAL_CLEARANCE:
+			clear = false
+	ok("arrival clear of other carriers", clear)
+	ok("foe is a bot owner now", v._bot_owner_ids().has(BOT_FOE))
+	_unmount(v)
+
+
+func _test_arrival_twice_does_not_duplicate() -> void:
+	var v := _mount_solo()
+	_move_to_human(BOT_FOE)
+	v._sync_co_located_battle()
+	var n_units: int = v._units.size()
+	var roster_size: int = v._battle_roster.commanders.size()
+	v._sync_co_located_battle()
+	eq("one foe carrier", _count_carriers_of(v, BOT_FOE), 1)
+	eq("no units added on repeat", v._units.size(), n_units)
+	eq("roster unchanged on repeat", v._battle_roster.commanders.size(), roster_size)
+	_unmount(v)
+
+
+func _test_lone_ally_arrival_does_not_start_battle() -> void:
+	var v := _mount_solo()
+	var n_units: int = v._units.size()
+	_move_to_human(BOT_ALLY)
+	v._sync_co_located_battle()
+	ok("same-side arrival alone is no battle", not v._battle_active)
+	eq("same-side arrival alone spawns nothing", v._units.size(), n_units)
+	# An enemy turning up later starts the battle and brings the waiting ally in.
+	_move_to_human(BOT_FOE)
+	v._sync_co_located_battle()
+	ok("battle once both sides are here", v._battle_active)
+	eq("one ally carrier", _count_carriers_of(v, BOT_ALLY), 1)
+	eq("one foe carrier", _count_carriers_of(v, BOT_FOE), 1)
+	_unmount(v)
+
+
+func _test_arrival_joins_active_battle() -> void:
+	var v := _mount_solo()
+	_move_to_human(BOT_FOE)
+	v._sync_co_located_battle()
+	var foe_offset: int = v._peer_wing_offset(BOT_FOE)
+	var foe_carrier: int = int(v._carrier_ids[BOT_FOE])
+	_move_to_human(BOT_ALLY)
+	v._sync_co_located_battle()
+	ok("battle still active", v._battle_active)
+	eq("ally joined", _count_carriers_of(v, BOT_ALLY), 1)
+	eq("ally on team 0", int(v._units[v._carrier_ids[BOT_ALLY]].team), 0)
+	eq("foe roster slot did not move", v._peer_wing_offset(BOT_FOE), foe_offset)
+	eq("foe carrier untouched", int(v._carrier_ids[BOT_FOE]), foe_carrier)
+	var foe_idx: Dictionary = {}
+	var overlap := false
+	for u in v._units.values():
+		if u.is_wing and u.owner_peer_id == BOT_FOE:
+			foe_idx[u.wing_idx] = true
+	for u in v._units.values():
+		if u.is_wing and u.owner_peer_id == BOT_ALLY and foe_idx.has(u.wing_idx):
+			overlap = true
+	ok("joiner wing_idx disjoint from foe", not overlap)
+	_unmount(v)
+
+
+func _test_arrival_battle_ends_on_elimination() -> void:
+	var v := _mount_solo()
+	_move_to_human(BOT_FOE)
+	v._sync_co_located_battle()
+	v._units[v._carrier_ids[BOT_FOE]].hull = 0.0
+	for i in 5:
+		v.sim_step_once()
+	ok("arrival battle ended", not v._battle_active)
+	eq("local side won", v._mission_state, "success")
+	ok("result written back to the foe commander",
+		GameManager.player(BOT_FOE).carrier_hull_pct <= 0.0)
+	# The beaten foe is still in the sector — it must not re-spawn.
+	v._sync_co_located_battle()
+	eq("dead foe not re-spawned", _count_carriers_of(v, BOT_FOE), 1)
+	ok("no second battle from the dead foe", not v._battle_active)
+	_unmount(v)
+
+
+func _test_arrival_via_strategic_clock() -> void:
+	var v := _mount_solo()
+	_move_to_human(BOT_FOE)
+	var interval: int = StrategicConductor.STRATEGIC_TICK_INTERVAL
+	while v._sim_tick < interval - 1:
+		v.sim_step_once()
+	ok("nothing before the strategic round", not v._carrier_ids.has(BOT_FOE))
+	v.sim_step_once()
+	ok("strategic round spawns the arrival", v._carrier_ids.has(BOT_FOE))
+	ok("strategic round starts the battle", v._battle_active)
+	_unmount(v)
+
+
+func _test_arrival_via_travel_jump() -> void:
+	var v := _mount_solo()
+	var here: int = int(GameManager.current_sector_idx)
+	var dest: int = -1
+	for nb: int in WarStateManager.sectors[here].adjacent_indices:
+		if GameManager.commanders_in_sector(nb).is_empty():
+			dest = nb
+			break
+	ok("precondition: an empty neighbour exists", dest >= 0)
+	if dest < 0:
+		_unmount(v)
+		return
+	GameManager.player(BOT_FOE).current_sector_idx = dest
+	v._load_sector(dest)
+	ok("travel into an occupied sector spawns its commander", v._carrier_ids.has(BOT_FOE))
+	ok("travel into an occupied sector starts the battle", v._battle_active)
+	eq("battle is for the destination", int(v._battle_roster.sector_idx), dest)
 	_unmount(v)
