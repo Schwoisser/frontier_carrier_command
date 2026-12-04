@@ -4888,7 +4888,7 @@ func _load_sector(dest_idx: int) -> void:
 	var origin_idx: int = _current_sector_idx
 
 	# Part 4 kill-boundary: kills now STREAM during play (_flush_pending_kills via
-	# the _process timer), so the departing sector has already been decremented as
+	# _war_flush_timer in _sim_step), so the departing sector has already been decremented as
 	# capitals died. Flush any residual un-flushed deltas here, then advance the
 	# war with EMPTY kill dicts — re-passing the cumulative _enemy/_friendly_killed
 	# tallies would double-subtract already-streamed kills.

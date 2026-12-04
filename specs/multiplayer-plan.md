@@ -328,7 +328,7 @@ every client on the same tick.
 | Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command. Repair costs war ticks, which is a shared resource, so it must be synced. |
 | Space pause | Stays inert in a match: one player pausing would freeze everyone. |
 | Resupply transport | Per carrier, not one shared `_transport_id`. |
-| Kill streaming | `_flush_pending_kills` is driven from a `_process` timer (see the comment in `_load_sector`). It must move onto the sim tick, because in v2 it mutates shared war state. |
+| Kill streaming | Already on the sim tick (`_war_flush_timer` inside `_sim_step`). In v2 every live instance flushes into the shared war state, which stays deterministic because instances step in sector order (§11.3). |
 
 ### 11.6 Performance budget
 
