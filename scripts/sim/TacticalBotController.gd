@@ -27,8 +27,10 @@ extends RefCounted
 #   1. SET_ORDER ATTACK on each airborne owned wing leader (drive them onto the
 #      nearest enemy capital via the existing team-relative ATTACK AI),
 #   2. LAUNCH_WING for each ready docked reserve wing leader,
-#   3. a coarse carrier ADD_WAYPOINT toward the enemy cluster centroid.
-# It does NOT yet drive per-wing strike-target micro, evasion, retreat, jump, or
+#   3. a coarse carrier ADD_WAYPOINT toward the enemy cluster centroid,
+#   4. CARRIER_JUMP (in-system warp) toward the enemy when it is far away and
+#      the drive is charged — the same command the WARP button submits.
+# It does NOT yet drive per-wing strike-target micro, evasion, retreat jumps, or
 # the full team-agnostic _move_wing dispatch — those are the rest of M4.
 
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
@@ -49,6 +51,19 @@ const _SALT_BOT: int = 0x70B0_7C71      # arbitrary fixed salt for key namespaci
 # waypoint when the carrier has none queued, so the bot doesn't spam a growing
 # waypoint list every cadence tick.
 const CARRIER_ENGAGE_STANDOFF: float = 900.0   # park this far short of the centroid
+
+# In-system jump (WARP). The bot jumps only when the fight is far enough away that
+# flying there would take a long time, and arrives JUMP_STANDOFF short of the
+# enemy centroid — outside the brawl, so the waypoint above closes the rest and
+# the wings riding along (they gather within CARRIER_INSYS_JUMP_GATHER) don't
+# rematerialise inside enemy flak.
+const JUMP_MIN_DIST: float = 4000.0
+const JUMP_STANDOFF: float = 2500.0
+# Mirrors TacticalView.CARRIER_INSYS_JUMP_RANGE (TacticalView is a scene script,
+# not importable here). TestTacticalBotController asserts the two stay equal.
+# TacticalView clamps the destination anyway; mirroring it keeps the bot from
+# relying on that clamp to pick a sensible point.
+const JUMP_RANGE: float = 7000.0
 
 
 # Returns true on the cadence ticks a bot should re-decide. Gated purely on the
@@ -140,7 +155,31 @@ static func _decide_for_carrier(all_units: Array, carrier, owner_id: int,
 				dest = carrier.position + to_c.normalized() * (dist - CARRIER_ENGAGE_STANDOFF)
 			out.append(CommandDataScript.add_waypoint(carrier.id, dest))
 
+	# 3) In-system jump toward the enemy when it is far and the drive is ready.
+	var jump = _jump_command(all_units, carrier, enemy_team)
+	if jump != null:
+		out.append(jump)
+
 	return out
+
+
+# CARRIER_JUMP toward the enemy centroid, or null. Reads only sim state (the
+# carrier's channel/cooldown timers and live enemy positions), so every lockstep
+# peer emits the same command on the same tick. _begin_insys_jump rejects a jump
+# that is channeling or cooling down; checking here too keeps the bot from
+# re-issuing a dead command every cadence tick.
+static func _jump_command(all_units: Array, carrier, enemy_team: int):
+	if carrier.insys_jump_remaining > 0.0 or carrier.insys_jump_cooldown > 0.0:
+		return null
+	var centroid: Vector2 = _enemy_centroid(all_units, enemy_team)
+	if centroid == Vector2.INF:
+		return null
+	var to_c: Vector2 = centroid - carrier.position
+	var dist: float = to_c.length()
+	if dist < JUMP_MIN_DIST:
+		return null
+	var hop: float = minf(dist - JUMP_STANDOFF, JUMP_RANGE)
+	return CommandDataScript.carrier_jump(carrier.id, carrier.position + to_c / dist * hop)
 
 
 # ── Canonical-state helpers (fog-free, deterministic) ───────────────────────

@@ -12,7 +12,9 @@ extends "res://tests/TestBase.gd"
 #   3. an airborne bot wing with an enemy on the board emits SET_ORDER ATTACK,
 #   4. the carrier gets an ADD_WAYPOINT toward the enemy centroid,
 #   5. no bot owners → empty command list (SP no-op),
-#   6. the cadence gate is deterministic on the sim tick.
+#   6. the cadence gate is deterministic on the sim tick,
+#   7. CARRIER_JUMP toward a far enemy when the drive is ready (not while
+#      channeling / cooling down / already close).
 
 const Controller = preload("res://scripts/sim/TacticalBotController.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
@@ -36,6 +38,8 @@ class FakeUnit:
 	var order: int = 0          # WingOrder.ESCORT == 0
 	var dock_timer: float = 0.0
 	var waypoints: Array = []
+	var insys_jump_remaining: float = -1.0
+	var insys_jump_cooldown: float = 0.0
 
 
 func _carrier(id: int, owner: int, team: int, pos: Vector2) -> FakeUnit:
@@ -85,6 +89,10 @@ func run() -> void:
 	_test_no_enemy_holds_wings()
 	_test_cadence_gate_deterministic()
 	_test_not_ready_reserve_does_not_launch()
+	_test_far_enemy_triggers_jump()
+	_test_no_jump_while_channeling_or_cooling()
+	_test_no_jump_when_close()
+	_test_jump_range_mirrors_tactical_view()
 
 
 func _build_world() -> Array:
@@ -203,3 +211,46 @@ func _test_not_ready_reserve_does_not_launch() -> void:
 		if c.kind == CommandDataScript.Kind.LAUNCH_WING:
 			launched = true
 	ok("reserve with a rearming craft does NOT launch", not launched)
+
+
+func _jump_cmd(cmds: Array):
+	for c in cmds:
+		if c.kind == CommandDataScript.Kind.CARRIER_JUMP:
+			return c
+	return null
+
+
+func _test_far_enemy_triggers_jump() -> void:
+	# Enemy 7000 away, drive charged → jump toward it, stopping JUMP_STANDOFF short.
+	var cmds := _decide(_build_world())
+	var j = _jump_cmd(cmds)
+	ok("far enemy + ready drive → CARRIER_JUMP", j != null)
+	if j != null:
+		eq("jump is issued for the bot carrier", j.unit_id, 1)
+		ok("jump lands JUMP_STANDOFF short of the enemy",
+			absf(j.v0.x - (8000.0 - Controller.JUMP_STANDOFF)) < 0.01 and absf(j.v0.y - 1000.0) < 0.01)
+	# Very far enemy → hop capped at the jump range.
+	var units: Array = [_carrier(1, 5000, 0, Vector2(0, 1000)), _enemy(9, 1, Vector2(20000, 1000))]
+	var far = _jump_cmd(Controller.decide(units, [5000], 30, 12345, _nearest_stub(units)))
+	ok("hop is capped at JUMP_RANGE", far != null and absf(far.v0.x - Controller.JUMP_RANGE) < 0.01)
+
+
+func _test_no_jump_while_channeling_or_cooling() -> void:
+	var units := _build_world()
+	units[0].insys_jump_remaining = 4.0
+	ok("no jump while channeling", _jump_cmd(_decide(units)) == null)
+	units[0].insys_jump_remaining = -1.0
+	units[0].insys_jump_cooldown = 20.0
+	ok("no jump while cooling down", _jump_cmd(_decide(units)) == null)
+
+
+func _test_no_jump_when_close() -> void:
+	var units: Array = [_carrier(1, 5000, 0, Vector2(1000, 1000)), _enemy(9, 1, Vector2(3000, 1000))]
+	var cmds: Array = Controller.decide(units, [5000], 30, 12345, _nearest_stub(units))
+	ok("enemy within JUMP_MIN_DIST → no jump", _jump_cmd(cmds) == null)
+
+
+func _test_jump_range_mirrors_tactical_view() -> void:
+	var tv = load("res://scripts/ui/TacticalView.gd")
+	eq("JUMP_RANGE mirrors TacticalView.CARRIER_INSYS_JUMP_RANGE",
+		Controller.JUMP_RANGE, tv.CARRIER_INSYS_JUMP_RANGE)

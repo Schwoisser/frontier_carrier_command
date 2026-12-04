@@ -62,8 +62,11 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       replaces time acceleration) kept; the local one was dropped in the merge.
 - [ ] **Unit test for the in-system jump.** Only `MpSmoke` exercises it; the local
       `TestCarrierJump` was removed with the local implementation.
-- [ ] **Bot commanders can't jump.** `TacticalBotController` never issues
-      `CARRIER_JUMP`; the remote jump has no bot path yet.
+- [x] ~~**Bot commanders can't jump.**~~ `TacticalBotController` now issues
+      `CARRIER_JUMP` when the enemy centroid is ≥ `JUMP_MIN_DIST` (4000) away and the
+      drive is charged, landing `JUMP_STANDOFF` (2500) short. Approach only — no
+      retreat jump yet. Thresholds are first guesses; tune live. The co-op AI
+      opponent (remote, MP) is a separate path and still doesn't jump.
 - [ ] **AbstractCombat balance parity.** Tune so off-screen outcomes ≈ tactical
       outcomes for the same matchup, or the campaign tilts by whether a human was
       present. `scripts/net/AbstractCombat.gd` tuning constants are first-pass guesses.

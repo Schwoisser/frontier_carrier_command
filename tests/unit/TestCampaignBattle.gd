@@ -13,7 +13,9 @@ extends "res://tests/TestBase.gd"
 #      their OWN roster via _wing_data_for,
 #   3. bot owners come from the roster (humans excluded),
 #   4. side elimination ends the battle (local human dying alone does not),
-#   5. the CommanderOutcome reports survival and roster-relative wing indices.
+#   5. the CommanderOutcome reports survival and roster-relative wing indices,
+#   6. a bot carrier far from the enemy starts the in-system jump (WARP) through
+#      the real _apply_command path.
 
 const TacticalScene = preload("res://scenes/TacticalView.tscn")
 const BattleSpecScript = preload("res://scripts/net/BattleSpec.gd")
@@ -33,6 +35,7 @@ func run() -> void:
 	_test_bot_owners_come_from_roster()
 	_test_side_elimination_ends_battle()
 	_test_commander_outcome()
+	_test_bot_carrier_warps_toward_far_enemy()
 
 
 func _seats() -> Array:
@@ -153,4 +156,20 @@ func _test_commander_outcome() -> void:
 		if int(w["wing_idx"]) < 0 or int(w["wing_idx"]) >= roster_size:
 			in_range = false
 	ok("ally wing writeback uses roster-relative indices", in_range)
+	_unmount(v)
+
+
+func _test_bot_carrier_warps_toward_far_enemy() -> void:
+	var v := _mount()
+	var foe = v._units[v._carrier_ids[BOT_FOE]]
+	var human = v._units[v._carrier_ids[HUMAN]]
+	var ally = v._units[v._carrier_ids[BOT_ALLY]]
+	# Put the two sides far apart so the jump rule fires on the first cadence tick.
+	human.position = Vector2(1000, 1000)
+	ally.position = Vector2(1200, 1200)
+	foe.position = Vector2(1000 + 6000, 1000)
+	while v._sim_tick < 30:
+		v.sim_step_once()
+	ok("bot foe carrier is channeling a jump", foe.insys_jump_remaining > 0.0)
+	ok("bot foe jumps toward the enemy side", foe.insys_jump_dest.x < foe.position.x)
 	_unmount(v)
