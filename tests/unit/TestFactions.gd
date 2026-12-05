@@ -360,16 +360,19 @@ func _test_visual_keys() -> void:
 
 func _test_draw_seam() -> void:
 	var canvas := FakeCanvas.new()
-	# No sprite exists and no faction draws a placeholder: every hull of every
-	# faction ends at the Federation blip, with the hull key passed through.
+	# No sprite exists: a hull ends at the Federation blip, with the hull key
+	# passed through, unless its faction package draws a placeholder for it
+	# (each package's own suite covers its placeholders).
 	for f: int in Factions.COUNT:
+		if FactionHulls.traits(f) != null:
+			continue
 		for role_v in Factions.roles(f):
 			canvas.drawn.clear()
 			ShipVisuals.draw_ship(canvas, f, String(role_v), 2, Vector2.ZERO, 0.0, Color.WHITE)
 			eq("%s %s draws one Federation blip" % [Factions.tag(f), role_v],
 				canvas.drawn, [[String(role_v), 2, ""]])
 	canvas.drawn.clear()
-	ShipVisuals.draw_ship(canvas, LIT, "frigate", 1, Vector2.ZERO, 0.0, Color.WHITE, 0.5, "stealth")
+	ShipVisuals.draw_ship(canvas, FED, "frigate", 1, Vector2.ZERO, 0.0, Color.WHITE, 0.5, "stealth")
 	eq("the variant reaches the blip", canvas.drawn, [["frigate", 1, "stealth"]])
 
 	var h := _fake()
@@ -517,8 +520,8 @@ func _test_shop_gating() -> void:
 		not CampaignCmds.buy_wing(GameManager, WingData.WingType.BOMBER, 1))
 	ok("Lyceum can buy a fighter",
 		CampaignCmds.buy_wing(GameManager, WingData.WingType.FIGHTER, 1))
-	eq("a Lyceum fighter costs the Federation price while the package is a stub",
-		GameManager.score, 100000 - int(CampaignCmds.WING_COSTS[WingData.WingType.FIGHTER]))
+	eq("a Lyceum fighter is charged the Lyceum price",
+		GameManager.score, 100000 - CampaignCmds.wing_cost(LYC, WingData.WingType.FIGHTER))
 
 
 # ── 5. Stamping ─────────────────────────────────────────────────────────────
@@ -1021,9 +1024,12 @@ func _test_determinism() -> void:
 	var stub: Dictionary = _run_brawl(CAT, LIT)
 	eq("every unit of a faction game is stamped with its side's faction",
 		int(stub["unstamped"]), 0)
-	eq("a stub-faction game has the same units", int(stub["units"]), int(fed["units"]))
-	eq("a stub-faction game plays out exactly like the Federation one",
-		stub["legacy"], fed["legacy"])
+	# Move-for-move equality holds only while both packages are stubs; a real
+	# package changes the battle, and its own suite replays it.
+	if FactionHulls.traits(CAT) == null and FactionHulls.traits(LIT) == null:
+		eq("a stub-faction game has the same units", int(stub["units"]), int(fed["units"]))
+		eq("a stub-faction game plays out exactly like the Federation one",
+			stub["legacy"], fed["legacy"])
 	for i in DET_CHECKPOINTS.size():
 		ok("faction is part of the state hash @ tick %d" % DET_CHECKPOINTS[i],
 			stub["hashes"][i] != fed["hashes"][i])

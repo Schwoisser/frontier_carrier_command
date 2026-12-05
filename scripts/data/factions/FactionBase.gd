@@ -48,6 +48,9 @@ extends RefCounted
 #
 # `defaults()` is a hull_def merged UNDER every role of the faction ("stat_mul"
 # and "weapon_mul" multiply together, any other key is replaced by the role's).
+# Two keys are faction-wide and read from `defaults()` only:
+#   "armory_cost_mul": multiplier on weapon-variant and frame-mod prices.
+#   "new_wing_model":  model variant a bought wing arrives on (0 = Current).
 #
 # Numbers that belong to a trait rather than a hull (pounce duration, shield
 # recharge delay, …) are plain `const`s of the faction file, surfaced through
@@ -123,7 +126,8 @@ func outgoing_damage(_view, _attacker, _w: Dictionary, _defender, dmg: float) ->
 
 
 # Damage a unit of this faction is about to take, after its hull multiplier and
-# before it is subtracted from hull. `kind` is "cannon" / "missile" / "torpedo".
+# before it is subtracted from hull. `kind` is "cannon" / "missile" / "torpedo"
+# (a bolt lands as "cannon").
 # Return the damage that reaches the hull (0 = fully absorbed).
 func incoming_damage(_view, _attacker, _defender, dmg: float, _kind: String) -> float:
 	return dmg
@@ -170,9 +174,35 @@ func shot_ordnance(_view, _u, _w: Dictionary, ordnance: String) -> String:
 
 # How weapon `w` resolves this shot. Return "cannon" (hitscan), "missile" or
 # "torpedo" (travelling projectile) to reroute it, or "" when the faction has
-# resolved the shot itself (cooldown and ordnance are already spent).
+# resolved the shot itself (cooldown and ordnance are already spent). A faction
+# that resolves a gun as a travelling, dodgeable shot calls
+# `view._spawn_bolt(attacker, w, target, speed)` and returns "": the bolt is
+# projectile kind "bolt", unguided, invisible to point defence, and lands as a
+# "cannon" hit.
 func shot_kind(_view, _attacker, _w: Dictionary, _target, kind: String) -> String:
 	return kind
+
+
+# A craft or commander capital of this faction is engaging `target` this tick
+# (every tick the engagement lasts, before the role's own attack behaviour).
+# Not called for NPC capitals, which run their own pursue / attack machine.
+func on_engage(_view, _u, _target) -> void:
+	pass
+
+
+# How `u` positions itself against `target`: `profile` is the Federation
+# posture of its unit type (TacticalView.ENGAGE_PROFILE; empty = fly-through
+# pursuit). Return the profile to use — {} for pursuit, or
+# {"kind": "kite", "kite_range": px, "break_dist": px} to hold a ring.
+func engage_profile(_view, _u, _target, profile: Dictionary) -> Dictionary:
+	return profile
+
+
+# Chance (0..1, rolled every tick) that the point-defence bubble of `defender`,
+# a unit of this faction, destroys the hostile missile or torpedo `projectile`
+# inside it. Return the chance to roll.
+func pd_intercept_chance(_view, _defender, _projectile: Dictionary, chance: float) -> float:
+	return chance
 
 
 # ── Render hook ─────────────────────────────────────────────────────────────
@@ -184,3 +214,19 @@ func shot_kind(_view, _attacker, _w: Dictionary, _target, kind: String) -> Strin
 func draw_placeholder(_canvas, _role: String, _pos: Vector2, _facing: float,
 		_col: Color, _carrier_class: int) -> bool:
 	return false
+
+
+# Status cues of a unit of this faction (a shield ring, a morale mark, …),
+# drawn by the tactical view right after the unit's hull bar and under its
+# hull. `screen_pos` is the unit on screen; draw with `view.draw_*`, in the
+# side colour (`view._side_color(u)`). Render-only: read `u.fstate`, never
+# write it.
+func draw_status(_view, _u, _screen_pos: Vector2) -> void:
+	pass
+
+
+# Extra lines for the inspect panel of a unit of this faction, shown right
+# under its HULL line. Each is a String; "KEY  VALUE" (two or more spaces)
+# splits into the panel's two columns. Render-only.
+func inspect_lines(_view, _u) -> Array:
+	return []

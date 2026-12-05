@@ -55,6 +55,9 @@ func _ready() -> void:
 		load("res://tests/unit/TestCampaignMatch.gd").new(),
 		load("res://tests/unit/TestFactionChoice.gd").new(),
 		load("res://tests/unit/TestFactions.gd").new(),
+		load("res://tests/unit/TestFactionCaveCats.gd").new(),
+		load("res://tests/unit/TestFactionLyceum.gd").new(),
+		load("res://tests/unit/TestFactionLitany.gd").new(),
 	]
 
 	# Suites that instantiate a scene (the replay-determinism harness) need to

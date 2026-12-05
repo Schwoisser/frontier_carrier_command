@@ -271,3 +271,16 @@ static func slot_classes(faction: int, type_key: String) -> Array:
 static func cost(faction: int, role: String, base_cost: int) -> int:
 	var m: float = float(hull(faction, role).get("cost_mul", 1.0))
 	return base_cost if m == 1.0 else int(round(float(base_cost) * m))
+
+
+# An armory price (weapon variant or frame mod) scaled for the faction.
+# Faction-wide: read from defaults()["armory_cost_mul"], not from a role.
+static func armory_cost(faction: int, base_cost: int) -> int:
+	var m: float = float(handler(faction).defaults().get("armory_cost_mul", 1.0))
+	return base_cost if m == 1.0 else int(round(float(base_cost) * m))
+
+
+# The model variant (0 Current, 1 Outdated, 2 Obsolete) a newly bought wing
+# arrives on. A faction pins it with defaults()["new_wing_model"].
+static func new_wing_model(faction: int, base_model: int) -> int:
+	return int(handler(faction).defaults().get("new_wing_model", base_model))

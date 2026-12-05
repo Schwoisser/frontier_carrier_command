@@ -2745,7 +2745,16 @@ func _draw_world() -> void:
 					var c: Color = pcol if k < first_half else pdim
 					draw_circle(tr_p, r, Color(c.r, c.g, c.b, op))
 			draw_circle(psp, 1.6 * head_mul, pcol)
+		elif String(p["kind"]) == "bolt":
+			# Bolt: a short bright streak with a hot head, in the side colour.
+			var bolt_tail := psp + back * maxf(5.0, 9.0 * cam_zoom)
+			draw_line(bolt_tail, psp, Color(pcol.r, pcol.g, pcol.b, 0.55), 2.6)
+			draw_line((bolt_tail + psp) * 0.5, psp, pcol.lerp(Color.WHITE, 0.6), 1.4)
 		else:
+			if String(p.get("look", "")) == "plasma":
+				# Plasma torpedo: a glowing head on the ordinary torpedo line.
+				draw_circle(psp, 3.4, Color(pcol.r, pcol.g, pcol.b, 0.35))
+				draw_circle(psp, 1.8, pcol.lerp(Color.WHITE, 0.6))
 			# Torpedo: solid line, slight wave. Heavy = thicker + shorter,
 			# long = longer + thinner, rapid = shorter brighter.
 			var tail_len: float = 14.0 * trail_mul
@@ -8053,6 +8062,8 @@ func _orbit_target(wing: TUnit, target: TUnit, radius: float, ang_speed: float, 
 
 
 func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
+	if wing.traits != null:   # HOOK on_engage
+		wing.traits.on_engage(self, wing, target)
 	# Bomber-specific: torpedo bombing run on capital targets supersedes the
 	# generic dispatch. _try_bombing_run returns true if it consumed the move
 	# (APPROACH or EGRESS phase); false falls through (non-capital target,
@@ -8094,6 +8105,8 @@ func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	# (small perpendicular bias so the target stays inside the narrow fore arc
 	# for most of each pass). Strike-class airframes register kite profiles.
 	var profile: Dictionary = ENGAGE_PROFILE.get(wing.unit_type, {})
+	if wing.traits != null:   # HOOK engage_profile
+		profile = wing.traits.engage_profile(self, wing, target, profile)
 	var kind: String = String(profile.get("kind", "pursuit"))
 	match kind:
 		"kite":
@@ -8928,8 +8941,9 @@ func _trigger_strike_escape(u: TUnit) -> void:
 	SoundManager.wave_alarm()
 
 
+# Returns the new projectile so a caller can tag it (see _spawn_bolt).
 func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
-		kind: String, speed: float, ttl: float) -> void:
+		kind: String, speed: float, ttl: float) -> Dictionary:
 	var muzzle := _hardpoint_world(attacker, w)
 	# Lead aim — solve intercept time so torpedoes (and missiles' initial vector)
 	# point at where the target will be, not where it is now. In-flight homing
@@ -8952,7 +8966,7 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 	# they stay reproducible across lockstep peers (see _SALT_PROJ_* / _proj_next_id).
 	var pid: int = _proj_next_id
 	_proj_next_id += 1
-	_projectiles.append({
+	var proj: Dictionary = {
 		"kind": kind,
 		"pid": pid,
 		"pos": muzzle,
@@ -8967,7 +8981,73 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		"bias_fighter": float(w.get("bias_fighter", 1.0)),
 		"homing_turn": turn_rate,
 		"variant_id": String(w.get("variant_id", "")),
-	})
+	}
+	_projectiles.append(proj)
+	return proj
+
+
+# A bolt lives this many times its flight time to the aim point, so a shot the
+# target stepped out of visibly flies past before it fades.
+const BOLT_OVERFLY: float = 1.25
+
+# Fire `w` as a bolt: an unguided travelling shot (projectile kind "bolt") that
+# a faction's shot_kind hook can use in place of the instant cannon hit. Aimed
+# at where the target will be if it holds its course. Damage and hit chance
+# are rolled here, at the muzzle, exactly as a cannon shot computes them; the
+# hit itself is decided when the bolt arrives (_bolt_step). A bolt is not a
+# missile or a torpedo: point defence, interceptors, homing and the inbound-
+# ordnance scans never see it.
+func _spawn_bolt(attacker: TUnit, w: Dictionary, target: TUnit, speed: float) -> Dictionary:
+	var hp_index: int = attacker.weapons.find(w)
+	var base_key: int = SimRand.mix([_sim_tick, attacker.id, hp_index, target.id])
+	var dmg: float = _roll_damage(attacker, w, target,
+		SimRand.mix([base_key, _SALT_CANNON_DMG]))
+	if attacker.perk_ace_pilot and dmg > 0.001 \
+			and SimRand.chance(SimRand.mix([base_key, _SALT_ACE_CRIT]), Weapons.ACE_CRIT_CHANCE):
+		dmg *= Weapons.ACE_CRIT_BONUS
+	var evasion: float = target.defense
+	if attacker.traits != null:   # HOOK target_evasion
+		evasion = attacker.traits.target_evasion(self, attacker, w, target, evasion)
+	var muzzle := _hardpoint_world(attacker, w)
+	var lead := _lead_intercept(muzzle, speed, target.position, target.velocity)
+	var ttl: float = muzzle.distance_to(lead) / speed * BOLT_OVERFLY + SIM_DT * 2.0
+	var p: Dictionary = _spawn_projectile(attacker, w, target, "bolt", speed, ttl)
+	p["dmg"] = dmg
+	p["hit_chance"] = clampf(
+		CANNON_HIT_BASE + attacker.cannon_hit_bonus - evasion * EVASION_SCALE,
+		CANNON_HIT_MIN, CANNON_HIT_MAX)
+	return p
+
+
+# One sim step of a bolt that flew from `from` to `to`. Returns true when the
+# bolt is spent: its path crossed its target, and it either hit or the target
+# jinked it (the cannon hit roll, made on arrival). A bolt whose target is no
+# longer where it was aimed flies on until its ttl runs out; it never hits
+# anything but its target.
+func _bolt_step(p: Dictionary, from: Vector2, to: Vector2) -> bool:
+	var tid: int = int(p["target_id"])
+	if not (tid in _units):
+		return false
+	var tgt: TUnit = _units[tid]
+	if tgt.hull <= 0.0 or tgt.docked:
+		return false
+	var hit_r: float = _torpedo_hit_radius(tgt)
+	var near: Vector2 = Geometry2D.get_closest_point_to_segment(tgt.position, from, to)
+	if near.distance_squared_to(tgt.position) > hit_r * hit_r:
+		return false
+	var hit_key: int = SimRand.mix([_sim_tick, int(p["pid"]), tgt.id, _SALT_PROJ_EVADE])
+	if not SimRand.chance(hit_key, float(p["hit_chance"])):
+		return true
+	var dmg: float = float(p["dmg"])
+	if dmg > 0.001:
+		var attacker: TUnit = _units.get(int(p["attacker_id"]))
+		if attacker == null:
+			# The shooter died while the bolt was in flight: a stand-in takes
+			# the kill credit. The damage was rolled at the muzzle.
+			attacker = TUnit.new()
+			attacker.team = int(p["team"])
+		_apply_damage(attacker, tgt, dmg)
+	return true
 
 
 # Closed-form intercept: where to aim a constant-speed projectile so it reaches
@@ -9045,7 +9125,10 @@ func _advance_projectiles(delta: float) -> void:
 					# reproducible across lockstep peers.
 					var pd_key: int = SimRand.mix([
 						_sim_tick, int(p.get("pid", 0)), pdc.id, _SALT_PD_INTERCEPT])
-					if SimRand.chance(pd_key, PD_BUBBLE_INTERCEPT_PCT):
+					var pd_pct: float = PD_BUBBLE_INTERCEPT_PCT
+					if pdc.traits != null:   # HOOK pd_intercept_chance
+						pd_pct = pdc.traits.pd_intercept_chance(self, pdc, p, pd_pct)
+					if SimRand.chance(pd_key, pd_pct):
 						pd_killed = true
 						break
 		if pd_killed:
@@ -9079,6 +9162,12 @@ func _advance_projectiles(delta: float) -> void:
 		pos += vel * delta
 		p["pos"] = pos
 		p["vel"] = vel
+		if p_kind == "bolt":
+			# Unguided bolt: its own swept arrival test and hit roll.
+			if _bolt_step(p, pos - vel * delta, pos):
+				_projectiles.remove_at(i)
+			i -= 1
+			continue
 		# Impact check
 		var tid2: int = int(p["target_id"])
 		if tid2 in _units:
@@ -11129,6 +11218,8 @@ func _draw_unit(unit: TUnit) -> void:
 	# Hull bar above unit
 	_draw_hull_bar(sp.x - 14, sp.y - 20, 28, 4, unit.hull,
 		_pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
+	if unit.traits != null:   # HOOK draw_status (render only)
+		unit.traits.draw_status(self, unit, sp)
 
 	# Selection ring
 	if unit.id == _selected_id:
@@ -11811,6 +11902,10 @@ func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
 		"RANGE  %.0f" % unit.attack_range,
 		role_lbl,
 	]
+	if unit.traits != null:   # HOOK inspect_lines (render only), under HULL
+		var trait_lines: Array = unit.traits.inspect_lines(self, unit)
+		for k in trait_lines.size():
+			lines.insert(2 + k, trait_lines[k])
 
 	# Friendly-specific fields
 	if _is_friendly_view(unit) and unit.is_wing:

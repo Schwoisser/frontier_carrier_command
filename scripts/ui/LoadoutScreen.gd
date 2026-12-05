@@ -869,7 +869,7 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 	for mi in mod_keys.size():
 		var mid: String = mod_keys[mi]
 		var mdef: Dictionary = Weapons.MOD_DEFS[mid]
-		var mcost: int = int(mdef.get("cost", 0))
+		var mcost: int = CampaignCmds.armory_price(GameManager, int(mdef.get("cost", 0)))
 		var owned := GameManager.owned_mods.has(mid)
 		var afford := GameManager.score >= mcost
 		var hovered := _mod_hover == mi
@@ -1822,7 +1822,7 @@ func _draw_armory(font: Font) -> void:
 			draw_string(font, Vector2(rect_v.position.x + 12, rect_v.position.y + 40),
 				strip, HORIZONTAL_ALIGNMENT_LEFT, int(c2_w - 200), 9, C_DIM)
 			# Cost as a C_INTEL buy chip / OWNED / STOCK tag, right-aligned.
-			var cost_int: int = int(v.get("cost", 0))
+			var cost_int: int = CampaignCmds.armory_price(GameManager, int(v.get("cost", 0)))
 			if cost_int == 0:
 				var stk := "STOCK"
 				var stk_w: float = font.get_string_size(stk,
@@ -1922,7 +1922,7 @@ func _draw_armory(font: Font) -> void:
 		if equipped:
 			tag_str = "SLOTTED"; tag_col = C_ACCENT
 		elif not owned:
-			tag_str = "%d · SHOP" % int(mdef.get("cost", 0))
+			tag_str = "%d · SHOP" % CampaignCmds.armory_price(GameManager, int(mdef.get("cost", 0)))
 			tag_col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.85)
 		elif _armory_pending_mods.size() < WingData.MAX_MOD_SLOTS:
 			tag_str = "+ SLOT"; tag_col = C_GOOD

@@ -331,7 +331,7 @@ static func buy_wing(target: Object, wtype: int, pilot_key: int) -> bool:
 	var fixed: int = WingData.FIXED_CRAFT.get(wtype, 5)
 	w.craft_count = fixed
 	w.max_craft   = fixed
-	w.model_variant = 0
+	w.model_variant = FactionHulls.new_wing_model(buyer_faction, 0)
 	w.pilot = _new_pilot(wings, w.is_capital(), pilot_key)
 	wings.append(w)
 
@@ -349,7 +349,8 @@ static func buy_mod(target: Object, mod_id: String) -> bool:
 	var owned: Array = target.owned_mods
 	if owned.has(mod_id):
 		return false
-	var cost: int = int((Weapons.MOD_DEFS[mod_id] as Dictionary).get("cost", 0))
+	var cost: int = armory_price(target,
+		int((Weapons.MOD_DEFS[mod_id] as Dictionary).get("cost", 0)))
 	if int(target.score) < cost:
 		return false
 	target.score = int(target.score) - cost
@@ -452,6 +453,12 @@ static func is_variant_owned(target: Object, slot_class: String, vid: String) ->
 	return arr.has(vid)
 
 
+# What commander `target` pays for an armory item (weapon variant or frame mod)
+# listed at `base_cost`: its faction may scale armory prices.
+static func armory_price(target: Object, base_cost: int) -> int:
+	return FactionHulls.armory_cost(int(target.faction), base_cost)
+
+
 # Unlock cost of a hardpoint choice list: the sum of unique unowned, non-stock
 # variants it references (variants unlock once per (slot_class, id)).
 static func armory_cost(target: Object, classes: Array, choices: Array) -> int:
@@ -468,7 +475,8 @@ static func armory_cost(target: Object, classes: Array, choices: Array) -> int:
 		if seen.has(key):
 			continue
 		seen[key] = true
-		total += int(find_variant(slot_class, pending).get("cost", 0))
+		total += armory_price(target,
+			int(find_variant(slot_class, pending).get("cost", 0)))
 	return total
 
 

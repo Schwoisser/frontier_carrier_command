@@ -34,7 +34,9 @@ range, and break if the fight drags on.
   - **Fastest small craft:** speed ×1.15, turn ×1.10.
   - **Claws:** cannons deal ×1.35 damage at ×0.75 range.
   - **Pounce:** a craft that starts an attack run from more than 600 px gets
-    speed ×1.5 and damage ×1.5 for 2.5 s. 12 s cooldown per craft.
+    speed ×1.5 and damage ×1.5 for 2.5 s. 12 s cooldown per craft. Small craft
+    only; it triggers between 600 and 750 px from the target, so the boost is
+    not spent before the craft arrives.
   - **Blood scent:** each kill by a wing gives that wing +8 % attack (max +40 %)
     until it docks.
   - **Dark-sight:** reveals cloaked units within 450 px.
@@ -305,7 +307,15 @@ site is `if u.traits != null:`, so the Federation never reaches a hook.
 | dock | `dock_time(view, u, seconds: float) -> float` | `_dock_time(u, damage)`, used by all four docking sites |
 | ordnance pool | `shot_ordnance(view, u, w: Dictionary, ordnance: String) -> String` | `_weapon_can_fire` and `_fire_weapon`. Return `none` for a weapon that consumes nothing. |
 | shot kind | `shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String` | `_fire_weapon`, after cooldown and ordnance are spent. Return `cannon`, `missile` or `torpedo` to reroute the shot, or `""` when the faction resolved it itself. |
+| engage | `on_engage(view, u, target) -> void` | top of `_engage_target`, every tick a wing craft or commander capital engages a target, before the role's own attack behaviour (bombing run, dive strike, passives). Not reached by NPC capitals. |
+| engage posture | `engage_profile(view, u, target, profile: Dictionary) -> Dictionary` | `_engage_target`, at the `ENGAGE_PROFILE` dispatch. `profile` is the Federation posture of the unit type. Return `{}` for fly-through pursuit or `{"kind": "kite", "kite_range", "break_dist"}` to hold a ring. |
+| point-defence intercept | `pd_intercept_chance(view, defender, projectile: Dictionary, chance: float) -> float` | `_advance_projectiles`, before the per-tick intercept roll of a PD bubble. `defender` is the unit projecting the bubble. |
+| bolt (travelling gun shot) | no hook: call `view._spawn_bolt(attacker, w: Dictionary, target, speed: float) -> Dictionary` from `shot_kind` and return `""` | The bolt is projectile kind `bolt`: unguided, aimed at the lead point, hits only its target. Damage and hit chance are computed at the muzzle like a cannon shot; `_bolt_step` (in `_advance_projectiles`) rolls the hit on arrival and applies it as a `cannon` hit. Point defence, interceptors and the inbound-ordnance scans match only `missile` and `torpedo`, so they never see a bolt. `_spawn_projectile` now returns the projectile, so a faction can tag it (a `look` key is read by the projectile draw only). |
 | placeholder (render) | `draw_placeholder(canvas, role: String, pos: Vector2, facing: float, col: Color, carrier_class: int) -> bool` | `ShipVisuals.draw_ship` |
+| status cues (render) | `draw_status(view, u, screen_pos: Vector2) -> void` | `_draw_unit`, right after the hull bar and under the hull. Shield ring, morale mark. Never writes `fstate`. |
+| inspect panel (render) | `inspect_lines(view, u) -> Array` | `_draw_inspect_tooltip`: the returned strings are inserted right under the `HULL` line |
+| armory price | no code: `armory_cost_mul` in `defaults()` (faction-wide, not per role) | `FactionHulls.armory_cost(faction, base_cost)`, reached through `CampaignCommands.armory_price(target, base_cost)`: `buy_mod`, `armory_cost` (so `armory_apply`), and the three price labels in `LoadoutScreen.gd` |
+| new wing model | no code: `new_wing_model` in `defaults()` (faction-wide; 0 Current, 1 Outdated, 2 Obsolete) | `FactionHulls.new_wing_model(faction, base_model)`, in `CampaignCommands.buy_wing` |
 
 Rules for a trait:
 
@@ -416,3 +426,258 @@ existing suites green).
   slot with no variants shows stock only.
 - Pilot names and portraits per faction: not in this pass.
 - Faction-specific missions or war-map behaviour: not in this pass.
+
+## 7. Handover: state on 2026-12-05 and next steps
+
+Written mid-flight so a fresh session can pick up. Nothing in F1–F3 is
+committed; all of it sits uncommitted in the working tree on `main`. Last
+commit: `b739984` (F0a + F0b).
+
+### 7.1 State
+
+| Package | State | Verified by |
+|---|---|---|
+| F2 Lyceum | Finished by its agent | Agent only: full suite (41 suites) and four lockstep matches on port 7802. Not rerun on the combined tree. |
+| F1 Cave Cats | Finished by its agent | Agent only: full suite (41 suites, incl. FactionLyceum and FactionLitany as they stood) and four lockstep matches on port 7801. Not rerun on the combined tree. |
+| F3 Litany | Finished by its agent | Agent only: full suite (41 suites) and four lockstep matches on port 7803. Not rerun on the combined tree. |
+
+All three agents have handed back (reports summarized in §7.3–7.8). Each ran
+the full suite on the shared tree near its end, but nobody has run it, or the
+lockstep matches, on the final combined tree, and nobody has reviewed the
+`TacticalView.gd` diff as a whole.
+
+### 7.2 Steps left, in order
+
+1. Read §7.3–7.8.
+2. Review the whole uncommitted diff. Look hardest at `TacticalView.gd` (three
+   agents edited it), at the new projectile kind in the state hash (F3), and at
+   every change to `tests/unit/TestFactions.gd` (foundation suite: check that
+   no assertion was loosened to make a package pass).
+3. Apply the fixes in §7.3.
+4. Combined tree: full suite, then `mp_match_test.sh` `1v1 2`, `coop 2`,
+   `campaign 2` with Federation only (regression), and one mixed run per
+   pairing, e.g. `MPTEST_FACTIONS=CAT,LYC`, `LYC,LIT`, `LIT,CAT`, plus
+   `MPTEST_AI_FACTION` set to each new faction in `coop 2`. All must print
+   LOCKSTEP OK.
+5. Commit and push (one commit per faction if the diff splits cleanly,
+   otherwise one).
+6. F4 (§5): headless faction-duel tool (equal-cost bot fleets, N seeds,
+   win-rate table for all six pairings), `AbstractCombat` weights per faction,
+   bot purchases per faction, docs.
+
+### 7.3 Review findings not yet fixed (F2 Lyceum)
+
+Found in a first read of the F2 diff. None is a desync.
+
+- **Beam colour reads `team == 0`.** `Lyceum.gd` `outgoing_damage` and
+  `on_tick` pick `view.C_FRIENDLY if u.team == 0 else view.C_ENEMY` for the
+  beam tracer. A side-1 player in PvP sees their own beams in the enemy
+  colour. Use the view's "on my side" test (`_is_friendly_view(u)`), the way
+  the other tracers do. Check F1 and F3 for the same pattern.
+- **Dead guard in `tests/unit/TestFactions.gd` `_test_determinism`.** The
+  "stub-faction game plays out exactly like the Federation one" block is now
+  wrapped in `if FactionHulls.traits(CAT) == null and FactionHulls.traits(LIT) == null`,
+  which is false for every non-Federation faction. Delete the block; each
+  package's own suite replays its battles.
+- **`_test_draw_seam` now skips every faction with a package** (`continue`
+  when `traits != null`), so only the Federation is checked there. Fine as
+  long as each package suite covers its placeholders; confirm that for all
+  three.
+- **Intercept removes a projectile with `remove_at` from `on_tick`.** The
+  agent notes it can stay one tick in the projectile bucket caches.
+  Deterministic, but compare with how the existing point defence removes a
+  projectile and use the same path if there is one.
+- **`on_tick` walks every unit every tick** to find Mirror and Monitor hulls.
+  Cheap today; revisit in WP5 profiling.
+
+### 7.4 Open points reported by the F2 agent (decisions, not bugs)
+
+- Focus "held" means continuous firing per hardpoint; the ramp survives a
+  pause of the beam's cooldown plus 1.0 s (`FOCUS_HOLD_GRACE`).
+- Intercept numbers are the agent's picks: Mirror 320 px / 0.8 s / 55 %,
+  Monitor 520 px / 0.5 s / 65 %. It runs on its own cooldown and costs no gun
+  damage.
+- All per-hull weapon numbers are first-pass picks (the spec gives none).
+- Archive sensors: 1610 px, commander carrier only; NPC carriers keep detect 0.
+- The armory discount follows the commander's faction, not the wing's.
+- `hull_mul` and `cost_mul` also apply to the CARRIER role.
+- New hull-def keys, both in `defaults()`: `armory_cost_mul`
+  (`FactionHulls.armory_cost`, via `CampaignCommands.armory_price`) and
+  `new_wing_model` (`FactionHulls.new_wing_model`, in `buy_wing`).
+
+### 7.5 Seen by the F2 agent, outside its package
+
+- A cannon hit under 0.001 hull is dropped (`if dmg > 0.001`). About 18 % of
+  a Prism's hits on a cruiser vanish. Existing behaviour for every faction,
+  but it bites low-damage beams most. Decide in F4.
+- Armory variant names (Railgun, Plasma Lance) are Federation cannon names
+  shown on Lyceum beams.
+- A Lyceum station prop keeps Federation cannons (props have no hull def).
+- Long Lance Salvo never triggers on the Theorem (no torpedo hardpoints) and
+  PD Surge's missile force-fire does nothing on the Monitor. Ability
+  availability per faction is F1's area; check what F1 built.
+- Lyceum wings skip the carrier-stores and RTB fuel charge on docking, because
+  their max ordnance is 0. Probably wants a flat charge.
+- Agents share the session scratchpad; one overwrote another's file. Give each
+  agent its own subfolder next time.
+
+### 7.6 Never seen on screen
+
+Everything in F1–F3 was built headless. To look at in the running game:
+placeholder silhouettes per faction and role (size, readability against
+Federation blips), the Lyceum beam line and focus cue, the intercept flash, no
+ammo bars on Lyceum wings, loadout and shop prices (×0.6 armory, ×1.4 wings),
+dock time ×1.5, and the Archive's 1610 px vision. Add the Cave Cats and Litany
+items from their agents' reports.
+
+### 7.7 F1 Cave Cats: report summary (added after hand-back)
+
+**Hooks added** (generic, guarded, rows in the §4.1 table):
+`on_engage(view, u, target)` at the top of `_engage_target`;
+`engage_profile(view, u, target, profile) -> Dictionary` at the
+`ENGAGE_PROFILE` dispatch; `pd_intercept_chance(view, defender, projectile, chance) -> float`
+in `_advance_projectiles` before the PD-curtain roll.
+
+**Decisions and deviations from §1.2 (confirm or change):**
+
+- Unguided rockets reuse the `"torpedo"` projectile kind with turning 0
+  (range 320 px, 420 px/s, 1.4 s life, 3.0 s cooldown). So: capital targets
+  only, they drain the torpedo pool (Maul 12 per craft, Fang 2), PD curtains
+  and the Lyceum intercept treat them as torpedoes.
+- Pounce: small craft only; triggers between 600 and 750 px (the 750 px upper
+  bound is the agent's addition); a leader's pounce pulls in ready wingmen;
+  cooldown counts from the start; rockets launched mid-pounce get ×1.5; NPC
+  flights pounce too.
+- Blood scent is stored per craft. Escort capitals in a wing also gain it and
+  never dock, so theirs lasts the battle. Probably wants a cap by time or
+  small craft only.
+- Weak PD: anti-fighter is data (`bias_fighter` ×0.6 on capital rows);
+  anti-missile is the `pd_intercept_chance` hook ×0.6, which has no live Cave
+  Cats user because the Den Ship has no curtain.
+- Ravager: `salvo_charges = 0` at spawn, no ability hook.
+- Claws and dark-sight apply to every hull, capitals included.
+- Stat multipliers the spec does not give: Den Ship speed ×1.30, accel ×1.20,
+  turn ×1.10; Prowler speed ×1.20, accel ×1.20, turn ×1.10; Ravager and Pride
+  Ship speed ×1.10.
+- The Prowler keeps one short (460 px) anti-fighter missile rack.
+- Postures: Whisker and Ravager pursue instead of kiting; the Pride Ship
+  circles at 0.90 × its longest beam-gun range and breaks away at 0.40 ×.
+
+**To check before commit:**
+
+- **Intermittent harness FAIL in `campaign 2`:** `[MPTEST] FAIL campaign: sector instances live`
+  in `tests/tools/MpMatchTest.gd`, 2 of 5 runs, while the run still prints
+  LOCKSTEP OK. Also seen in an all-Federation run, so likely timing in the
+  harness, not faction code. Not checked against `b739984`. Reproduce on a
+  clean checkout first; `mp_match_test.sh` should also fail the run on
+  "harness failures", which it does not today.
+- `MPTEST_FACTIONS=CAT,CAT campaign 2` does not put Cave Cats on both sides:
+  the campaign AI side is RANDOM. Set `MPTEST_AI_FACTION` for a real mirror run.
+
+**Seen outside the package:**
+
+- The Ravager's HUD still shows "SALVO 0 [L]"; Crash Reload does nothing for it.
+- `ARMORY_HP_LABELS` in `LoadoutScreen.gd` runs parallel to the Federation
+  hardpoint layouts, so other factions' hardpoints may be mislabelled.
+- TORPEDO armory variants rename and scale the rockets but cannot guide them.
+- NPC Cave Cats capitals never reach `on_engage` / `engage_profile` (NPC
+  pursue machine); only commander escorts get the Pride Ship ring.
+- `GameManager.new_campaign` does not reset `deployed_wing_indices` /
+  `reserve_wing_indices` (the test works around it with `set_default_loadout()`).
+- Balance flags for F4 (single scratch duels, indicative only): cannons do
+  almost no damage to fighter flights for any faction, so missile-less Cave
+  Cats may dogfight poorly; the Whisker does about 0 to a frigate; a Claw wing
+  deals more to a frigate than Federation fighters (0.45 vs 0.32 hull) but
+  takes far more (0.97 vs 0.18).
+
+**On screen (never seen):** crescent / prong placeholders per role; the pounce
+cue (two amber tracers) and the speed burst from about 700 px; Maul rocket runs
+closing to about 270 px and missing a turning capital; the Pride Ship circling
+beam-on at about 600 px; the Den Ship without a PD curtain button; "SALVO 0"
+on the Ravager; armory hardpoint labels.
+
+### 7.8 F3 Litany: report summary (added after hand-back)
+
+**Hooks added** (rows in the §4.1 table): render-only
+`draw_status(view, u, screen_pos)` in `_draw_unit` after `_draw_hull_bar`, and
+`inspect_lines(view, u) -> Array` in `_draw_inspect_tooltip`. No hook for the
+bolt: a faction's `shot_kind` calls `view._spawn_bolt(attacker, w, target, speed)`
+and returns `""`. `_spawn_projectile` now returns the projectile dictionary.
+`_advance_projectiles` has one unguarded `if p_kind == "bolt":` branch
+(`_bolt_step`).
+
+**To check in review (my flags, not the agent's):**
+
+- **Bolts are not in the state hash**, "like other projectiles". A bolt in
+  flight is sim state that decides later damage. A divergence would still show
+  up when the bolt lands, but late. Check what `compute_state_hash` folds for
+  projectiles and decide whether projectiles (all kinds) belong in it.
+- **Shielded carrier can jump out under fire.** `_apply_damage` sets
+  `last_damaged_mission_time` only when hull damage is above 0, so a hit the
+  Aegis shield absorbs fully does not count for `CARRIER_JUMP_FIRE_GRACE`. A
+  Reliquary can jump while its shield holds. Set the timestamp on absorbed
+  hits too (reported by the agent as outside its package).
+- **§4.1 "Limits of the hooks today"** still says a plasma bolt has no hook.
+  Update it: the bolt is `_spawn_bolt` called from `shot_kind`.
+- **Same campaign harness FAIL as in §7.7** (`campaign: sector instances live`,
+  2 of 5 runs, also all-Federation). The agent's unconfirmed reading: the
+  host's scripted jump sometimes lands in the guest's sector and the two
+  instances merge. `mp_match_test.sh` deletes its logs on success and ignores
+  harness failures in its verdict; fix both.
+
+**Decisions and deviations from §1.4 (confirm or change):**
+
+- Bolt: new projectile kind `"bolt"`; weapon rows stay `kind: "cannon"`.
+  Damage and hit chance are computed at the muzzle like a cannon shot;
+  unguided, aimed at the lead point; on arrival it still rolls the cannon hit
+  gate; hits only its own target; lands through `_apply_damage(..., "cannon")`.
+  Point defence, the PD bubble and the Lyceum intercept never see it.
+- `BOLT_SPEED = 420` px/s is the agent's number (a missile is 380). Share of
+  bolts reaching the target in the test brawls: about 61–73 % against small
+  craft, 91–95 % against capitals. Net: about 0.9× a Federation gun against
+  agile craft, 1.6× against capitals.
+- Plasma torpedo stays kind `"torpedo"` (tag `look = "plasma"`, draw only): it
+  homes and can be intercepted. It also gets the plasma damage rule (×1.4,
+  ×1.75 against capitals) through `outgoing_damage`; tuning candidate. A
+  plasma torpedo whose shooter died loses that multiplier (existing hook limit).
+- Shield: points are in normalized hull units, so 35 % / 50 % is of the hull
+  including the ×1.25; any damage restarts the 4 s delay; a break sets 10 s
+  and later hits do not shorten it; docking refills it; overflow from a
+  missile or torpedo that breaks the shield reaches the hull unscaled.
+- Zeal and rout: docked craft get neither; a second death restarts the rout
+  clock without stacking; zeal and rout multiply (×1.15 × 0.75); a bolt uses
+  the values from when it was fired.
+- Numbers beyond the spec: Reliquary and Basilica speed ×0.90, Votary detect
+  ×1.10, hull-specific weapon and ordnance loadouts.
+- Balance flag for F4: the LIT/LIT brawl dealt about a quarter of the hull
+  damage of LIT/FED over the same 240 ticks; mirror fights may drag.
+
+**On screen (never seen):** bolt streaks that visibly fly and miss a turning
+fighter; the glowing head on Censer and Deacon torpedoes; the shield ring
+(full circle, shrinking arc, pulse while recharging, four ticks when down) and
+whether it clutters a fighter swarm; the red rout chevron; `SHIELD`, `ZEAL`,
+`ROUT` lines in the inspect panel; arch / spire / fork placeholders.
+
+### 7.9 Smaller items from the reports
+
+- Cave Cats weapon layouts (agent's picks): Den Ship has bow and beam guns and
+  nothing aft; Ravager has 2 fixed bow guns and 3 all-round turrets (fixed
+  arcs rarely bear in a fly-through brawl); Pride Ship has 3 heavy guns per
+  beam plus fore and aft mediums.
+- Tracer colours are team-based everywhere, so the pounce cue is the only
+  faction-specific weapon effect for Cave Cats. Same root as the `team == 0`
+  beam colour in §7.3.
+- Balance flag for F4: Federation escort cruiser and destroyer kite rings
+  (836 / 1100 px) leave few guns bearing in an isolated duel.
+- "New wings arrive on the Current model" was already true for every faction;
+  the `new_wing_model` key only pins it for the Lyceum.
+- `tests/unit/TestFactions.gd` was edited by two agents (F2 and F3) although
+  it was on neither brief: the draw-seam loop skips factions with a package,
+  the variant check draws a `FED` frigate, the Lyceum fighter price compares to
+  `wing_cost(LYC, FIGHTER)`, and the stub-equality block is guarded (dead, §7.3).
+- Older open items that are not faction work stay in `TODO.md`: faction
+  pickers never seen on screen, lobby row overflow, other commanders' carrier
+  class drawn as the local one, the sprite draw step, campaign MP WP4b / WP5.
+- Unconfirmed defaults in `specs/sprite-assets.md` §3 (side colour as a
+  game-drawn marker, faction palettes, one carrier image per faction first,
+  the art style) are still unconfirmed.

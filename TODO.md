@@ -113,9 +113,10 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       Cats, Lyceum, Litany — each with its own hulls and traits, playable in SP and MP.
       Done 2026-12-04: contract, F0a (sim foundation: `FactionHulls`, trait hooks,
       `ShipVisuals` draw entry point, save v12) and F0b (faction pickers in the main
-      menu, match setup and lobby; host-only AI SIDE FACTION). The three non-Federation
-      packages are stubs that fly Federation hulls. Next: F1 Cave Cats, F2 Lyceum,
-      F3 Litany, then F4 (balance duel tool, AbstractCombat weights).
+      menu, match setup and lobby; host-only AI SIDE FACTION). 2026-12-05: F1 Cave Cats,
+      F2 Lyceum and F3 Litany are in the working tree, UNCOMMITTED and not yet verified
+      on the combined tree. State, unfixed review findings and the steps left are in
+      `specs/factions.md` §7. Then F4 (balance duel tool, AbstractCombat weights).
 - [ ] **Faction pickers never seen on screen.** Built headless. Check the main-menu
       faction panels, the match-setup row and the lobby column for overlap. The lobby
       connection row measured about 1412 px in a 1280 px window (already so before
