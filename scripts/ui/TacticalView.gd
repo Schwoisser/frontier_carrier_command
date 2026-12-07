@@ -2721,7 +2721,7 @@ func _draw_world() -> void:
 	_perf_begin("draw_projectiles")
 	for p: Dictionary in _projectiles:
 		var psp := w2s(p["pos"] as Vector2)
-		var base_pcol: Color = C_FRIENDLY if int(p["team"]) == 0 else C_ENEMY
+		var base_pcol: Color = _team_color(int(p["team"]))
 		var pfx: Dictionary = _variant_fx(String(p.get("variant_id", "")))
 		var pcol: Color = _variant_tint(base_pcol, pfx)
 		var pdim := Color(pcol.r * 0.55, pcol.g * 0.55, pcol.b * 0.55)
@@ -2778,7 +2778,7 @@ func _draw_world() -> void:
 	if cam_zoom >= LOW_ZOOM_GATE:
 		for tr: Dictionary in _tracers:
 			var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
-			var tc: Color = tr["col"]
+			var tc: Color = _tracer_color(tr)
 			var tw: float = float(tr.get("width", 1.0))
 			draw_line(w2s(tr["from"] as Vector2), w2s(tr["to"] as Vector2),
 				Color(tc.r, tc.g, tc.b, t_alpha), tw)
@@ -5671,6 +5671,26 @@ func _side_color(u: TUnit) -> Color:
 	if u.owner_peer_id != GameManager.local_peer_id and not u.ai_controlled:
 		return C_ALLY
 	return C_FRIENDLY
+
+
+# Colour of a shot fired by side `team`, from the local player's point of view.
+# Shots and tracers store the shooter's team and pick the colour at draw time
+# (the shooter may be dead by then), so a team-1 player sees their own fire in
+# the friendly colour.
+func _team_color(team: int) -> Color:
+	return C_FRIENDLY if team == _local_team else C_ENEMY
+
+
+# Draw colour of a _tracers entry. An entry with "team" is a shot: side colour,
+# then the optional variant tint ("variant_id") and "lighten". An entry without
+# it is a fixed-colour effect and carries its own "col".
+func _tracer_color(tr: Dictionary) -> Color:
+	if not tr.has("team"):
+		return tr.get("col", C_TEXT)
+	var c: Color = _variant_tint(_team_color(int(tr["team"])),
+		_variant_fx(String(tr.get("variant_id", ""))))
+	var lighten: float = float(tr.get("lighten", 0.0))
+	return c.lightened(lighten) if lighten > 0.0 else c
 
 
 # The carrier that owns `u` — its escort anchor, RTB destination and dock point.
@@ -8745,11 +8765,12 @@ func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit, roll_key: int
 
 func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> void:
 	var muzzle := _hardpoint_world(attacker, w)
-	var base_col: Color = C_FRIENDLY if attacker.team == 0 else C_ENEMY
 	# Per-variant FX overlay — heavier mounts and role tints. Stock / unmapped
-	# variants fall through to team-coloured 1.0 px tracers.
-	var fx: Dictionary = _variant_fx(String(w.get("variant_id", "")))
-	var col: Color = _variant_tint(base_col, fx)
+	# variants fall through to side-coloured 1.0 px tracers. The tracer stores
+	# the shooter's team and variant; its colour is picked at draw time
+	# (_tracer_color), never here in the sim.
+	var variant_id: String = String(w.get("variant_id", ""))
+	var fx: Dictionary = _variant_fx(variant_id)
 	var slot_class: String = String(w.get("slot_class", ""))
 	var base_w: float = float(_CANNON_BASE_WIDTH.get(slot_class, 1.0))
 	var width: float = base_w * float(fx.get("width_mul", 1.0))
@@ -8788,7 +8809,7 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		_tracers.append({
 			"from": muzzle, "to": miss_to,
 			"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
-			"col": col, "width": width,
+			"team": attacker.team, "variant_id": variant_id, "width": width,
 		})
 		return
 	# Hit — roll damage, draw tracer to target, apply.
@@ -8800,7 +8821,7 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 	_tracers.append({
 		"from": muzzle, "to": defender.position,
 		"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
-		"col": col, "width": width,
+		"team": attacker.team, "variant_id": variant_id, "width": width,
 	})
 	if dmg > 0.001:
 		_apply_damage(attacker, defender, dmg)
@@ -8829,8 +8850,10 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float,
 	if defender.traits != null:   # HOOK incoming_damage
 		dmg = defender.traits.incoming_damage(self, attacker, defender, dmg, kind)
 	defender.hull -= dmg
-	if dmg > 0.0:
-		defender.last_damaged_mission_time = _mission_time
+	# Any hit counts as being under fire, also one a shield or VETERAN_CREW
+	# absorbed in full: CARRIER_JUMP_FIRE_GRACE must not let a shielded carrier
+	# jump out while it is being shot.
+	defender.last_damaged_mission_time = _mission_time
 	_flashes.append({"pos": defender.position, "ttl": 0.28})
 	if defender.is_carrier and defender.team == 0:
 		_carrier_hit_flash = maxf(_carrier_hit_flash, 0.45)
@@ -12554,7 +12577,8 @@ func _notification(what: int) -> void:
 # Deterministic hash over the canonical sim state, exchanged every
 # STATE_HASH_INTERVAL ticks to catch desync. Folds, for every unit SORTED by id:
 # id, team, quantized position (rounded px), quantized hull (×1000), quantized
-# facing, plus the current _sim_tick. Excludes purely-cosmetic / per-client fields
+# facing, plus the current _sim_tick; then the projectile-id counter and every
+# projectile in list order (pid, kind, target, rounded position). Excludes purely-cosmetic / per-client fields
 # (velocity, fog sets, render transients). Cheap rolling fold via SimRandom.mix.
 # All clients running the identical sim must produce the identical value. (Agent
 # #2 hook.)
@@ -12583,9 +12607,24 @@ func compute_state_hash() -> int:
 			int(round(u.insys_jump_cooldown * 100.0)),
 		])
 		# Faction and per-unit trait state. Folded only when there is any, so an
-		# all-Federation game hashes exactly as it did before factions existed.
+		# all-Federation game adds no faction fold to the unit loop.
 		if u.faction != 0 or not u.fstate.is_empty():
 			h = SimRand.mix([h, u.faction, _fstate_hash(u.fstate)])
+	# Projectiles in flight are sim state too: a missile, torpedo or bolt that
+	# disagrees between peers decides later damage. Folded in list order (the
+	# list is built and pruned identically on every peer), position rounded to
+	# whole px like the units.
+	h = SimRand.mix([h, _proj_next_id, _projectiles.size()])
+	for p: Dictionary in _projectiles:
+		var ppos: Vector2 = p["pos"]
+		h = SimRand.mix([
+			h,
+			int(p["pid"]),
+			String(p["kind"]).hash(),
+			int(p["target_id"]),
+			int(round(ppos.x)),
+			int(round(ppos.y)),
+		])
 	return h
 
 

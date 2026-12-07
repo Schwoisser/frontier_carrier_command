@@ -230,7 +230,8 @@ func _cannon_of(u) -> Dictionary:
 	return {}
 
 
-# compute_state_hash exactly as it was before factions existed.
+# compute_state_hash without the faction fold: the unit fold as it was before
+# factions existed, then the projectile fold.
 func _legacy_hash(v: Node) -> int:
 	var ids: Array = v._units.keys()
 	ids.sort()
@@ -244,6 +245,11 @@ func _legacy_hash(v: Node) -> int:
 			int(round(u.insys_jump_remaining * 100.0)),
 			int(round(u.insys_jump_cooldown * 100.0)),
 		])
+	h = SimRand.mix([h, v._proj_next_id, v._projectiles.size()])
+	for p: Dictionary in v._projectiles:
+		var ppos: Vector2 = p["pos"]
+		h = SimRand.mix([h, int(p["pid"]), String(p["kind"]).hash(), int(p["target_id"]),
+			int(round(ppos.x)), int(round(ppos.y))])
 	return h
 
 
@@ -1019,20 +1025,31 @@ func _test_determinism() -> void:
 		fed["hashes"], fed["legacy"])
 	ok("the hash moves with the sim", fed["hashes"][0] != fed["hashes"][DET_CHECKPOINTS.size() - 1])
 
-	# Stub factions on both sides: every unit is stamped, the battle plays out
-	# move for move like the Federation one, and only the faction fold differs.
+	# Empty packages on both sides: every unit is stamped, every hook call site
+	# runs and is a no-op, so the battle plays out move for move like the
+	# Federation one and only the faction fold differs. The real packages are
+	# swapped out for the run and put back after it.
+	var real_cat: RefCounted = FactionHulls.handler(CAT)
+	var real_lit: RefCounted = FactionHulls.handler(LIT)
+	FactionHulls.register(CAT, FactionBase.new())
+	FactionHulls.register(LIT, FactionBase.new())
 	var stub: Dictionary = _run_brawl(CAT, LIT)
+	var stub_again: Dictionary = _run_brawl(CAT, LIT)
+	FactionHulls.register(CAT, real_cat)
+	FactionHulls.register(LIT, real_lit)
 	eq("every unit of a faction game is stamped with its side's faction",
 		int(stub["unstamped"]), 0)
-	# Move-for-move equality holds only while both packages are stubs; a real
-	# package changes the battle, and its own suite replays it.
-	if FactionHulls.traits(CAT) == null and FactionHulls.traits(LIT) == null:
-		eq("a stub-faction game has the same units", int(stub["units"]), int(fed["units"]))
-		eq("a stub-faction game plays out exactly like the Federation one",
-			stub["legacy"], fed["legacy"])
+	eq("a stub-faction game has the same units", int(stub["units"]), int(fed["units"]))
+	eq("a stub-faction game plays out exactly like the Federation one",
+		stub["legacy"], fed["legacy"])
 	for i in DET_CHECKPOINTS.size():
 		ok("faction is part of the state hash @ tick %d" % DET_CHECKPOINTS[i],
 			stub["hashes"][i] != fed["hashes"][i])
 
+	eq("a stub-faction game replays to the same hashes",
+		stub_again["hashes"], stub["hashes"])
+
+	# The real packages, mixed: a replay agrees.
+	var real: Dictionary = _run_brawl(CAT, LIT)
 	var again: Dictionary = _run_brawl(CAT, LIT)
-	eq("a faction game replays to the same hashes", again["hashes"], stub["hashes"])
+	eq("a faction game replays to the same hashes", again["hashes"], real["hashes"])

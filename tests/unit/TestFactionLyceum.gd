@@ -573,6 +573,10 @@ func _test_units_and_traits() -> void:
 	var tracers: int = v._tracers.size()
 	v._roll_damage(fighter, beam, foe, key)
 	ok("a beam hit draws a line", v._tracers.size() > tracers)
+	var beam_tr: Dictionary = v._tracers[v._tracers.size() - 1]
+	eq("…that stores the shooter's team", int(beam_tr.get("team", -1)), fighter.team)
+	eq("…and draws in its side colour, lightened", v._tracer_color(beam_tr),
+		v._team_color(fighter.team).lightened(Lyceum._BEAM_LIGHTEN))
 	eq("…which does not touch the state hash", v.compute_state_hash(), h_tr)
 
 	# A Federation shooter never reaches any of this.

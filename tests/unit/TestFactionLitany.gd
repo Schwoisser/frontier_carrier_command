@@ -423,6 +423,19 @@ func _test_shield() -> void:
 	eq("…and starts the 4 s recharge delay", _wait(acolyte), 120)
 	ok("the shield is part of the state hash", v.compute_state_hash() != h0)
 
+	# A hit the shield absorbs in full still counts as being under fire, so a
+	# shielded carrier cannot jump out through CARRIER_JUMP_FIRE_GRACE.
+	_refill(carrier)
+	v._mission_time = 50.0
+	carrier.last_damaged_mission_time = -100.0
+	v._apply_damage(foe, carrier, 0.05)
+	approx("an absorbed hit leaves the carrier hull alone", carrier.hull, 1.0, 0.0001)
+	approx("…but marks the carrier as under fire", carrier.last_damaged_mission_time,
+		50.0, 0.0001)
+	ok("…inside the jump fire grace", v._mission_time - carrier.last_damaged_mission_time
+		< TacticalScript.CARRIER_JUMP_FIRE_GRACE)
+	_refill(carrier)
+
 	# Recharge: nothing for 4 s, then full capacity in 6 s.
 	_tick(v, 119)
 	approx("no recharge inside the delay", _shield(acolyte), 0.25, 0.0001)

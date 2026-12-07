@@ -22,7 +22,8 @@
 # The processes start and stop a few hundred ms apart, so one log can carry a
 # hash line or two past the point the other stopped. Only the common prefix
 # (the first min(len) hash lines) is compared; a run where the logs disagree
-# inside that prefix is a desync.
+# inside that prefix is a desync. Any `[MPTEST] FAIL` line in any client log
+# (a harness invariant a process checks alone) also fails the run.
 #
 # Run from the project root. Needs `godot` on PATH.
 set -uo pipefail
@@ -66,6 +67,11 @@ echo "  desyncs: $(cat "$DIR"/*.log | grep -c DESYNC)"
 echo "  engine errors: $(cat "$DIR"/*.log | grep -cE '^(ERROR|SCRIPT ERROR)')"
 fails=$(cat "$DIR"/*.log | grep -c 'MPTEST\] FAIL')
 echo "  harness failures: $fails"
+if [ "$fails" -gt 0 ]; then
+  ok=0
+  grep -H 'MPTEST\] FAIL' "$DIR"/*.log | sed 's/^/    /'
+fi
 grep -h "view up" "$DIR"/*.log | sed 's/^/  /'
+# Logs are kept on failure and removed only after a clean run.
 if [ $ok -eq 1 ]; then echo "  => LOCKSTEP OK"; else echo "  => FAILED (logs in $DIR)"; exit 1; fi
 rm -rf "$DIR"

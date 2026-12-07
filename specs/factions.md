@@ -323,17 +323,26 @@ Rules for a trait:
   or `bool`). It is folded into `compute_state_hash`. The handler is a shared
   singleton; never keep sim state on it.
 - **State hash.** A unit adds `faction` and its `fstate` to the hash only when
-  `faction != 0` or `fstate` is not empty. An all-Federation game therefore
-  hashes exactly as it did before factions.
+  `faction != 0` or `fstate` is not empty, so an all-Federation game hashes
+  without any faction fold. Projectiles of every kind are folded after the
+  units: `_proj_next_id`, the count, and per projectile in list order its
+  `pid`, kind, `target_id` and rounded position.
+- **Shot colours are picked at draw time.** A tracer or projectile stores the
+  shooter's `team` (a tracer may add `variant_id` and `lighten`); the view
+  colours it with `_tracer_color` / `_team_color` against `_local_team`. A
+  sim hook never reads a view colour. A fixed-colour cue stores `col` and no
+  `team`.
 - **Random numbers** come from `SimRandom` with a key built from the sim tick
   and unit ids.
 - **Limits of the hooks today.** A projectile whose shooter died before impact
   is resolved with a stand-in attacker: no `outgoing_damage`, no `on_kill`. For
   a missile or torpedo, `w` in `outgoing_damage` holds only `kind`,
-  `damage_mul`, `bias_capital` and `bias_fighter`. Props run no hooks. A new
-  projectile kind (plasma bolt) and point-defence traits (weak PD, Mirror PD)
-  have no hook; those packages add their own code at the PD and projectile
-  sites.
+  `damage_mul`, `bias_capital` and `bias_fighter`. Props run no hooks. A
+  travelling gun shot has no hook of its own: a faction's `shot_kind` calls
+  `view._spawn_bolt(attacker, w, target, speed)` and returns `""`, and
+  `_advance_projectiles` resolves it in its `bolt` branch (`_bolt_step`).
+  Point defence reaches a faction only through `pd_intercept_chance`; an own
+  screen (Mirror PD) runs from `on_tick`.
 
 #### Draw seam
 
@@ -427,47 +436,90 @@ existing suites green).
 - Pilot names and portraits per faction: not in this pass.
 - Faction-specific missions or war-map behaviour: not in this pass.
 
-## 7. Handover: state on 2026-12-05 and next steps
+## 7. Handover: state on 2026-12-07 and next steps
 
-Written mid-flight so a fresh session can pick up. Nothing in F1–F3 is
-committed; all of it sits uncommitted in the working tree on `main`. Last
-commit: `b739984` (F0a + F0b).
+Written mid-flight so a fresh session can pick up. F1–F3 is committed and
+pushed as `842a7e5`; the fix pass on top of it (§7.2) was reviewed, verified
+and committed on 2026-12-07. Next is F4 (§7.2a step 5).
 
 ### 7.1 State
 
-| Package | State | Verified by |
+| Step | State | Verified by |
 |---|---|---|
-| F2 Lyceum | Finished by its agent | Agent only: full suite (41 suites) and four lockstep matches on port 7802. Not rerun on the combined tree. |
-| F1 Cave Cats | Finished by its agent | Agent only: full suite (41 suites, incl. FactionLyceum and FactionLitany as they stood) and four lockstep matches on port 7801. Not rerun on the combined tree. |
-| F3 Litany | Finished by its agent | Agent only: full suite (41 suites) and four lockstep matches on port 7803. Not rerun on the combined tree. |
+| F1–F3 combined tree (`842a7e5`) | Committed, pushed | 2026-12-06: full suite 41 suites / 5103 assertions pass; 12 lockstep matches all LOCKSTEP OK (FED-only `1v1`/`coop`/`campaign` with AI=FED, `1v1` CAT,LYC / LYC,LIT / LIT,CAT, `campaign` CAT,LYC, `coop` with AI = CAT, LYC, LIT). |
+| Whole-diff review of `842a7e5` | Done 2026-12-06 | Review agent. No desync bugs. Findings triaged with Milan into Fix / Drop; see §7.3 and §7.8 status blocks. |
+| `campaign: sector instances live` harness FAIL | Cause found | 2/5 runs on HEAD and 2/5 on `b739984`, so it predates factions. The harness jumps the host to `adjacent_indices[0]`; when that is the guest's sector the two merge and only one instance is left. Reproducible with match seed 2283737433. |
+| Fix pass (§7.2) | Reviewed, committed 2026-12-07 | Diff review: no desync, no loosened assertion; stale hash comment fixed. Full suite 41 suites / 5120 assertions pass. 9 lockstep matches all LOCKSTEP OK with zero `[MPTEST] FAIL`: FED `1v1`, `1v1` LYC,LIT and LIT,CAT, `coop` AI=LIT, and 5× `campaign` AI=FED (the instance check failed 2/5 before H1). |
 
-All three agents have handed back (reports summarized in §7.3–7.8). Each ran
-the full suite on the shared tree near its end, but nobody has run it, or the
-lockstep matches, on the final combined tree, and nobody has reviewed the
-`TacticalView.gd` diff as a whole.
+### 7.2 Fix pass in the working tree (2026-12-07)
 
-### 7.2 Steps left, in order
+Seven approved fixes, made by one agent that was stopped before its match
+runs. Its edits look complete for all seven; nobody has reviewed them.
 
-1. Read §7.3–7.8.
-2. Review the whole uncommitted diff. Look hardest at `TacticalView.gd` (three
-   agents edited it), at the new projectile kind in the state hash (F3), and at
-   every change to `tests/unit/TestFactions.gd` (foundation suite: check that
-   no assertion was loosened to make a package pass).
-3. Apply the fixes in §7.3.
-4. Combined tree: full suite, then `mp_match_test.sh` `1v1 2`, `coop 2`,
-   `campaign 2` with Federation only (regression), and one mixed run per
-   pairing, e.g. `MPTEST_FACTIONS=CAT,LYC`, `LYC,LIT`, `LIT,CAT`, plus
-   `MPTEST_AI_FACTION` set to each new faction in `coop 2`. All must print
-   LOCKSTEP OK.
-5. Commit and push (one commit per faction if the diff splits cleanly,
-   otherwise one).
-6. F4 (§5): headless faction-duel tool (equal-cost bot fleets, N seeds,
+1. **Shot colours by side.** Tracers and projectiles store the shooter's
+   `team` (plus optional `variant_id` / `lighten`); `TacticalView._team_color`
+   and `_tracer_color` pick the colour at draw time against `_local_team`.
+   Covers the base cannon tracer, projectile and bolt drawing, and both
+   Lyceum beams. A fixed-colour cue keeps `col` and has no `team`.
+2. **Shield-absorbed hits count as under fire.** `_apply_damage` sets
+   `last_damaged_mission_time` on every hit.
+3. **Projectiles in the state hash.** `compute_state_hash` folds
+   `_proj_next_id`, the count, and per projectile `pid`, kind hash,
+   `target_id`, rounded position. The all-Federation hash changes. A
+   comment just above that fold (TacticalView.gd ~:12610, "hashes exactly as
+   it did before factions existed") is now stale for the hash as a whole;
+   fix its wording.
+4. **Stub-equality test restored** in `tests/unit/TestFactions.gd`: registers
+   empty packages for `CAT` and `LIT`, runs the brawl, restores the real ones.
+5. **H1 harness jump** (`tests/tools/MpMatchTest.gd`): the scripted jump picks
+   a neighbour no human holds, or expects one instance when none is free.
+6. **H2 script verdict** (`tests/tools/mp_match_test.sh`): any
+   `[MPTEST] FAIL` line fails the run; logs are kept on failure.
+7. **Docs:** §4.1 (state hash, shot colours, bolt hook) and the status blocks
+   in §7.3 and §7.8.
+
+New tests from the pass: `TestMultiplayerSim.gd` (+40 lines),
+`TestFactionLitany.gd` (+13), `TestFactionLyceum.gd` (+4). Check them.
+
+### 7.2a Steps left, in order
+
+Steps 1–4 done 2026-12-07.
+
+1. Review the uncommitted diff (`git diff`), hardest at `TacticalView.gd`
+   (draw-time colour helpers must stay render-only; the hash fold),
+   `TestFactions.gd` (no loosened assertion) and `MpMatchTest.gd` (H1 logic).
+   Fix the stale hash comment (item 3).
+2. Full suite: `godot --headless --path . res://tests/TestRunner.tscn`.
+3. Matches, sequential, with the fixed script: `1v1 2`;
+   `MPTEST_AI_FACTION=FED campaign 2`; `MPTEST_FACTIONS=LYC,LIT 1v1 2`;
+   `MPTEST_FACTIONS=LIT,CAT 1v1 2`; `MPTEST_AI_FACTION=LIT coop 2`; and
+   `campaign 2` on seed 2283737433 (or 5 runs of
+   `MPTEST_AI_FACTION=FED campaign 2`). All LOCKSTEP OK, zero `[MPTEST] FAIL`.
+4. Commit (one `fix(factions)` commit is fine) and push.
+5. F4 (§5): headless faction-duel tool (equal-cost bot fleets, N seeds,
    win-rate table for all six pairings), `AbstractCombat` weights per faction,
-   bot purchases per faction, docs.
+   bot purchases per faction, docs. Balance flags to feed it: §7.5, §7.7,
+   §7.8, §7.9.
 
-### 7.3 Review findings not yet fixed (F2 Lyceum)
+Not traced: in two HEAD `campaign` runs before the fix, only the host printed
+the FAIL (the host disconnected first). Likely teardown order; recheck once
+H1 is in.
+
+### 7.3 Review findings (F2 Lyceum)
 
 Found in a first read of the F2 diff. None is a desync.
+
+**Status (2026-12-07):**
+
+- Fixed: beam colour. Tracers and projectiles store the shooter's team; the
+  view picks the colour at draw time (also the base cannon tracer and the
+  projectile and bolt draw).
+- Fixed: dead guard. The stub-equality block registers empty packages for
+  `CAT` and `LIT`, runs the brawl, and restores the real ones.
+- Dropped (decided): intercept `remove_at` one-tick bucket lag; the double
+  Lyceum beam line (decide on screen); a stealth placeholder for the new
+  factions; the circular Lyceum price test; `on_tick` walking every unit
+  (revisit in WP5 profiling).
 
 - **Beam colour reads `team == 0`.** `Lyceum.gd` `outgoing_damage` and
   `on_tick` pick `view.C_FRIENDLY if u.team == 0 else view.C_ENEMY` for the
@@ -605,6 +657,16 @@ bolt: a faction's `shot_kind` calls `view._spawn_bolt(attacker, w, target, speed
 and returns `""`. `_spawn_projectile` now returns the projectile dictionary.
 `_advance_projectiles` has one unguarded `if p_kind == "bolt":` branch
 (`_bolt_step`).
+
+**Status (2026-12-07):**
+
+- Fixed: shielded carrier jump. `_apply_damage` sets
+  `last_damaged_mission_time` on every hit, absorbed or not.
+- Fixed: projectiles (all kinds) are folded into `compute_state_hash`.
+- Fixed: §4.1 "Limits of the hooks today" describes the bolt.
+- Fixed: harness. The scripted jump picks a neighbour no human holds (or
+  expects one instance when none is free), and `mp_match_test.sh` fails a run
+  on any `[MPTEST] FAIL` line and keeps its logs on failure.
 
 **To check in review (my flags, not the agent's):**
 

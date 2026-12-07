@@ -70,6 +70,11 @@ var _view: Node = null
 var _elapsed: float = 0.0
 var _last_hashed_tick: int = -1
 var _started: bool = false
+# Campaign: latched at TRAVEL_AT_TICK on every client from the same sim state.
+# 2 when the host's jump lands in a sector no human holds (a new instance
+# spawns), 1 when every neighbour is held and the jump merges two instances.
+var _travel_planned: bool = false
+var _expect_instances: int = 2
 
 
 var _setup_done: bool = false
@@ -234,16 +239,13 @@ func _process(delta: float) -> bool:
 		if lk.confirmed_tick == 90:
 			var C = load("res://scripts/net/CommandData.gd")
 			_view.submit_command(C.set_order(_view._carrier_id + 1, 1))
-		# Campaign: the host's carrier hops to the HQ's first neighbour, so a
-		# sector instance spawns mid-match on every client.
-		if _role == "host" and net.is_campaign() \
+		# Campaign: the host's carrier hops to the first neighbour no human
+		# holds, so a sector instance spawns mid-match on every client. Every
+		# client works out the same pick (sim state only) to set its expectation.
+		if net.is_campaign() and not _travel_planned \
 				and lk.confirmed_tick == TRAVEL_AT_TICK:
-			var C = load("res://scripts/net/CommandData.gd")
-			var src: int = int(_view._current_sector_idx)
-			var adj: Array = root.get_node("WarStateManager").sectors[src].adjacent_indices
-			if not adj.is_empty() and _view._carrier_id >= 0:
-				print("[MPTEST] travel jump %d -> %d" % [src, int(adj[0])])
-				_view.submit_command(C.travel_jump(_view._carrier_id, int(adj[0])))
+			_travel_planned = true
+			_plan_travel(net)
 		if lk.confirmed_tick > _last_hashed_tick \
 				and lk.confirmed_tick % HASH_EVERY == 0:
 			_last_hashed_tick = lk.confirmed_tick
@@ -254,6 +256,40 @@ func _process(delta: float) -> bool:
 		_report()
 		return true
 	return false
+
+
+# The host's sector and its travel destination: the first neighbour, in
+# adjacency order, that no human commander holds. With none free the host jumps
+# to the first neighbour anyway and the two instances merge, so only one is
+# expected to be live.
+func _plan_travel(net: Node) -> void:
+	var host_ps = null
+	var held: Dictionary = {}
+	for ps in root.get_node("GameManager").commanders():
+		if ps.is_bot:
+			continue
+		held[int(ps.current_sector_idx)] = true
+		if int(ps.peer_id) == 1:
+			host_ps = ps
+	if host_ps == null:
+		return
+	var src: int = int(host_ps.current_sector_idx)
+	var adj: Array = root.get_node("WarStateManager").sectors[src].adjacent_indices
+	if adj.is_empty():
+		return
+	var dest: int = -1
+	for a in adj:
+		if not held.has(int(a)):
+			dest = int(a)
+			break
+	if dest < 0:
+		dest = int(adj[0])
+		_expect_instances = 1
+	print("[MPTEST] travel plan %d -> %d (expect %d instances)"
+		% [src, dest, _expect_instances])
+	if _role == "host" and _view._carrier_id >= 0:
+		var C = load("res://scripts/net/CommandData.gd")
+		_view.submit_command(C.travel_jump(_view._carrier_id, dest))
 
 
 func _report() -> void:
@@ -272,8 +308,8 @@ func _report() -> void:
 				_check("AI side faction %s is side %d's (no human there)"
 					% [Factions.tag(_ai_faction), side], int(side_f[side]) == _ai_faction)
 	if _view != null and root.get_node("NetManager").is_campaign():
-		_check("campaign: sector instances live",
-			_view._get_driver().instance_count() >= 2)
+		_check("campaign: sector instances live (>= %d)" % _expect_instances,
+			_view._get_driver().instance_count() >= _expect_instances)
 	print("[MPTEST] %s done — confirmed_tick=%d" % [_role, lk.confirmed_tick])
 
 

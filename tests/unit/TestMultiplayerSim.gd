@@ -27,6 +27,7 @@ func run() -> void:
 	_test_no_sector_travel_or_resupply_in_a_match()
 	_test_passive_abilities_work_for_a_team1_human()
 	_test_view_helpers_are_side_relative()
+	_test_shot_colours_are_side_relative()
 	_cleanup_net()
 
 
@@ -179,4 +180,43 @@ func _test_view_helpers_are_side_relative() -> void:
 		ok("own carrier is never fog-hidden", not v._fog_hidden(mine))
 		ok("own carrier is on my side", v._is_friendly_view(mine))
 		ok("opposing carrier is not", not v._is_friendly_view(theirs))
+	_unmount(v)
+
+
+# Shot colours are picked at draw time from the shooter's team against
+# _local_team; the sim only stores the team. A team-1 player sees their own
+# fire in the friendly colour.
+func _test_shot_colours_are_side_relative() -> void:
+	var v := _mount("1v1", _roster(2, [1, 0]))
+	eq("own side's shots read friendly", v._team_color(1), v.C_FRIENDLY)
+	eq("the other side's shots read enemy", v._team_color(0), v.C_ENEMY)
+	var mine: Object = null
+	var theirs: Object = null
+	for u in v._units.values():
+		if not u.is_carrier:
+			continue
+		if u.team == 1 and mine == null:
+			mine = u
+		elif u.team == 0 and theirs == null:
+			theirs = u
+	var gun: Dictionary = {}
+	if mine != null:
+		for w: Dictionary in mine.weapons:
+			if String(w["kind"]) == "cannon":
+				gun = w
+				break
+	ok("a team-1 carrier with a gun and a target", not gun.is_empty() and theirs != null)
+	if not gun.is_empty() and theirs != null:
+		var n: int = v._tracers.size()
+		v._apply_cannon_damage(mine, gun, theirs)
+		eq("a cannon shot leaves one tracer", v._tracers.size(), n + 1)
+		var tr: Dictionary = v._tracers[v._tracers.size() - 1]
+		eq("the tracer stores the shooter's team", int(tr.get("team", -1)), 1)
+		ok("…and no colour baked in by the sim", not tr.has("col"))
+		eq("…and draws in the friendly colour for its own side", v._tracer_color(tr),
+			v._variant_tint(v.C_FRIENDLY, v._variant_fx(String(gun.get("variant_id", "")))))
+	eq("a lightened shot is lightened from the side colour",
+		v._tracer_color({"team": 0, "lighten": 0.35}), v.C_ENEMY.lightened(0.35))
+	var fixed := Color(1.0, 0.78, 0.30)
+	eq("a fixed-colour effect keeps its colour", v._tracer_color({"col": fixed}), fixed)
 	_unmount(v)

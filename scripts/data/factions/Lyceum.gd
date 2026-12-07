@@ -252,6 +252,8 @@ const _SALT_INTERCEPT: int = 0x4C59_5044
 const _BEAM_LIFE: float = 0.22
 const _BEAM_WIDTH: float = 1.0
 const _BEAM_FOCUS_WIDTH: float = 2.0
+# The beam is the shooter's side colour (picked by the view at draw time), lightened.
+const _BEAM_LIGHTEN: float = 0.35
 
 
 func faction_id() -> int:
@@ -334,7 +336,7 @@ func outgoing_damage(view, attacker, w: Dictionary, defender, dmg: float) -> flo
 	view._tracers.append({
 		"from": view._hardpoint_world(attacker, w), "to": defender.position,
 		"ttl": _BEAM_LIFE, "life": _BEAM_LIFE,
-		"col": (view.C_FRIENDLY if attacker.team == 0 else view.C_ENEMY).lightened(0.35),
+		"team": attacker.team, "lighten": _BEAM_LIGHTEN,
 		"width": _BEAM_WIDTH + _BEAM_FOCUS_WIDTH * (bonus / FOCUS_MAX_BONUS),
 	})
 	return dmg * (1.0 + bonus)
@@ -374,7 +376,7 @@ func on_tick(view, _dt: float) -> void:
 		# Render-only: the intercept beam, and a flash when it lands.
 		view._tracers.append({
 			"from": u.position, "to": at, "ttl": _BEAM_LIFE, "life": _BEAM_LIFE,
-			"col": (view.C_FRIENDLY if u.team == 0 else view.C_ENEMY).lightened(0.35),
+			"team": u.team, "lighten": _BEAM_LIGHTEN,
 			"width": _BEAM_WIDTH,
 		})
 		if hit:
