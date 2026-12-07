@@ -9,6 +9,9 @@ const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
+const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
+# Seconds a missile / torpedo / bolt shows a launch flash at its muzzle.
+const PROJ_MUZZLE_TIME: float = 0.08
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
 const TacticalBotControllerScript = preload("res://scripts/sim/TacticalBotController.gd")
 const SectorSimDriverScript = preload("res://scripts/sim/SectorSimDriver.gd")
@@ -2635,12 +2638,24 @@ func _draw_world() -> void:
 				var n_trail: int = unit.trail.size()
 				var pts := PackedVector2Array()
 				var cols := PackedColorArray()
+				# A sprite hull's trail is its exhaust: it leaves the engines
+				# (mounts.json), the newest stretch in the faction's exhaust
+				# colour, then fades into the side colour.
+				var sprite_trail: bool = not ShipVisuals.sprite_entry(
+					unit.faction, unit.unit_type, 1).is_empty()
+				var exhaust: Color = FxVisuals.engine_look(unit.faction)["glow"]
 				for k in 6:
 					var idx: int = n_trail - 1 - k * 2
 					if idx < 0:
 						break
-					pts.append(w2s(unit.trail[idx]))
+					if k == 0 and sprite_trail:
+						pts.append(ShipVisuals.engine_anchor(unit.faction,
+							unit.unit_type, 1, w2s(unit.trail[idx]), unit.facing))
+					else:
+						pts.append(w2s(unit.trail[idx]))
 					var c: Color = col if k < 3 else dim
+					if sprite_trail and k < 2:
+						c = exhaust
 					if diving:
 						c = Color(min(1.0, c.r + 0.30), min(1.0, c.g + 0.20), c.b)
 					var op: float = (1.0 - k * 0.14) * trail_alpha_mul
@@ -2654,6 +2669,7 @@ func _draw_world() -> void:
 		var jp := w2s(j.pos)
 		var t: float = clampf(j.ttl / j.life, 0.0, 1.0)        # 1 → 0
 		var half: float = 46.0
+		FxVisuals.draw_jump_flash(self, jp, 30.0 * (1.4 - t * 0.4), t * 0.9)
 		draw_line(jp + Vector2(0, -half), jp + Vector2(0,  half),
 			Color(1, 1, 1, t), 2.0)
 		draw_line(jp + Vector2(0, -half), jp + Vector2(0,  half),
@@ -2693,7 +2709,7 @@ func _draw_world() -> void:
 		# A contact that is not one of the known ghost shapes reads as a cruiser.
 		ShipVisuals.draw_ship(self, int(lk.get("faction", 0)),
 			lk_type if _GHOST_HULL_TYPES.has(lk_type) else "cruiser", 1,
-			ghost_sp, ghost_facing, ghost_col)
+			ghost_sp, ghost_facing, ghost_col, 1.0, "ghost")
 		# §06 F7 — dashed-diamond tracking bracket around ghost
 		var bracket: Array = [
 			Vector2(0, -32), Vector2(32, 0), Vector2(0, 32), Vector2(-32, 0)
@@ -2744,12 +2760,16 @@ func _draw_world() -> void:
 					var first_half: int = dot_count / 2
 					var c: Color = pcol if k < first_half else pdim
 					draw_circle(tr_p, r, Color(c.r, c.g, c.b, op))
-			draw_circle(psp, 1.6 * head_mul, pcol)
+			# Side-coloured halo under the faction's missile / rocket sprite.
+			draw_circle(psp, 2.6 * head_mul, Color(pcol.r, pcol.g, pcol.b, 0.55))
+			if not FxVisuals.draw_projectile(self, p, psp, -back, head_mul):
+				draw_circle(psp, 1.6 * head_mul, pcol)
 		elif String(p["kind"]) == "bolt":
-			# Bolt: a short bright streak with a hot head, in the side colour.
+			# Bolt: a short streak in the side colour under the plasma sprite.
 			var bolt_tail := psp + back * maxf(5.0, 9.0 * cam_zoom)
 			draw_line(bolt_tail, psp, Color(pcol.r, pcol.g, pcol.b, 0.55), 2.6)
-			draw_line((bolt_tail + psp) * 0.5, psp, pcol.lerp(Color.WHITE, 0.6), 1.4)
+			if not FxVisuals.draw_projectile(self, p, psp, -back, head_mul):
+				draw_line((bolt_tail + psp) * 0.5, psp, pcol.lerp(Color.WHITE, 0.6), 1.4)
 		else:
 			if String(p.get("look", "")) == "plasma":
 				# Plasma torpedo: a glowing head on the ordinary torpedo line.
@@ -2769,6 +2789,14 @@ func _draw_world() -> void:
 				var wave_w: float = 1.4 * head_mul
 				draw_line(tail, mid, Color(pcol.r, pcol.g, pcol.b, wave_alpha), wave_w)
 				draw_line(mid, psp, Color(pcol.r, pcol.g, pcol.b, wave_alpha), wave_w)
+			FxVisuals.draw_projectile(self, p, psp, -back, head_mul)
+		# Launch flash at the muzzle for the first moments of flight.
+		if draw_proj_flourish:
+			var age: float = float(p["life"]) - float(p["ttl"])
+			if age < PROJ_MUZZLE_TIME:
+				FxVisuals.draw_muzzle(self, w2s((p["pos"] as Vector2) - vel * age),
+					int(p.get("faction", 0)), 7.0 * head_mul,
+					1.0 - age / PROJ_MUZZLE_TIME)
 	_perf_end("draw_projectiles")
 
 	# Cannon tracers — short fading line shooter→target. Width is per-shot
@@ -2780,8 +2808,25 @@ func _draw_world() -> void:
 			var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
 			var tc: Color = _tracer_color(tr)
 			var tw: float = float(tr.get("width", 1.0))
-			draw_line(w2s(tr["from"] as Vector2), w2s(tr["to"] as Vector2),
-				Color(tc.r, tc.g, tc.b, t_alpha), tw)
+			var ta := w2s(tr["from"] as Vector2)
+			var tb := w2s(tr["to"] as Vector2)
+			if not tr.has("team"):
+				# Cosmetic cue (Cave Cats pounce streaks): its own colour, a line.
+				draw_line(ta, tb, Color(tc.r, tc.g, tc.b, t_alpha), tw)
+				continue
+			# The side-coloured line stays under every faction look, so who
+			# fired reads at a glance; the faction sprite rides on top.
+			var tfac: int = int(tr.get("faction", 0))
+			var beam: bool = tr.has("lighten") or tfac == Factions.Id.LYCEUM
+			draw_line(ta, tb, Color(tc.r, tc.g, tc.b, t_alpha * (0.55 if beam else 0.45)),
+				maxf(1.0, tw * (0.8 if beam else 0.7)))
+			if beam:
+				FxVisuals.draw_beam(self, ta, tb, tw, t_alpha)
+			else:
+				FxVisuals.draw_cannon_tracer(self, ta, tb, 1.0 - t_alpha, tw, tfac, t_alpha)
+			if t_alpha > 0.45:
+				FxVisuals.draw_muzzle(self, ta, tfac, 4.0 + tw * 1.5,
+					(t_alpha - 0.45) / 0.55)
 
 	# Hit flashes — F3 burst: cross + diagonals + bright center. 6 px crosses
 	# collapse to a single pixel at low zoom; skip.
@@ -2810,6 +2855,8 @@ func _draw_world() -> void:
 		var fade: float = 1.0 - t
 		var s: float = e.scale                                  # ring radius factor
 		var ekind: String = String(e.get("kind", "death"))
+		if _draw_explosion_sprite(e, sp, t, ekind):
+			continue
 		match ekind:
 			"torpedo":
 				# Impact-tier torpedo — punchier than missile, smaller than a
@@ -3577,9 +3624,9 @@ func _draw_hangar_panel(font: Font) -> void:
 
 		# Sprite cell — wing blip drawn nose-up (facing = -PI/2)
 		var sprite_center := Vector2(px + 22.0, ry + 20.0)
-		var sprite_col := C_DIM if unit.docked else C_ACCENT
+		var sprite_col := Color(C_DIM, 0.6) if unit.docked else C_ACCENT
 		ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sprite_center,
-			-PI * 0.5, sprite_col)
+			-PI * 0.5, sprite_col, 1.0, "", 26.0)
 
 		# Bay code + type label (e.g. "B3 Fighter MkII")
 		var wdata: WingData = _wing_data_for(unit)
@@ -5191,6 +5238,8 @@ func _unload_sector() -> void:
 	_tracers.clear()
 	_flashes.clear()
 	_explosions.clear()
+	_shield_seen.clear()
+	_shield_hit_at.clear()
 	_jump_flashes.clear()
 	_jump_fx.clear()          # hyperspace bursts — must not linger into the next sector
 	_pings.clear()
@@ -8810,6 +8859,7 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 			"from": muzzle, "to": miss_to,
 			"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
 			"team": attacker.team, "variant_id": variant_id, "width": width,
+			"faction": attacker.faction,   # render look only
 		})
 		return
 	# Hit — roll damage, draw tracer to target, apply.
@@ -8822,6 +8872,7 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		"from": muzzle, "to": defender.position,
 		"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
 		"team": attacker.team, "variant_id": variant_id, "width": width,
+		"faction": attacker.faction,   # render look only
 	})
 	if dmg > 0.001:
 		_apply_damage(attacker, defender, dmg)
@@ -9004,6 +9055,9 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		"bias_fighter": float(w.get("bias_fighter", 1.0)),
 		"homing_turn": turn_rate,
 		"variant_id": String(w.get("variant_id", "")),
+		# Render look only (which sprite / muzzle flash) — the sim never reads
+		# it and compute_state_hash does not fold it.
+		"faction": attacker.faction,
 	}
 	_projectiles.append(proj)
 	return proj
@@ -9479,6 +9533,7 @@ func _spawn_impact_explosion(pos: Vector2, kind: String) -> void:
 		"capital": false,
 		"debris": debris,
 		"kind": kind,    # "missile" / "torpedo" routes to impact-tier rendering
+		"rot": fposmod(pos.x * 0.013 + pos.y * 0.029, TAU),   # sprite spin
 	})
 
 
@@ -9488,7 +9543,9 @@ func _spawn_explosion(unit: TUnit) -> void:
 	var capital := unit.is_carrier or unit.unit_type == "carrier" \
 		or unit.unit_type == "support_carrier" \
 		or unit.unit_type == "cruiser" or unit.unit_type == "destroyer"
-	var life: float = 0.85 if capital else 0.55
+	# Lives long enough for the explosion sprite frames to play out (render
+	# only — nothing in the sim waits on _explosions).
+	var life: float = 1.30 if capital else 0.70
 	var scale: float = 1.7 if capital else 1.5
 	var debris: Array = []
 	if capital:
@@ -9508,7 +9565,26 @@ func _spawn_explosion(unit: TUnit) -> void:
 		"capital": capital,
 		"debris": debris,
 		"kind": "death",
+		# Sprite flipbook: on-screen size from the hull's draw length, and a
+		# fixed spin so neighbouring kills don't look stamped.
+		"size": ShipVisuals.drawn_length(
+			"CARRIER" if unit.is_carrier else unit.unit_type,
+			int(GameManager.carrier_class)) * (1.35 if capital else 2.0),
+		"rot": fposmod(float(unit.id) * 1.37, TAU),
 	})
+
+
+# Explosion flipbook sprite for one _explosions entry. Returns false when the
+# frames are missing (the procedural rings draw instead). Render only.
+func _draw_explosion_sprite(e: Dictionary, sp: Vector2, t: float, ekind: String) -> bool:
+	var capital: bool = bool(e.get("capital", false))
+	var size_px: float
+	match ekind:
+		"torpedo": size_px = 26.0
+		"missile": size_px = 16.0
+		_: size_px = float(e.get("size", 90.0 if capital else 34.0))
+	return FxVisuals.draw_explosion(self, sp, t, capital, size_px,
+		float(e.get("rot", 0.0)))
 
 
 func _jump_in(pos: Vector2) -> void:
@@ -11217,7 +11293,8 @@ func _draw_wing_waypoints(wing: TUnit) -> void:
 
 func _draw_unit(unit: TUnit) -> void:
 	var sp  := w2s(unit.position)
-	if not _on_screen(sp, 30.0):
+	# 70 px margin: the largest sprite (a Super carrier) is ~145 px across.
+	if not _on_screen(sp, 70.0):
 		return
 	var col := _side_color(unit)
 	if unit.is_primary_target:
@@ -11238,8 +11315,12 @@ func _draw_unit(unit: TUnit) -> void:
 		var ring_a: float = 0.35 + 0.20 * abs(sin(_pulse * 2.4))
 		draw_arc(sp, 14.0, 0.0, TAU, 32, Color(col.r, col.g, col.b, ring_a), 0.8)
 
-	# Hull bar above unit
-	_draw_hull_bar(sp.x - 14, sp.y - 20, 28, 4, unit.hull,
+	# The hull first, so the hull bar and the rings read on top of a sprite.
+	_draw_unit_hull(unit, sp, col)
+
+	# Hull bar above unit (clear of a large sprite's nose)
+	var bar_y: float = sp.y - maxf(20.0, _unit_draw_len(unit) * 0.42 + 4.0)
+	_draw_hull_bar(sp.x - 14, bar_y, 28, 4, unit.hull,
 		_pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
 	if unit.traits != null:   # HOOK draw_status (render only)
 		unit.traits.draw_status(self, unit, sp)
@@ -11262,7 +11343,81 @@ func _draw_unit(unit: TUnit) -> void:
 		var fr: float = 18.0 + (1.0 - t) * 16.0
 		draw_arc(sp, fr, 0.0, TAU, 32, Color(C_DANGER.r, C_DANGER.g, C_DANGER.b, t * 0.85), 1.6)
 
-	# Shape dispatch
+	# Dead unit mark
+	if unit.hull <= 0.0:
+		draw_line(sp + Vector2(-7, -7), sp + Vector2(7,  7), C_DIM, 1.5)
+		draw_line(sp + Vector2( 7, -7), sp + Vector2(-7, 7), C_DIM, 1.5)
+
+
+# The hull itself through ShipVisuals (sprite, placeholder or blip), plus the
+# engine glow on a sprite's nozzles. Render only.
+func _draw_unit_hull(unit: TUnit, sp: Vector2, col: Color) -> void:
+	if not _draw_unit_shape(unit, sp, col):
+		return
+	if unit.fstate.has("sh"):
+		_draw_shield_hit(unit, sp)
+	if unit.hull <= 0.0 or cam_zoom < LOW_ZOOM_GATE:
+		return
+	var vt: Array = _unit_visual_type(unit)
+	var thrust: float = clampf(unit.velocity.length() / maxf(unit.speed, 1.0), 0.0, 1.0)
+	if unit.speed_mul > 1.0:
+		thrust = minf(1.35, thrust * unit.speed_mul)
+	var cloaked: bool = unit.cloak_until > _mission_time \
+		and unit.cloak_decloak_until <= _mission_time
+	ShipVisuals.draw_engines(self, unit.faction, String(vt[0]), int(vt[1]), sp,
+		unit.facing, thrust, col.a * (0.35 if cloaked else 1.0),
+		float(unit.id % 97) * 0.61, cam_zoom >= LOW_ZOOM_GATE * 1.2)
+
+
+# Litany aegis: when the unit's shield points ("sh", Litany.K_SHIELD) drop
+# since the last frame, the shield_bubble sprite lights up around the hull for
+# SHIELD_HIT_FX seconds. Render only: reads the sim, writes render dicts.
+const SHIELD_HIT_FX: float = 0.35
+var _shield_seen: Dictionary = {}       # unit id → shield points last frame
+var _shield_hit_at: Dictionary = {}     # unit id → FxVisuals.now() of the hit
+
+func _draw_shield_hit(unit: TUnit, sp: Vector2) -> void:
+	var sh: float = float(unit.fstate.get("sh", 0.0))
+	var last: float = float(_shield_seen.get(unit.id, sh))
+	_shield_seen[unit.id] = sh
+	var now: float = FxVisuals.now()
+	if sh < last - 0.0001:
+		_shield_hit_at[unit.id] = now
+	if not _shield_hit_at.has(unit.id):
+		return
+	var age: float = now - float(_shield_hit_at[unit.id])
+	if age > SHIELD_HIT_FX or age < 0.0:
+		_shield_hit_at.erase(unit.id)
+		return
+	var r: float = maxf(14.0, _unit_draw_len(unit) * 0.62)
+	FxVisuals.draw_shield_hit(self, sp, r, 1.0 - age / SHIELD_HIT_FX)
+
+
+# (unit_type, carrier_class) the hull is drawn as — the same keys
+# _draw_unit_shape hands ShipVisuals.
+func _unit_visual_type(unit: TUnit) -> Array:
+	if unit.unit_type == "transport" or unit.is_escort_target:
+		return ["transport", 1]
+	if unit.is_station:
+		return ["station", 1]
+	if unit.is_carrier:
+		return ["CARRIER", int(GameManager.carrier_class)]
+	if (unit.team == 1 or unit.is_npc_capital) and not unit.is_wing \
+			and not _NPC_HULL_TYPES.has(unit.unit_type):
+		return ["cruiser", 1]
+	return [unit.unit_type, 1]
+
+
+# On-screen length the hull is drawn at (sprite table), for placing overlays.
+func _unit_draw_len(unit: TUnit) -> float:
+	var vt: Array = _unit_visual_type(unit)
+	if ShipVisuals.sprite_entry(unit.faction, String(vt[0]), int(vt[1])).is_empty():
+		return 0.0
+	return ShipVisuals.length_px(String(vt[0]), int(vt[1]))
+
+
+# Returns false for hulls that get no engine pass (transports, stations).
+func _draw_unit_shape(unit: TUnit, sp: Vector2, col: Color) -> bool:
 	if unit.unit_type == "transport":
 		# Friendly transports (resupply / depots) render in the transport blue;
 		# enemy transports (LOGISTIC_STRIKE convoy) render in the enemy palette.
@@ -11271,23 +11426,24 @@ func _draw_unit(unit: TUnit) -> void:
 		ShipVisuals.draw_ship(self, unit.faction, "transport", 1, sp, unit.facing,
 			C_TRANSPORT if unit.team == 0 else C_ENEMY, unit.hull,
 			"decoy" if unit.is_decoy else "")
-		return
+		return false
 	if unit.is_station:
 		ShipVisuals.draw_ship(self, unit.faction, "station", 1, sp, unit.facing,
 			col, unit.hull)
-		return
+		return false
 	if unit.is_escort_target:
 		# same visual, friendly colour already correct
 		ShipVisuals.draw_ship(self, unit.faction, "transport", 1, sp, unit.facing,
 			C_TRANSPORT, unit.hull)
-		return
+		return false
 	if unit.is_carrier:
 		ShipVisuals.draw_ship(self, unit.faction, "CARRIER", GameManager.carrier_class,
 			sp, unit.facing, col, unit.hull)
 		# §11 floating callsign + hull readout above the carrier blip
 		var cls_lbl: String = ["ESCORT", "FLEET", "SUPER"][int(GameManager.carrier_class)]
 		var lbl := "CV · %s · HULL %d%%" % [cls_lbl, int(round(unit.hull * 100.0))]
-		draw_string(ThemeDB.fallback_font, sp + Vector2(-44, -30),
+		var lbl_y: float = -maxf(30.0, _unit_draw_len(unit) * 0.42 + 14.0)
+		draw_string(ThemeDB.fallback_font, sp + Vector2(-44, lbl_y),
 			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.85))
 	elif unit.team == 1 or unit.is_npc_capital:
@@ -11305,11 +11461,7 @@ func _draw_unit(unit: TUnit) -> void:
 	else:
 		ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sp,
 			unit.facing, col, unit.hull)
-
-	# Dead unit mark
-	if unit.hull <= 0.0:
-		draw_line(sp + Vector2(-7, -7), sp + Vector2(7,  7), C_DIM, 1.5)
-		draw_line(sp + Vector2( 7, -7), sp + Vector2(-7, 7), C_DIM, 1.5)
+	return true
 
 
 # NPC hull unit types that have a blip of their own, and the contact types a
@@ -13850,6 +14002,9 @@ func _draw_jump_fx() -> void:
 		var kind := String(fx["kind"])
 		var col := C_ACCENT
 		var z := cam_zoom
+		# The jump_flash sprite under the streaks: a burst that blooms and fades.
+		FxVisuals.draw_jump_flash(self, sp,
+			maxf(36.0, 300.0 * z) * (0.55 + 0.6 * prog), t * t)
 		# Radial streaks — 24 rays. Departure: streaks fly outward as prog rises.
 		# Arrival: streaks rush inward (start far, converge on the point).
 		var rays := 24

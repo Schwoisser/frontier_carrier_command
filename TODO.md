@@ -166,6 +166,32 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
 - [x] ~~`WarStateManager.start_campaign` does not reset `war_tick_count`.~~ Now resets
       it to 0 in `start_campaign` (determinism: bot/SimRandom keys fold on the tick).
 
+## Sprite rework leftovers (2026-12-08)
+
+Ship and fx sprites are wired in (`docs/rendering.md` § Ship sprites / § Effect
+sprites). Still open:
+
+- [ ] **Group B sprites** (`specs/sprite-assets.md` §5): carrier class variants
+      (escort / super), support carriers, transport, station, shuttle. Until then
+      carrier classes and support carriers draw the faction carrier at their own
+      size and the props keep the procedural blip.
+- [ ] **Small-craft size — Milan to judge in play.** Sprites are screen-constant
+      like the blips; small craft draw at 1.4× their old blip length (fighter
+      ~21 px, `ShipVisuals.SMALL_CRAFT_MUL`), capitals at the blip length
+      (cruiser 84 px). The art brief imagined a ~30 px fighter. Capitals overlap
+      heavily at the default zoom 0.16 in a big battle.
+- [ ] **Gun mounts are unused.** `mounts.json` "guns" points are not read; muzzle
+      flashes sit at the sim's `_hardpoint_world` origin, which does not match the
+      painted guns. Matching them means moving the sim hardpoint tables, not the
+      render.
+- [ ] **Hangar / loadout icons** use the full sprite at 20-26 px; a few hulls
+      (Lyceum recon, Litany scout) read as blobs at that size. A dedicated icon
+      set, or a per-role icon scale, if it bothers.
+- [ ] **Export preset**: `mounts.json` is loaded with `FileAccess`; when an export
+      preset is added, include `*.json` in its non-resource filter.
+- [ ] **Live check in the editor build**: only seen through
+      `tests/tools/SpriteShowcase.tscn` screenshots so far.
+
 ## Docs to update
 
 - [ ] `CLAUDE.md` + `docs/war-simulation.md` describe "war ticks fire 1 per jump" —

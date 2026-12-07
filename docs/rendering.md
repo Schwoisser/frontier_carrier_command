@@ -1,10 +1,46 @@
 # Rendering
 
-> **2026-12-04: ships are moving to image sprites.** See `CLAUDE.md` § Visual Style and `specs/sprite-assets.md`. Everything below describes the procedural blips, which remain as the fallback for a ship without a sprite and as the way the HUD and effects are drawn.
+> **2026-12-04: ships are moving to image sprites.** See `CLAUDE.md` § Visual Style and `specs/sprite-assets.md`. **2026-12-08: wired in** — § Ship sprites and § Effect sprites below describe the sprite path. The rest of this file describes the procedural blips, which remain as the fallback for a ship without a sprite and as the way the HUD, overlays and the side-coloured parts of effects are drawn.
 
 Procedural draw rules. The game uses **no sprites and no textures** — every blip, HUD element, and effect is composed from Godot `draw_*` calls. The aesthetic is monochrome radar: dark background, geometric blips, dashed route lines, soft glows.
 
 The blip silhouette geometry, palette, and effect rules are specified in `SPRITES.md` and visualised in `Frontier Carrier Command Sprites.html` (a Claude-Design-generated SVG sprite sheet). When adding or revising a blip, **mirror the SVG geometry from that sheet directly into `draw_*` calls** — the sheet is the design source of truth, but rendering stays procedural.
+
+## Ship sprites
+
+Every ship goes through `ShipVisuals.draw_ship(canvas, faction, unit_type, carrier_class, pos, facing, col, hull, variant, size_px)` (`scripts/render/ShipVisuals.gd`). The chain: **sprite → faction placeholder → Federation blip**.
+
+- **Lookup.** `sprite_entry(faction, unit_type, class)` walks `key_chain` (`<faction>/<role>.png`, then carrier classes / support carrier → the faction's `carrier.png`, transport / station → the Federation's) and caches `{tex, sil, key, len, mounts}` per (unit type, faction, class) — one dictionary lookup per ship per frame after the first.
+- **Size is a data table, never the texture.** `LENGTH_PX` gives each role's on-screen length in px (matched to the old blip extents, so the 24 px pick radius, the 18 px selection ring and the hull bar still fit); small craft get `SMALL_CRAFT_MUL`; a commander carrier uses `CARRIER_LENGTH_PX[class]`. The ship fills `SPRITE_FILL` (0.88) of its square canvas. Like the blips, sprites are a constant screen size at every zoom. `size_px` overrides the length for HUD / shop icons.
+- **Drawing.** One textured quad (`draw_primitive`, no transform state), rotated so the image's top (the nose) points along `facing`. The canvas is switched to `TEXTURE_FILTER_LINEAR_WITH_MIPMAPS` on first use; the `.import` files have mipmaps on.
+- **Side marker.** The sprite keeps its faction colours. The side colour (`col`: friend / ally / enemy, already resolved against `_local_team` by the caller) is a 1 px outline: a white silhouette of the sprite (built once from its alpha, ≤128 px) drawn at 8 offsets in `col`, under the sprite. `col.a` scales the whole ship (cloak, docked icons).
+- **Variants and damage.** `"ghost"` (fog last-known contact) draws only the silhouette in the dim colour. `"stealth"` flickers in and out like the stealth blip. `"decoy"` is washed out. Below `DAMAGE_HULL` (0.5) the sprite darkens; below `SMOKE_HULL` (0.3) it smokes and sparks (fixed spots per hull key, flicker on the wall clock); at 0 it is a grey wreck under the dead-unit X.
+- **Engines.** `ShipVisuals.draw_engines(...)` reads the nozzles from `assets/sprites/ships/<faction>/mounts.json` (`{"<role>": {"size", "engines": [[x, y, r]], "guns": [[x, y]]}}`, normalised to the canvas, y negative = nose) and draws `FxVisuals.draw_engine` at each, scaled by thrust (`velocity / speed`, more on a dive). Drawn after the hull from `TacticalView._draw_unit_hull`, skipped below `LOW_ZOOM_GATE`. `engine_anchor` moves a sprite hull's trail start to its engines, and the trail's newest stretch takes the faction's exhaust colour before fading into the side colour.
+- **Overlays on large hulls.** `_draw_unit` draws the hull first, then the hull bar (lifted clear of a large sprite via `_unit_draw_len`), status, and rings on top.
+- **Render only.** The sim never reads a texture, `mounts.json` or `LENGTH_PX`; hardpoints and hit radii stay in data tables. `mounts.json` is read with `FileAccess` — an export preset must include `*.json` in its non-resource filter.
+
+Per-faction engine looks (`FxVisuals.ENGINE`):
+
+| Faction | Exhaust |
+|---|---|
+| Federation | blue-white jet, long plume, slight fast flicker |
+| Cave Cats | hot amber, short ragged flicker (three uneven waves) |
+| Lyceum | steady violet, short plume, a soft ring drifting off each emitter |
+| Litany | pale blue-white core in a gold glow, calm slow pulse |
+
+## Effect sprites
+
+`scripts/render/FxVisuals.gd` draws the group-C sprites in `assets/sprites/fx/`. Every function returns false (or does nothing) when its file is missing, and the caller keeps its procedural shape. **The side cue stays procedural and underneath**: projectile trails / halos and tracer lines are still `_team_color` / `_tracer_color` against `_local_team`; the sprite on top carries the faction look.
+
+- **Faction look** comes from a `"faction"` field stamped on tracer and projectile dicts at spawn (`_apply_cannon_damage`, `_spawn_projectile`). Render data: not in `compute_state_hash`, never read by the sim; readers use `.get("faction", 0)`.
+- **Projectiles.** `missile` (Federation missiles), `torpedo` (Federation torpedoes), `rocket` (any Cave Cats missile / torpedo), `plasma_bolt` (bolts — Litany), `plasma_torpedo` (`look == "plasma"`). Head size `PROJ_PX` × variant `head_mul`. A launch flash shows for `PROJ_MUZZLE_TIME` (0.08 s) at the muzzle (`pos − vel·age`).
+- **Tracers.** A thin side-coloured line from shooter to target, then `cannon_tracer` running along it (Cave Cats tinted amber) — or, for Lyceum (`"lighten"` beams and Lyceum cannon shots), `beam_segment` stretched muzzle → target with a glow where it lands. A muzzle flash in the faction's colour sits at the sim's shot origin (`_hardpoint_world`) for the first half of the tracer's life. Tracers without a `team` (the Cave Cats pounce streaks) stay plain lines.
+- **Explosions.** `_explosions` entries play `explosion_small_1..4` or `explosion_capital_1..6` as a cross-faded flipbook (`_draw_explosion_sprite`): impacts at 16 px (missile) / 26 px (torpedo), deaths at the hull's draw length × 2 (small craft) / × 1.35 (capitals), spun by a fixed per-unit angle. Death lives were lengthened to 0.70 / 1.30 s so the frames play out.
+- **Jumps.** `jump_flash` blooms under the jump-FX streaks (world-scaled) and under the F8 jump-in line (30 px).
+- **Litany shield.** `_draw_shield_hit` watches each Litany unit's shield points (`fstate["sh"]`) from frame to frame; a drop lights `shield_bubble` around the hull for `SHIELD_HIT_FX` (0.35 s). Render-side only — `Litany.gd` is untouched.
+- **Zoom gate.** Engines, tracers, muzzle flashes and hit flashes are skipped below `LOW_ZOOM_GATE`; projectile heads and explosions still draw.
+
+`tests/tools/SpriteShowcase.tscn` (needs a display) saves a roster parade, an icon-size parade and live battles between faction pairs at three zooms — the quickest way to eyeball a new sprite. `tests/unit/TestShipSprites.gd` checks every delivered roster file loads with mounts, the fallbacks, the size table and the fx set.
 
 ## Draw Pass Layout
 
@@ -137,7 +173,9 @@ Three explosion tiers, dispatched in `_draw_world` on `e.kind`:
 |-------------|--------|-------|--------------------|--------|
 | `missile`   | 0.30 s | 0.85  | 1 (amber + cream core) | none |
 | `torpedo`   | 0.50 s | 1.10  | 2 (warn + amber + cream core) | 3 short arcs |
-| `death`     | 0.55 / 0.85 s | 1.5 / 1.7 | small-craft / capital F4/F5 layout | 0 / 6 debris |
+| `death`     | 0.70 / 1.30 s | 1.5 / 1.7 | small-craft / capital F4/F5 layout | 0 / 6 debris |
+
+With the explosion sprites present, all three tiers draw the sprite flipbook instead of the rings (§ Effect sprites); the rings are the fallback.
 
 `death` is the legacy unit-kill tier (capital vs small craft branches on `e.capital`). Impact tiers fire from `_advance_projectiles` immediately on confirmed impact — independent of whether the damage roll lands (VETERAN_CREW absorb still shows the burst; the impact happened, the damage didn't). Dodged projectiles (evasion roll succeeds) are consumed silently with no explosion.
 

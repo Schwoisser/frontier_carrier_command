@@ -6,8 +6,20 @@ should look. Written as a brief for an image generator (Codex). Decided
 § Visual Style). Factions and hull names come from `specs/factions.md` and
 `scripts/data/Factions.gd`.
 
-**Status: nothing generated yet.** A missing file is fine: the game draws the
-procedural blip until the sprite exists.
+**Status (2026-12-08): groups A and C delivered and wired in.** All 35 roster
+ships of the four factions and the full fx set (group C) are in
+`assets/sprites/`, each faction with its `mounts.json`. The renderer draws them
+(`scripts/render/ShipVisuals.gd` for ships, `scripts/render/FxVisuals.gd` for
+effects; how they are drawn is in `docs/rendering.md` § Ship sprites). Group B
+(carrier class variants, support carriers, transport, station, shuttle) is not
+generated yet: carrier classes and support carriers draw the faction's carrier
+at their own size, and the props keep the procedural blip. A missing file is
+always fine: the chain falls back to the faction placeholder, then the blip.
+
+Mipmaps are on for every sprite (`*.png.import`, committed alongside the PNGs:
+`.gitignore` re-includes `assets/sprites/**/*.import`). A new sprite needs the
+same: open it once in the editor's Import dock, or set `mipmaps/generate=true`
+in its `.import` file and reimport.
 
 ## 1. How to work through this list
 

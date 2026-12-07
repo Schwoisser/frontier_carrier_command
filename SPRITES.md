@@ -1,6 +1,8 @@
 # Frontier Carrier Command — Sprite Descriptions
 
 > **2026-12-04: superseded for ships.** Ship art is now image sprites; the asset list and art brief are in `specs/sprite-assets.md`. This file still describes the procedural fallback blips, the HUD and the effects.
+>
+> **2026-12-08:** the ship sprites and the group-C effect sprites (projectile heads, tracers, Lyceum beam, explosions, jump flash, shield bubble) are wired in — see `docs/rendering.md` § Ship sprites. The procedural shapes below still draw whenever a sprite file is missing, and the side-coloured parts of each effect (trails, tracer lines, halos) are still drawn as described here underneath the sprite.
 
 Prompt-ready visual specs for Claude Design (or any image generator). Every sprite shares one global aesthetic so the whole set reads as one game.
 

@@ -1,0 +1,146 @@
+extends "res://tests/TestBase.gd"
+
+# Ship and fx sprites (specs/sprite-assets.md, scripts/render/ShipVisuals.gd,
+# scripts/render/FxVisuals.gd). Render only — nothing here touches the sim.
+#
+#   1. Every roster key whose PNG is delivered loads, resolves through
+#      sprite_entry for its (faction, role), and has a mounts.json entry.
+#   2. A key with no file falls back down its chain (carrier classes to the
+#      faction carrier, props to the Federation's, then nothing → blip).
+#   3. Every drawn hull has an on-screen length in the data table, and the
+#      table — not the texture — decides it.
+#   4. The fx set loads, and each faction's shots pick their own sprite.
+
+const Factions = preload("res://scripts/data/Factions.gd")
+const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
+const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
+
+const FED: int = Factions.Id.FEDERATION
+const CAT: int = Factions.Id.CAVE_CATS
+const LYC: int = Factions.Id.LYCEUM
+const LIT: int = Factions.Id.LITANY
+
+
+func _init() -> void:
+	super("ShipSprites")
+
+
+func run() -> void:
+	_test_roster_loads()
+	_test_fallbacks()
+	_test_lengths()
+	_test_fx()
+
+
+func _test_roster_loads() -> void:
+	var delivered: int = 0
+	for f: int in Factions.COUNT:
+		var mounts: Dictionary = ShipVisuals.mounts_for(ShipVisuals.faction_slug(f))
+		ok("%s has a mounts.json" % Factions.tag(f), not mounts.is_empty())
+		for role_v in Factions.roles(f):
+			var role: String = String(role_v)
+			var key: String = "%s/%s" % [ShipVisuals.faction_slug(f), role.to_lower()]
+			if not ResourceLoader.exists(ShipVisuals.texture_path(key)):
+				continue
+			delivered += 1
+			# The commander carrier is drawn by class; class 1 is plain "carrier".
+			var e: Dictionary = ShipVisuals.sprite_entry(f, role, 1)
+			ok("%s loads" % key, not e.is_empty() and e["tex"] != null)
+			if e.is_empty():
+				continue
+			eq("%s resolves to its own file" % key, e["key"], key)
+			ok("%s has mounts" % key, not (e["mounts"] as Dictionary).is_empty())
+			ok("%s has at least one engine mount" % key,
+				not ((e["mounts"] as Dictionary).get("engines", []) as Array).is_empty())
+	# All four factions' rosters were delivered (2026-12-08).
+	eq("every roster key has a delivered sprite", delivered, ShipVisuals.roster_keys().size())
+
+
+func _test_fallbacks() -> void:
+	# Carrier classes have no file of their own yet: the faction carrier draws.
+	for f: int in Factions.COUNT:
+		var slug: String = ShipVisuals.faction_slug(f)
+		for cls: int in [0, 2]:
+			var e: Dictionary = ShipVisuals.sprite_entry(f, "CARRIER", cls)
+			if ResourceLoader.exists(ShipVisuals.texture_path(
+					ShipVisuals.visual_key(f, "CARRIER", cls))):
+				continue
+			ok("%s carrier class %d falls back to a sprite" % [slug, cls], not e.is_empty())
+			if not e.is_empty():
+				eq("%s carrier class %d uses the faction carrier" % [slug, cls],
+					e["key"], "%s/carrier" % slug)
+		var sc: Dictionary = ShipVisuals.sprite_entry(f, "support_carrier", 1)
+		if not sc.is_empty():
+			ok("%s support carrier resolves in its own faction" % slug,
+				String(sc["key"]).begins_with(slug + "/"))
+	# No transport or station sprite exists anywhere: the chain ends empty, and
+	# draw_ship falls to the placeholder / blip (covered in TestFactions).
+	for f: int in Factions.COUNT:
+		ok("%s transport has no sprite" % Factions.tag(f),
+			ShipVisuals.sprite_entry(f, "transport", 1).is_empty())
+		ok("%s station has no sprite" % Factions.tag(f),
+			ShipVisuals.texture_for(f, "station", 1) == null)
+	# A role a faction does not field has no file of its own.
+	ok("Cave Cats have no gunship sprite",
+		ShipVisuals.sprite_entry(CAT, "GUNSHIP", 1).is_empty())
+	ok("an unknown hull has no sprite",
+		ShipVisuals.sprite_entry(FED, "no_such_hull", 1).is_empty())
+	# Repeated lookups hit the cache and return the same entry.
+	ok("entries are cached",
+		ShipVisuals.sprite_entry(LYC, "FIGHTER", 1) == ShipVisuals.sprite_entry(LYC, "FIGHTER", 1))
+
+
+func _test_lengths() -> void:
+	for f: int in Factions.COUNT:
+		for role_v in Factions.roles(f):
+			var role: String = String(role_v)
+			if role == "CARRIER":
+				continue
+			ok("%s has a length entry" % role,
+				ShipVisuals.LENGTH_PX.has(role.to_lower()))
+	for npc: String in ["carrier", "support_carrier", "cruiser", "destroyer",
+			"frigate", "transport", "station", "shuttle"]:
+		ok("%s has a length entry" % npc, ShipVisuals.LENGTH_PX.has(npc))
+	approx("escort carrier length", ShipVisuals.length_px("CARRIER", 0),
+		float(ShipVisuals.CARRIER_LENGTH_PX[0]))
+	approx("super carrier length", ShipVisuals.length_px("CARRIER", 2),
+		float(ShipVisuals.CARRIER_LENGTH_PX[2]))
+	ok("capitals are drawn longer than small craft",
+		ShipVisuals.length_px("frigate") > ShipVisuals.length_px("BOMBER"))
+	ok("a cruiser outranks a destroyer",
+		ShipVisuals.length_px("cruiser") > ShipVisuals.length_px("destroyer"))
+	# The table decides, not the texture: a Lyceum and a Federation fighter
+	# are the same length on screen whatever their PNGs measure.
+	approx("length does not depend on the faction's texture",
+		float(ShipVisuals.sprite_entry(LYC, "FIGHTER", 1)["len"]),
+		float(ShipVisuals.sprite_entry(FED, "FIGHTER", 1)["len"]))
+
+
+func _test_fx() -> void:
+	for n: String in ["engine_glow", "cannon_tracer", "beam_segment", "missile",
+			"torpedo", "rocket", "plasma_bolt", "plasma_torpedo", "jump_flash",
+			"shield_bubble"]:
+		ok("fx %s loads" % n, FxVisuals.tex(n) != null)
+	for i in FxVisuals.EXPLOSION_SMALL_FRAMES:
+		ok("small explosion frame %d" % (i + 1),
+			FxVisuals.tex("explosion_small_%d" % (i + 1)) != null)
+	for i in FxVisuals.EXPLOSION_CAPITAL_FRAMES:
+		ok("capital explosion frame %d" % (i + 1),
+			FxVisuals.tex("explosion_capital_%d" % (i + 1)) != null)
+	ok("a missing fx is null, not an error", FxVisuals.tex("no_such_fx") == null)
+
+	eq("Federation missile", FxVisuals.projectile_sprite(
+		{"kind": "missile", "faction": FED}), "missile")
+	eq("Federation torpedo", FxVisuals.projectile_sprite(
+		{"kind": "torpedo", "faction": FED}), "torpedo")
+	eq("Cave Cats rocket", FxVisuals.projectile_sprite(
+		{"kind": "torpedo", "faction": CAT}), "rocket")
+	eq("Litany bolt", FxVisuals.projectile_sprite(
+		{"kind": "bolt", "faction": LIT}), "plasma_bolt")
+	eq("Litany plasma torpedo", FxVisuals.projectile_sprite(
+		{"kind": "torpedo", "look": "plasma", "faction": LIT}), "plasma_torpedo")
+	eq("a projectile without a faction reads as the Federation's",
+		FxVisuals.projectile_sprite({"kind": "missile"}), "missile")
+	for f: int in Factions.COUNT:
+		ok("%s has an engine look" % Factions.tag(f),
+			FxVisuals.ENGINE.has(f))

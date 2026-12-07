@@ -293,8 +293,8 @@ func _test_placeholders() -> void:
 	var canvas := BlipCanvas.new()
 	ShipVisuals.draw_ship(canvas, LYC, "transport", 1, Vector2.ZERO, 0.0, Color.WHITE)
 	eq("a Lyceum transport draws the Federation blip", canvas.blips, 1)
-	ShipVisuals.draw_ship(canvas, FED, "FIGHTER", 1, Vector2.ZERO, 0.0, Color.WHITE)
-	eq("a Federation fighter draws the Federation blip", canvas.blips, 2)
+	ShipVisuals.draw_ship(canvas, FED, "station", 1, Vector2.ZERO, 0.0, Color.WHITE)
+	eq("a Federation station draws the Federation blip", canvas.blips, 2)
 	canvas.free()
 
 

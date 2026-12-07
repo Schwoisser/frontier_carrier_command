@@ -366,35 +366,43 @@ func _test_visual_keys() -> void:
 
 func _test_draw_seam() -> void:
 	var canvas := FakeCanvas.new()
-	# No sprite exists: a hull ends at the Federation blip, with the hull key
+	# A hull with no sprite file ends at the Federation blip, with the hull key
 	# passed through, unless its faction package draws a placeholder for it
-	# (each package's own suite covers its placeholders).
+	# (each package's own suite covers its placeholders). Hulls with a sprite
+	# never reach the blip; TestShipSprites covers them (drawing one needs a
+	# live _draw, so it is not drawn here).
 	for f: int in Factions.COUNT:
 		if FactionHulls.traits(f) != null:
 			continue
 		for role_v in Factions.roles(f):
+			if not ShipVisuals.sprite_entry(f, String(role_v), 2).is_empty():
+				continue
 			canvas.drawn.clear()
 			ShipVisuals.draw_ship(canvas, f, String(role_v), 2, Vector2.ZERO, 0.0, Color.WHITE)
 			eq("%s %s draws one Federation blip" % [Factions.tag(f), role_v],
 				canvas.drawn, [[String(role_v), 2, ""]])
 	canvas.drawn.clear()
-	ShipVisuals.draw_ship(canvas, FED, "frigate", 1, Vector2.ZERO, 0.0, Color.WHITE, 0.5, "stealth")
-	eq("the variant reaches the blip", canvas.drawn, [["frigate", 1, "stealth"]])
+	ShipVisuals.draw_ship(canvas, FED, "transport", 1, Vector2.ZERO, 0.0, Color.WHITE, 0.5, "decoy")
+	eq("the variant reaches the blip", canvas.drawn, [["transport", 1, "decoy"]])
 
+	# A placeholder sits between the sprite and the blip, so ask with a hull
+	# that has no sprite anywhere in its chain.
 	var h := _fake()
 	canvas.drawn.clear()
-	ShipVisuals.draw_ship(canvas, FAKE, "FIGHTER", 1, Vector2.ZERO, 0.0, Color.WHITE)
+	ShipVisuals.draw_ship(canvas, FAKE, "transport", 1, Vector2.ZERO, 0.0, Color.WHITE)
 	eq("a faction is asked for a placeholder", h.n("draw_placeholder"), 1)
 	eq("a declined placeholder falls back to the blip", canvas.drawn.size(), 1)
 	h.draws = true
 	canvas.drawn.clear()
-	ShipVisuals.draw_ship(canvas, FAKE, "FIGHTER", 1, Vector2.ZERO, 0.0, Color.WHITE)
+	ShipVisuals.draw_ship(canvas, FAKE, "transport", 1, Vector2.ZERO, 0.0, Color.WHITE)
 	eq("a drawn placeholder replaces the blip", canvas.drawn.size(), 0)
 	FactionHulls.unregister(FAKE)
 	canvas.free()
 
-	ok("no sprite is found while none exists",
-		ShipVisuals.texture_for(CAT, "FIGHTER", 1) == null)
+	ok("a delivered sprite is found",
+		ShipVisuals.texture_for(CAT, "FIGHTER", 1) != null)
+	ok("no sprite is found for a hull without a file",
+		ShipVisuals.texture_for(CAT, "station", 1) == null)
 
 
 # ── 3. Hull definition ──────────────────────────────────────────────────────
