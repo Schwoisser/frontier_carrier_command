@@ -50,6 +50,54 @@ const _PRIORITY_RANK := {
 
 const _CANDIDATE_COUNT := 5
 
+const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
+const SimRand = preload("res://scripts/net/SimRandom.gd")
+
+# ── Purchases (specs/factions.md F4) ─────────────────────────────────────────
+# What a bot wants in its hangar, per faction: wing type → desire weight. A
+# purchase picks the type with the highest weight / (1 + wings of that type it
+# already has), among the types its faction's shop offers that it can afford
+# and fit. So the first buys follow the weights and later ones spread out. A
+# type missing here (or weighted 0) is never bought; a role the faction lacks is
+# never offered by the shop in the first place.
+#
+# Federation: combined arms, missiles and torpedoes. Cave Cats: pounce strikers
+# and claws, brawler capitals, few scouts. Lyceum: beam strikers, the Mirror
+# screen and long-beam capitals (no bomber to buy). Litany: cheap shielded
+# Acolytes and torpedo Censers around a heavy capital for zeal.
+const BUY_WEIGHTS: Dictionary = {
+	Factions.Id.FEDERATION: {
+		WingData.WingType.FIGHTER: 1.0, WingData.WingType.BOMBER: 0.9,
+		WingData.WingType.HEAVY_FIGHTER: 0.8, WingData.WingType.GUNSHIP: 0.5,
+		WingData.WingType.SCOUT: 0.25, WingData.WingType.RECON: 0.3,
+		WingData.WingType.FRIGATE: 0.6, WingData.WingType.DESTROYER: 0.8,
+		WingData.WingType.CRUISER: 0.9,
+	},
+	Factions.Id.CAVE_CATS: {
+		WingData.WingType.HEAVY_FIGHTER: 1.0, WingData.WingType.FIGHTER: 1.0,
+		WingData.WingType.BOMBER: 0.7, WingData.WingType.SCOUT: 0.35,
+		WingData.WingType.FRIGATE: 0.7, WingData.WingType.DESTROYER: 0.8,
+		WingData.WingType.CRUISER: 0.6,
+	},
+	Factions.Id.LYCEUM: {
+		WingData.WingType.HEAVY_FIGHTER: 1.0, WingData.WingType.FIGHTER: 0.9,
+		WingData.WingType.GUNSHIP: 0.8, WingData.WingType.RECON: 0.5,
+		WingData.WingType.SCOUT: 0.25, WingData.WingType.FRIGATE: 0.6,
+		WingData.WingType.DESTROYER: 0.9, WingData.WingType.CRUISER: 1.0,
+	},
+	Factions.Id.LITANY: {
+		WingData.WingType.FIGHTER: 1.0, WingData.WingType.BOMBER: 0.9,
+		WingData.WingType.HEAVY_FIGHTER: 0.8, WingData.WingType.SCOUT: 0.2,
+		WingData.WingType.FRIGATE: 0.6, WingData.WingType.DESTROYER: 0.9,
+		WingData.WingType.CRUISER: 1.0,
+	},
+}
+const _SALT_BOT_BUY := 0xB07_B0B
+# Safety cap on wings bought in one shopping call (the budget and the hangar
+# end it long before this).
+const _MAX_BUYS_PER_VISIT := 16
+
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
@@ -177,6 +225,69 @@ func clear_plan(ps) -> void:
 	_set_scratch(ps, scratch)
 	_psset(ps, "designated_target_idx", -1)
 	_psset(ps, "designated_mission_type", 0)
+
+
+# ── Purchases ─────────────────────────────────────────────────────────────────
+
+# The wing type commander `ps` would buy next with its score, or -1 when nothing
+# it wants is affordable and fits. Pure: reads only the commander's synchronized
+# state (faction, score, carrier class, roster, deploy/reserve sets).
+func next_purchase(ps) -> int:
+	var fac: int = int(_psget(ps, "faction", 0))
+	var weights: Dictionary = BUY_WEIGHTS.get(fac, BUY_WEIGHTS[Factions.Id.FEDERATION])
+	var score: int = int(_psget(ps, "score", 0))
+	var owned: Dictionary = {}
+	for w in _psget(ps, "wings", []):
+		if w != null and w.is_operational():
+			owned[int(w.wing_type)] = int(owned.get(int(w.wing_type), 0)) + 1
+	var best := -1
+	var best_v := 0.0
+	# shop_wing_types is in WING_COSTS order, so equal values keep the first.
+	for wtype: int in CampaignCmds.shop_wing_types(fac):
+		var want: float = float(weights.get(wtype, 0.0))
+		if want <= 0.0:
+			continue
+		var cost: int = CampaignCmds.wing_cost(fac, wtype)
+		if cost < 0 or cost > score:
+			continue
+		if not _can_field(ps, wtype):
+			continue
+		var v: float = want / (1.0 + float(owned.get(wtype, 0)))
+		if v > best_v:
+			best_v = v
+			best = wtype
+	return best
+
+
+# Spend the commander's score on wings of its own faction, one purchase at a
+# time through CampaignCommands.buy_wing (the same gate as the human shop).
+# `key` is a SimRandom mix of synchronized state; each purchase's pilot roll
+# folds in the roster size. Returns the wing types bought, in order.
+func shop(ps, key: int) -> Array:
+	var bought: Array = []
+	if ps == null:
+		return bought
+	for _i in _MAX_BUYS_PER_VISIT:
+		var wtype := next_purchase(ps)
+		if wtype < 0:
+			break
+		var pilot_key: int = SimRand.mix([_SALT_BOT_BUY, key, (ps.wings as Array).size()])
+		if not CampaignCmds.buy_wing(ps, wtype, pilot_key):
+			break
+		bought.append(wtype)
+	return bought
+
+
+# Would a `wtype` wing fit the commander's carrier right now (class gate, free
+# bays / escort slots)? Mirrors the checks in CampaignCommands.buy_wing.
+func _can_field(ps, wtype: int) -> bool:
+	if int(_psget(ps, "carrier_class", 0)) < int(CampaignCmds.WING_MIN_CLASS.get(wtype, 0)):
+		return false
+	if WingData.ESCORT_SLOTS.has(wtype):
+		return CampaignCmds.escort_count(ps) - CampaignCmds.escorts_used(ps) \
+			>= int(WingData.ESCORT_SLOTS[wtype])
+	return CampaignCmds.bay_count(ps) - CampaignCmds.bays_used(ps) \
+		>= int(WingData.BAY_SLOTS.get(wtype, 1))
 
 
 # ── Scoring ───────────────────────────────────────────────────────────────────

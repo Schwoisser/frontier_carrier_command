@@ -117,7 +117,17 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       committed (`842a7e5`); 2026-12-06 combined tree verified and reviewed.
       2026-12-07: fix pass reviewed, verified (suite + 9 lockstep matches) and
       committed. State and the steps left are in
-      `specs/factions.md` §7. Then F4 (balance duel tool, AbstractCombat weights).
+      `specs/factions.md` §7. 2026-12-08: F4 built, not committed: duel tool
+      `tests/tools/FactionDuel.gd`, `abstract_mul` weights (all still 1.0), bot
+      purchases, and a fix for bots never ordering ATTACK. No balance tuning
+      was done (§7.10).
+- [ ] **Bot carriers dive into the enemy carrier, so faction balance can't be
+      measured yet.** Every faction duel is a carrier-vs-carrier race decided
+      in 50–90 s (LYC > LIT > FED > CAT). The fleets barely fight, and wings on
+      ATTACK idle when no enemy is visible. Fix the carrier standoff in
+      `TacticalBotController`, then re-run the duel and tune the hulls and
+      `abstract_mul`. See `specs/factions.md` §7.10 for the order of work and
+      the bot score question.
 - [ ] **Faction pickers never seen on screen.** Built headless. Check the main-menu
       faction panels, the match-setup row and the lobby column for overlap. The lobby
       connection row measured about 1412 px in a 1280 px window (already so before
@@ -157,6 +167,8 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       whole run and deletes that file at the end. The manual tools (`MpSmoke`,
       `MpMatchTest`) don't redirect it — they don't call the save paths today, but a
       future tool that resolves a battle or jumps sectors should set it too.
+      `FactionDuel` resolves battles and does redirect it, to
+      `user://faction_duel_save.json`.
 
 - [x] ~~**Pre-existing test failure:** `TestCampaignProduction._test_migration_only_frigates`.~~
       Resolved: it was a **stale test** asserting pre-capital-flow behavior, not a code

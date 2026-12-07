@@ -79,3 +79,8 @@ These are the per-mission write surface for follow-up mission tweaks; `MissionDa
 - Losing the HQ sector ends the campaign.
 
 `enemy_fleet` / `friendly_fleet` are persisted by `SaveManager`; strength floats are recomputed on load and never written.
+
+## Factions off-screen (multi-commander campaign)
+
+- **`AbstractCombat` scales every class weight by the hull's `abstract_mul`** (`FactionHulls.abstract_mul`, default 1.0). Garrison classes read the side's faction (`WarStateManager.side_faction`); a commander's carrier and wings read their own. No faction sets it yet, so off-screen fights resolve exactly as all-Federation. Set it from `tests/tools/FactionDuel.gd` once bot battles measure fleets rather than carriers (`specs/factions.md` §7.10).
+- **Bot commanders buy wings** through `BotCommander.shop` → `CampaignCommands.buy_wing`. `StrategicConductor._bot_shop` calls it when a bot sits in its own side's sector. The pick is greedy over the per-faction `BUY_WEIGHTS`, and the key is `SimRandom` (match seed, war tick, sector, commander), so it is deterministic.

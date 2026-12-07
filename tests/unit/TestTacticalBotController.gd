@@ -86,6 +86,7 @@ func run() -> void:
 	_test_airborne_wing_attacks()
 	_test_carrier_waypoint_toward_enemy()
 	_test_no_bots_is_noop()
+	_test_enemy_search_is_finite()
 	_test_no_enemy_holds_wings()
 	_test_cadence_gate_deterministic()
 	_test_not_ready_reserve_does_not_launch()
@@ -174,6 +175,28 @@ func _test_no_bots_is_noop() -> void:
 	var units := _build_world()
 	var cmds: Array = Controller.decide(units, [], 30, 12345, _nearest_stub(units))
 	eq("no bot owners → empty command list", cmds.size(), 0)
+
+
+# TacticalView's bucket search finds nothing for a non-finite radius, so the
+# controller must never ask with one (the bug that left bot wings on ESCORT).
+func _test_enemy_search_is_finite() -> void:
+	var units := _build_world()
+	var inner: Callable = _nearest_stub(units)
+	var asked_finite := [true]
+	var strict := func(from: Vector2, target_team: int, max_dist: float):
+		if not is_finite(max_dist):
+			asked_finite[0] = false
+			return null
+		return inner.call(from, target_team, max_dist)
+	var cmds: Array = Controller.decide(units, [5000], 30, 12345, strict)
+	ok("enemy search radius is finite", asked_finite[0])
+	ok("enemy search radius covers the world diagonal",
+		Controller.ENEMY_SEARCH_RANGE > Vector2(19800, 14140).length())
+	var attacked := false
+	for c in cmds:
+		if c.kind == CommandDataScript.Kind.SET_ORDER and c.i0 == Controller.ORDER_ATTACK:
+			attacked = true
+	ok("finite-radius lookup still orders ATTACK", attacked)
 
 
 func _test_no_enemy_holds_wings() -> void:

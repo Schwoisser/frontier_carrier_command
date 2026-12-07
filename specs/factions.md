@@ -258,6 +258,7 @@ optional, and an empty one is exactly the Federation hull.
 | `cost_mul` | Multiplier on the shop price and on the per-craft refill price. |
 | `hull_mul` | Hull-point multiplier. Hull is normalized 0..1 per unit, so it is applied as `hull_damage_mul /= hull_mul`. |
 | `cloak_reveal_range` | Pixels inside which this hull sees cloaked enemies. |
+| `abstract_mul` | Off-screen strength of this hull against the Federation hull of the same role, used by `AbstractCombat` (`FactionHulls.abstract_mul`). Garrison classes read the `FRIGATE` / `DESTROYER` / `CRUISER` / `CARRIER` roles; a commander's carrier and wings read their own. Default 1.0. Set from the duel tool (§5, F4). |
 
 `defaults()` is a `hull_def` merged under every role of the faction (`stat_mul`
 and `weapon_mul` multiply together; any other key is replaced by the role's).
@@ -276,7 +277,7 @@ decides what flies when a fixed list still has to be filled.
 | Site | Rule |
 |---|---|
 | Shop list (`CampaignCommands.shop_wing_types`) | roles the faction lacks are not listed |
-| Purchase (`CampaignCommands.buy_wing`) | refused; `wing_cost` returns -1. Bots have no purchase code yet; they will go through the same command. |
+| Purchase (`CampaignCommands.buy_wing`) | refused; `wing_cost` returns -1. Bots buy through the same function (`BotCommander.shop`, per-faction `BUY_WEIGHTS`), so they never pick a missing role. |
 | Starting roster, skirmish roster (`GameManager.starting_loadout`) | substituted, or dropped if nothing fits |
 | NPC hangar (`_spawn_enemy_hangar`) | substituted, or the slot is skipped (no RNG is consumed for a skipped slot) |
 
@@ -440,7 +441,8 @@ existing suites green).
 
 Written mid-flight so a fresh session can pick up. F1–F3 is committed and
 pushed as `842a7e5`; the fix pass on top of it (§7.2) was reviewed, verified
-and committed on 2026-12-07. Next is F4 (§7.2a step 5).
+and committed on 2026-12-07. F4 (§7.2a step 5) is done in the working tree,
+uncommitted, as of 2026-12-08; results and open items are in §7.10.
 
 ### 7.1 State
 
@@ -496,7 +498,7 @@ Steps 1–4 done 2026-12-07.
    `campaign 2` on seed 2283737433 (or 5 runs of
    `MPTEST_AI_FACTION=FED campaign 2`). All LOCKSTEP OK, zero `[MPTEST] FAIL`.
 4. Commit (one `fix(factions)` commit is fine) and push.
-5. F4 (§5): headless faction-duel tool (equal-cost bot fleets, N seeds,
+5. **Done 2026-12-08, uncommitted (§7.10).** F4 (§5): headless faction-duel tool (equal-cost bot fleets, N seeds,
    win-rate table for all six pairings), `AbstractCombat` weights per faction,
    bot purchases per faction, docs. Balance flags to feed it: §7.5, §7.7,
    §7.8, §7.9.
@@ -743,3 +745,84 @@ whether it clutters a fighter swarm; the red rout chevron; `SHIELD`, `ZEAL`,
 - Unconfirmed defaults in `specs/sprite-assets.md` §3 (side colour as a
   game-drawn marker, faction palettes, one carrier image per faction first,
   the art style) are still unconfirmed.
+
+### 7.10 F4 balance and integration (2026-12-08, uncommitted)
+
+**What was built**
+
+- **Duel tool** `tests/tools/FactionDuel.gd`. Two bot commanders, each with an
+  equal points budget, buy their own faction's wings through
+  `BotCommander.shop`. They then fight one co-located battle on a contested
+  sector, and the tool prints a win-rate table for every pairing. Sides swap
+  on odd seeds. Every random draw goes through `SimRandom`, so a run is
+  reproducible. The tool writes its saves to `user://faction_duel_save.json`
+  and deletes the file afterwards.
+  - Run: `godot --headless --path . --script res://tests/tools/FactionDuel.gd -- --seeds 8 --verbose`
+  - Other flags: `--budget P` (default 5000), `--class 0|1|2` (default 2),
+    `--minutes M` (default 8), `--pairs FED-CAT,LYC-LIT`, `--seed S`.
+  - All six pairings with 8 seeds take about 14 minutes.
+- **Off-screen weights.** A hull's `abstract_mul` key (see the hull table in
+  §4.1) scales its class weight in `AbstractCombat`. It applies to garrison
+  classes through the side's faction (`WarStateManager.side_faction`), and to
+  a commander's carrier and wings through their own faction. The read is
+  `FactionHulls.abstract_mul`. No faction sets the key yet, so every weight is
+  1.0 and the Federation result is unchanged.
+- **Bot purchases.** `BotCommander.next_purchase` / `shop` spend score on the
+  bot's own faction through `CampaignCommands.buy_wing`. The pick is greedy:
+  value = `BUY_WEIGHTS[faction][type] / (1 + owned)`, and the wing must be
+  affordable and fit in a bay or escort slot.
+  `StrategicConductor._bot_shop` calls it when a bot sits in a sector held by
+  its own side.
+- **Bug fix found by the tool.** `TacticalBotController` searched for enemies
+  with radius `INF`. That makes `TacticalView._bucket_nearest` walk no rings
+  and find nothing, so bots never ordered their wings to ATTACK, in live play
+  as well. The search now uses `ENEMY_SEARCH_RANGE` (25000 px, more than the
+  world diagonal). A test in `TestTacticalBotController` guards it.
+
+**Duel result** (8 seeds, 5000 points, Super carrier, 8 min cap). The win % is
+the first faction's.
+
+| Pairing | Win % | Mean time to kill (s) | Surviving A % | Surviving B % |
+|---|---|---|---|---|
+| FED-CAT | 100 | 71 | 98 | 86 |
+| FED-LYC | 0 | 61 | 86 | 100 |
+| FED-LIT | 0 | 84 | 86 | 98 |
+| CAT-LYC | 0 | 54 | 86 | 100 |
+| CAT-LIT | 0 | 72 | 86 | 100 |
+| LYC-LIT | 87.5 | 74 | 92 | 86 |
+
+Per faction: LYC 96 %, LIT 71 %, FED 33 %, CAT 0 %.
+
+Fleets bought for 5000 points:
+- FED: Fighter, Bomber, Cruiser, Heavy Fighter, Destroyer, Frigate
+- CAT: Claw, Fang, Ravager, Maul, Prowler, Pride Ship
+- LYC: Lancet ×2, Proof, Prism, Mirror
+- LIT: Acolyte, Basilica, Censer, Deacon, Penitent, Verger
+
+**No stat was tuned, and every `abstract_mul` stays at 1.0.** Every battle
+ends with one carrier killed in 50–90 s, and the loser's fleet is otherwise
+intact (about 86 % survives). The bot drives its carrier at the enemy, which
+also includes the advancing enemy carrier, so both carriers close to gun range
+and the stronger carrier wins every time. The table ranks carriers
+(LYC > LIT > FED > CAT; the Cave Cats Den Ship has no aft guns and weak point
+defence). It says nothing about the hull mix. Tuning hulls from it would be
+tuning to a bot AI artefact.
+
+A mode that parked both carriers so the wings would fight was tried and
+dropped. Wings on ATTACK engage only enemies they can see, so they hovered
+near their carriers and nothing fought, even with the carriers 1000 px apart.
+
+**Next, before balance work:**
+
+1. **Carrier dive.** Stop the bot carrier at `CARRIER_ENGAGE_STANDOFF`, measured
+   from the enemy's wings or escorts rather than from the centroid that
+   includes the enemy carrier, or keep it behind its own escorts. Then re-run
+   the duel.
+2. **Wing engagement without sight.** Decide whether the bot's ATTACK should
+   send wings toward the last known position or the enemy carrier when nothing
+   is visible.
+3. **Then** feed the balance flags from §7.5, §7.7, §7.8 and §7.9 through the
+   duel, and set `abstract_mul` from the table.
+4. **Bot score.** Bots seem to earn little score in a campaign, because abstract
+   battle wins credit none, so `_bot_shop` rarely buys anything. Not measured.
+

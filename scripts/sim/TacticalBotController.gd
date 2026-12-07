@@ -65,6 +65,13 @@ const JUMP_STANDOFF: float = 2500.0
 # relying on that clamp to pick a sensible point.
 const JUMP_RANGE: float = 7000.0
 
+# "Is there any enemy on the board" search radius. Must be FINITE: TacticalView's
+# bucket search walks ceil(max_dist / bucket) rings, and int(ceil(INF)) wraps to
+# a negative ring count, so an INF query finds nothing and the bot never
+# ordered ATTACK (found by tests/tools/FactionDuel.gd). Larger than the world
+# diagonal (19800 × 14140 ≈ 24300), so it still covers the whole map.
+const ENEMY_SEARCH_RANGE: float = 25000.0
+
 
 # Returns true on the cadence ticks a bot should re-decide. Gated purely on the
 # sim tick so every lockstep peer agrees.
@@ -119,7 +126,7 @@ static func _decide_for_carrier(all_units: Array, carrier, owner_id: int,
 	# nothing (avoids wings wandering off when the fight is over).
 	var have_enemy: bool = false
 	if nearest_enemy_fn.is_valid():
-		have_enemy = nearest_enemy_fn.call(carrier.position, enemy_team, INF) != null
+		have_enemy = nearest_enemy_fn.call(carrier.position, enemy_team, ENEMY_SEARCH_RANGE) != null
 	else:
 		have_enemy = _enemy_centroid(all_units, enemy_team) != Vector2.INF
 

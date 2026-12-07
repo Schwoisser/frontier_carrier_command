@@ -265,6 +265,15 @@ static func slot_classes(faction: int, type_key: String) -> Array:
 	return hull(faction, role_of(type_key)).get("slot_classes", fed)
 
 
+# ── Off-screen combat ───────────────────────────────────────────────────────
+
+# Strength of one hull in an off-screen battle (AbstractCombat), relative to the
+# Federation hull of the same role (1.0). Read from the hull_def's
+# "abstract_mul"; a faction-wide value goes in defaults().
+static func abstract_mul(faction: int, role: String) -> float:
+	return maxf(0.0, float(hull(faction, role).get("abstract_mul", 1.0)))
+
+
 # ── Cost ────────────────────────────────────────────────────────────────────
 
 # A Federation price (shop price or per-craft refill) scaled for the faction.

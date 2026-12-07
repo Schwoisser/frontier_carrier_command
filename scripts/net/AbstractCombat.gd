@@ -1,6 +1,8 @@
 class_name AbstractCombat
 extends RefCounted
 
+const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
+
 # ── Off-screen, deterministic Lanchester-style sector resolution (M4) ─────────
 #
 # When a bot commander resolves a mission in a sector with no co-located human,
@@ -22,6 +24,13 @@ extends RefCounted
 # outcome tier; the SimRandom roll nudges the band edges so a near-threshold
 # matchup isn't a hard step. Per-class kills + carrier/wing attrition are scaled
 # by the tier.
+#
+# Factions (specs/factions.md §4). Every hull's weight is scaled by its
+# faction's FactionHulls.abstract_mul(faction, role): the own garrison flies the
+# attacker side's faction, the foe garrison the other side's
+# (WarStateManager.side_faction), the commander's carrier its PlayerState.faction
+# and each wing its WingData.faction. The Federation is 1.0 everywhere, so an
+# all-Federation war resolves exactly as before.
 #
 # This module DOES NOT write to WarStateManager. resolve() returns a dict; the
 # M3 integrator wires it to apply_kills / evaluate_flip_now.
@@ -112,8 +121,11 @@ static func resolve(ctx, sector_idx: int, attacker_ps, key: int) -> Dictionary:
 	var own_fleet: Dictionary = _own_fleet(s, ctx)
 	var foe_fleet: Dictionary = _foe_fleet(s, ctx)
 
-	var attacker_power := _own_garrison_strength(own_fleet) + _carrier_contribution(attacker_ps)
-	var defender_power := _fleet_strength(foe_fleet)
+	var own_faction: int = _side_faction(ctx, false)
+	var foe_faction: int = _side_faction(ctx, true)
+	var attacker_power := _own_garrison_strength(own_fleet, own_faction) \
+		+ _carrier_contribution(attacker_ps)
+	var defender_power := _fleet_strength(foe_fleet, foe_faction)
 
 	# Power ratio with a tiny floor so an empty defender doesn't divide by zero.
 	var ratio := attacker_power / maxf(defender_power, 0.1)
@@ -157,18 +169,32 @@ static func _band_tier(ratio: float, key: int) -> int:
 
 
 # ── Strength accounting ────────────────────────────────────────────────────────
-static func _fleet_strength(fleet: Dictionary) -> float:
-	return (int(fleet.get("frigates", 0))         * 1.0
-		  + int(fleet.get("destroyers", 0))       * 2.0
-		  + int(fleet.get("cruisers", 0))         * 4.0
-		  + int(fleet.get("support_carriers", 0)) * 5.0
-		  + int(fleet.get("carriers", 0))         * 6.0)
+# A garrison fleet's strength. `faction` scales each class by its hull's
+# abstract_mul (1.0 for the Federation).
+static func _fleet_strength(fleet: Dictionary, faction: int = 0) -> float:
+	return (int(fleet.get("frigates", 0))         * 1.0 * _mul(faction, "FRIGATE")
+		  + int(fleet.get("destroyers", 0))       * 2.0 * _mul(faction, "DESTROYER")
+		  + int(fleet.get("cruisers", 0))         * 4.0 * _mul(faction, "CRUISER")
+		  + int(fleet.get("support_carriers", 0)) * 5.0 * _mul(faction, "CARRIER")
+		  + int(fleet.get("carriers", 0))         * 6.0 * _mul(faction, "CARRIER"))
+
+
+static func _mul(faction: int, role: String) -> float:
+	return FactionHulls.abstract_mul(faction, role)
 
 
 # The attacker's own garrison strength in the sector (the NPC fleet fighting
 # alongside the bot's carrier).
-static func _own_garrison_strength(own_fleet: Dictionary) -> float:
-	return _fleet_strength(own_fleet)
+static func _own_garrison_strength(own_fleet: Dictionary, faction: int = 0) -> float:
+	return _fleet_strength(own_fleet, faction)
+
+
+# The faction of the attacker's side (foe = false) or the other side (foe =
+# true), from the attacker's perspective in ctx.
+static func _side_faction(ctx, foe: bool) -> int:
+	var atk_side: int = 1 if ctx != null \
+		and int(ctx.side) == SectorData.SectorControl.ENEMY else 0
+	return WarStateManager.side_faction(1 - atk_side if foe else atk_side)
 
 
 # Carrier + air wing contribution. The carrier hull projects CARRIER_BASE_STRENGTH
@@ -186,7 +212,10 @@ static func _carrier_contribution(ps) -> float:
 	# Carrier hull power: a full Escort (atk 0.45) ≈ 0.45 of CARRIER_BASE; an
 	# 80%-hull Supercarrier (atk 0.80) ≈ 0.64 of it. Normalise atk against the
 	# Escort baseline so a base carrier ≈ CARRIER_BASE_STRENGTH.
-	var total := CARRIER_BASE_STRENGTH * (atk / 0.45) * clampf(hull, 0.0, 1.0)
+	var fac_v = ps.get("faction")
+	var fac: int = int(fac_v) if fac_v != null else 0
+	var total := CARRIER_BASE_STRENGTH * (atk / 0.45) * clampf(hull, 0.0, 1.0) \
+		* _mul(fac, "CARRIER")
 
 	var wings: Array = ps.get("wings")
 	if wings != null:
@@ -196,10 +225,12 @@ static func _carrier_contribution(ps) -> float:
 			var wtype: int = int(w.wing_type)
 			var max_c: int = maxi(1, int(w.max_craft))
 			var live_frac := clampf(float(w.craft_count) / float(max_c), 0.0, 1.0)
+			var wmul: float = _mul(int(w.faction),
+				String(WingData.WingType.keys()[wtype]))
 			if _CAP_WING_STRENGTH.has(wtype):
-				total += float(_CAP_WING_STRENGTH[wtype]) * live_frac
+				total += float(_CAP_WING_STRENGTH[wtype]) * live_frac * wmul
 			else:
-				total += SMALL_CRAFT_WING_STRENGTH * live_frac
+				total += SMALL_CRAFT_WING_STRENGTH * live_frac * wmul
 	return total
 
 

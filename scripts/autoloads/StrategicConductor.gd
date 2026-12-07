@@ -68,12 +68,28 @@ func _run_bot_actions() -> void:
 		# battle (handled by the co-location handoff), not abstractly here.
 		if human_sectors.has(int(ps.current_sector_idx)):
 			continue
+		_bot_shop(ps)
 		if _bot.at_target(ps):
 			_resolve_bot_abstract(ps)
 		elif _has_route(ps):
 			_bot.advance_travel(ps)
 		else:
 			_bot.decide(ps)
+
+
+# A bot in a sector its own side holds visits the shop (a human's SHOP opens
+# only at a friendly base): it spends its score on its faction's wings through
+# CampaignCommands.buy_wing. Keyed on synchronized state only.
+func _bot_shop(ps) -> void:
+	var idx: int = int(ps.current_sector_idx)
+	if idx < 0 or idx >= WarStateManager.sectors.size():
+		return
+	var own: int = SectorData.SectorControl.ENEMY if int(ps.side) == 1 \
+		else SectorData.SectorControl.FRIENDLY
+	if int((WarStateManager.sectors[idx] as SectorData).control) != own:
+		return
+	_bot.shop(ps, SimRand.mix([_match_seed(), int(WarStateManager.war_tick_count),
+		idx, int(ps.commander_id)]))
 
 
 # Resolve a bot's mission at its target sector with no human present — abstract

@@ -45,6 +45,9 @@ extends RefCounted
 #   "hull_mul":   hull-point multiplier. Hull is normalized 0..1 per unit, so it
 #                 is applied as incoming-damage scaling (`hull_damage_mul /= it`).
 #   "cloak_reveal_range": px inside which this hull sees cloaked enemies.
+#   "abstract_mul": strength of the hull in an off-screen battle
+#                 (AbstractCombat), relative to the Federation hull of the same
+#                 role. Set from the faction-duel tool (tests/tools/FactionDuel.gd).
 #
 # `defaults()` is a hull_def merged UNDER every role of the faction ("stat_mul"
 # and "weapon_mul" multiply together, any other key is replaced by the role's).

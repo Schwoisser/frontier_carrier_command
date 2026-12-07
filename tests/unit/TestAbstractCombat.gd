@@ -6,6 +6,8 @@ extends "res://tests/TestBase.gd"
 
 const AbstractCombatScript = preload("res://scripts/net/AbstractCombat.gd")
 const MissionGeneratorScript = preload("res://scripts/autoloads/MissionGenerator.gd")
+const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
 
 
 func _init() -> void:
@@ -17,6 +19,10 @@ func run() -> void:
 	_test_lopsided_attacker_wins()
 	_test_lopsided_defender_wins()
 	_test_result_shape()
+	_test_federation_weights_unchanged()
+	_test_faction_garrison_weights()
+	_test_faction_wing_weights()
+	_test_resolve_reads_side_factions()
 
 
 # A minimal attacker stand-in matching the M0 PlayerState shape AbstractCombat
@@ -147,3 +153,100 @@ func _test_result_shape() -> void:
 	var empty: Dictionary = AbstractCombatScript.resolve(ctx, 99, atk, key)
 	eq("oob sector → LOSS tier", int(empty["outcome_tier"]), AbstractCombatScript.TIER_LOSS)
 	eq("oob sector → no foe kills", empty["foe_killed_by_class"].size(), 0)
+
+
+# ── Faction weights (specs/factions.md F4) ────────────────────────────────────
+
+const _ROLES := ["FRIGATE", "DESTROYER", "CRUISER", "CARRIER", "SCOUT", "FIGHTER",
+	"HEAVY_FIGHTER", "BOMBER", "GUNSHIP", "RECON"]
+const _GARRISON := {"frigates": 3, "destroyers": 2, "cruisers": 1, "support_carriers": 1, "carriers": 1}
+
+
+func _test_federation_weights_unchanged() -> void:
+	var all_one := true
+	for role in _ROLES:
+		all_one = all_one and is_equal_approx(FactionHulls.abstract_mul(Factions.Id.FEDERATION, role), 1.0)
+	ok("Federation abstract weights are all 1.0", all_one)
+	# The pre-faction class weights: 3×1 + 2×2 + 1×4 + 1×5 + 1×6 = 22.
+	ok("Federation garrison strength unchanged",
+		is_equal_approx(AbstractCombatScript._fleet_strength(_GARRISON, Factions.Id.FEDERATION), 22.0))
+	ok("default faction is the Federation",
+		is_equal_approx(AbstractCombatScript._fleet_strength(_GARRISON), 22.0))
+	var stub := StubCommander.new()   # no faction field at all → Federation
+	ok("faction-less commander gets the unweighted carrier",
+		is_equal_approx(AbstractCombatScript._carrier_contribution(stub),
+			AbstractCombatScript.CARRIER_BASE_STRENGTH))
+
+
+func _test_faction_garrison_weights() -> void:
+	for fac in Factions.COUNT:
+		var want: float = 3.0 * FactionHulls.abstract_mul(fac, "FRIGATE") \
+			+ 2.0 * 2.0 * FactionHulls.abstract_mul(fac, "DESTROYER") \
+			+ 4.0 * FactionHulls.abstract_mul(fac, "CRUISER") \
+			+ (5.0 + 6.0) * FactionHulls.abstract_mul(fac, "CARRIER")
+		ok("%s garrison strength is weighted per class" % Factions.tag(fac),
+			is_equal_approx(AbstractCombatScript._fleet_strength(_GARRISON, fac), want))
+		var non_negative := true
+		for role in _ROLES:
+			non_negative = non_negative and FactionHulls.abstract_mul(fac, role) >= 0.0
+		ok("%s weights are never negative" % Factions.tag(fac), non_negative)
+
+
+class FactionCommander extends RefCounted:
+	var carrier_class: int = 0
+	var carrier_hull_pct: float = 1.0
+	var wings: Array = []
+	var side: int = SectorData.SectorControl.FRIENDLY
+	var faction: int = 0
+
+
+func _test_faction_wing_weights() -> void:
+	for fac in Factions.COUNT:
+		for wtype in [WingData.WingType.FIGHTER, WingData.WingType.DESTROYER]:
+			var role: String = WingData.WingType.keys()[wtype]
+			var bare := FactionCommander.new()
+			bare.faction = fac
+			var with_wing := FactionCommander.new()
+			with_wing.faction = fac
+			var w := WingData.new()
+			w.wing_type = wtype
+			w.faction = fac
+			w.max_craft = WingData.FIXED_CRAFT.get(wtype, 5)
+			w.craft_count = w.max_craft
+			with_wing.wings = [w]
+			var base: float = float(AbstractCombatScript._CAP_WING_STRENGTH.get(wtype,
+				AbstractCombatScript.SMALL_CRAFT_WING_STRENGTH))
+			var delta: float = AbstractCombatScript._carrier_contribution(with_wing) \
+				- AbstractCombatScript._carrier_contribution(bare)
+			ok("%s %s wing weighted by its faction" % [Factions.tag(fac), role],
+				is_equal_approx(delta, base * FactionHulls.abstract_mul(fac, role)))
+		var c := FactionCommander.new()
+		c.faction = fac
+		ok("%s carrier weighted by its faction" % Factions.tag(fac),
+			is_equal_approx(AbstractCombatScript._carrier_contribution(c),
+				AbstractCombatScript.CARRIER_BASE_STRENGTH * FactionHulls.abstract_mul(fac, "CARRIER")))
+
+
+# The garrisons fight as their side's faction: resolve reads
+# WarStateManager.side_faction for both the attacker's own garrison and the foe.
+func _test_resolve_reads_side_factions() -> void:
+	var saved: Array = WarStateManager.side_factions.duplicate()
+	var s := _sector(SectorData.SectorControl.CONTESTED,
+		{"frigates": 2, "destroyers": 1}, {"frigates": 1, "destroyers": 1, "cruisers": 1})
+	_with_sectors([s])
+	var ctx = _friendly_ctx()
+	var atk := StubCommander.new()
+	var key := SimRandom.mix([31, 1, 0, 0])
+	for fac in Factions.COUNT:
+		WarStateManager.side_factions = [Factions.Id.FEDERATION, fac]
+		var r: Dictionary = AbstractCombatScript.resolve(ctx, 0, atk, key)
+		ok("%s defends with its weights" % Factions.tag(fac),
+			is_equal_approx(float(r["defender_power"]),
+				AbstractCombatScript._fleet_strength(s.enemy_fleet, fac)))
+		WarStateManager.side_factions = [fac, Factions.Id.FEDERATION]
+		r = AbstractCombatScript.resolve(ctx, 0, atk, key)
+		ok("%s garrison attacks with its weights" % Factions.tag(fac),
+			is_equal_approx(float(r["attacker_power"]),
+				AbstractCombatScript._fleet_strength(s.friendly_fleet, fac)
+				+ AbstractCombatScript._carrier_contribution(atk)))
+	WarStateManager.side_factions = saved
