@@ -10,12 +10,13 @@ extends SceneTree
 #
 # Run (from the project root, host first):
 #   godot --headless --path . --script res://tests/tools/MpMatchTest.gd -- host [mode] [players] [seconds]
-#   godot --headless --path . --script res://tests/tools/MpMatchTest.gd -- join
+#   godot --headless --path . --script res://tests/tools/MpMatchTest.gd -- join [seconds]
 #   godot --headless --path . --script res://tests/tools/MpMatchTest.gd -- join-drop
 #
 # `seconds` is how long the MATCH runs, counted from the first confirmed tick
 # (not from process start: under load the lobby and the scene load take a
-# varying share of any fixed window). See "Timing" below.
+# varying share of any fixed window). The host ends the run; give the guests
+# the same `seconds` if you give the host one. See "Timing" below.
 #
 # `join-drop` joins, plays for DROP_AFTER seconds, then leaves cleanly — the
 # peer-loss path. The remaining peers must REMOVE it from the tick barrier and
@@ -81,9 +82,13 @@ var RUN_SECONDS: float = 10.0
 # soon after starting, or the process reports and quits.
 const LOBBY_TIMEOUT: float = 40.0
 const FIRST_TICK_TIMEOUT: float = 25.0
-# The host outlives the guests by this much, so a guest ends on its own clock
-# and "the host went away" is always a failure, never the normal ending.
-const HOST_LINGER: float = 1.5
+# The host ends the run: it quits after RUN_SECONDS and every guest sees its one
+# link close. (Guests quitting first would all drop in the same host frame, and
+# the host's roster broadcast to the not-yet-reaped ones logs ENet send errors.)
+# A guest calls the host leaving a failure only if it is more than GUEST_GRACE
+# short of the run; a guest still connected GUEST_LINGER past the run quits.
+const GUEST_GRACE: float = 2.0
+const GUEST_LINGER: float = 5.0
 const MAX_FPS: int = 60
 const ENET_TIMEOUT_MIN_MS: int = 30000
 const ENET_TIMEOUT_MAX_MS: int = 60000
@@ -145,6 +150,9 @@ func _init() -> void:
 		_expect_players = maxi(2, int(args[2]))
 	if args.size() > 3:
 		RUN_SECONDS = maxf(4.0, float(args[3]))
+	# A guest's only argument is the run length, when the host was given one.
+	if _role != "host" and args.size() > 1 and String(args[1]).is_valid_float():
+		RUN_SECONDS = maxf(4.0, float(args[1]))
 	_faction = _faction_from_env()
 	var port_env: String = OS.get_environment("MPTEST_PORT")
 	if port_env.is_valid_int():
@@ -300,16 +308,16 @@ func _process(_delta: float) -> bool:
 		_report()
 		return true
 
-	# A guest whose host is gone has nothing left to wait for. Say when it
-	# happened: it is what a stalled run looks like from the other processes.
+	# The host is gone: the normal end of a guest's run, or, when it comes
+	# early, what a stalled run looks like from the other processes.
 	if _role != "host" and _was_connected and not net.is_active():
-		_host_lost = true
-		print("[MPTEST] host connection lost %.1fs after setup (started=%s, confirmed_tick=%d)"
-			% [_now() - _setup_at, str(_started), root.get_node("LockstepEngine").confirmed_tick])
+		_host_lost = played < RUN_SECONDS - GUEST_GRACE
+		print("[MPTEST] host connection closed %.1fs after setup (started=%s, played=%.1fs of %.1fs)"
+			% [_now() - _setup_at, str(_started), maxf(played, 0.0), RUN_SECONDS])
 		_report()
 		return true
 
-	var run_for: float = RUN_SECONDS + (HOST_LINGER if _role == "host" else 0.0)
+	var run_for: float = RUN_SECONDS + (GUEST_LINGER if _role != "host" else 0.0)
 	var timed_out: bool = false
 	if not _started:
 		timed_out = _now() - _setup_at >= LOBBY_TIMEOUT
@@ -387,7 +395,7 @@ func _report() -> void:
 	_check("view mounted", _view != null)
 	_check("ticks advanced", lk.confirmed_tick > 0)
 	if _role == "join":
-		_check("host connection held to the end of the run", not _host_lost)
+		_check("host connection held for the run", not _host_lost)
 	_check("units spawned", _view != null and _view._units.size() > 0)
 	_check("faction %s carried to the local commander" % Factions.tag(_faction),
 		_started and root.get_node("GameManager").faction == _faction)
