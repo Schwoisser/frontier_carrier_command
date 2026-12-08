@@ -254,8 +254,9 @@ TacticalView.gd was split 16.2k → 5.7k lines into `scripts/ui/tactical/` helpe
       purpose (bound via `Callable(self, ...)`, tests call it). Revisit with the bot AI work.
 - [ ] **Forwarder pruning:** ~120 one-line forwarders remain. Many exist only for tests;
       moving those tests onto the helpers would let them go.
-- [ ] **Exit leak** "3 ObjectDB instances leaked / 1 resources still in use" at the end of
-      the test suite. Pre-existing (3c83e78 prints it too); not investigated.
+- [x] **Exit leak** "3 ObjectDB instances leaked / 1 resources still in use" at the end of
+      the test suite. A test bug: one `TestLockstepEngine` test never freed its engine
+      node (the node, its script and the script's native-class ref made the three).
 - [x] **`mp_match_test.sh 2v2 4` is flaky:** harness, not lockstep. Each process loaded
       the tactical scene inside the match-start handler; on a busy machine that blocked
       it past ENet's 5 s timeout, a guest dropped the host and never ticked, the rest
