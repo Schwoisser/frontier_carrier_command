@@ -55,6 +55,7 @@ const Factions = preload("res://scripts/data/Factions.gd")
 # Default port. MPTEST_PORT overrides it, so two runs can share a machine.
 const PORT: int = 7799
 var _port: int = PORT
+var _save_path: String = ""
 var RUN_SECONDS: float = 14.0
 # When _role == "join-drop", leave the match this far into the run.
 const DROP_AFTER: float = 6.0
@@ -94,6 +95,10 @@ func _init() -> void:
 	# Autoloads are not mounted yet during a custom SceneTree's _init; one frame
 	# of slack makes NetManager / LockstepEngine resolvable.
 	await process_frame
+	# A match ending saves the campaign: keep that off the player's real save.
+	# One file per process — the clients of one run share a user:// dir.
+	_save_path = "user://mptest_save_%d.json" % OS.get_process_id()
+	root.get_node("SaveManager").save_path = _save_path
 	var args := OS.get_cmdline_user_args()
 	if args.size() > 0:
 		_role = String(args[0]).to_lower()
@@ -315,3 +320,8 @@ func _report() -> void:
 
 func _check(label: String, cond: bool) -> void:
 	print("[MPTEST] %s %s" % ["PASS" if cond else "FAIL", label])
+
+
+func _finalize() -> void:
+	if _save_path != "":
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_save_path))

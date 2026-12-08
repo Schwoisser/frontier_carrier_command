@@ -812,6 +812,60 @@ A mode that parked both carriers so the wings would fight was tried and
 dropped. Wings on ATTACK engage only enemies they can see, so they hovered
 near their carriers and nothing fought, even with the carriers 1000 px apart.
 
+**Hardpoints moved onto the painted guns (2026-12-08, uncommitted).** Every
+hull's `hp_x` / `hp_y` now sits on a gun painted on its sprite
+(`assets/sprites/ships/<faction>/mounts.json`, copied by hand: the sim never
+reads it). Scale: `Weapons.HULL_LENGTH` per role, read through
+`FactionHulls.hull_length(unit_type)`; `hp = n / 0.88 * HULL_LENGTH`, so
+`hp / HULL_LENGTH` × the drawn sprite length places a muzzle flash. Capital
+muzzles moved far forward (the carrier bow guns are ~47 px ahead of the
+centre). The all-Federation state hash changes with it (projectile positions).
+
+Duel after the move, before any tuning (8 seeds, same options):
+
+| Pairing | Before move | After move | Kill (s) after |
+|---|---|---|---|
+| FED-CAT | 100 | 100 | 71 |
+| FED-LYC | 0 | 0 | 61 |
+| FED-LIT | 0 | 12.5 | 84 |
+| CAT-LYC | 0 | 0 | 54 |
+| CAT-LIT | 0 | 0 | 72 |
+| LYC-LIT | 87.5 | 100 | 74 |
+
+Per faction after: LYC 100 %, LIT 62.5 %, FED 37.5 %, CAT 0 %.
+
+**Carrier-only tuning cannot reach 35–65 % (tried 2026-12-08, all reverted).**
+A per-tick probe of single battles shows why:
+
+- Both bot carriers drive head-on and pass within 20–50 px of each other.
+  Wings sit airborne by their carrier until their side sees an enemy, then
+  every wing dives the enemy carrier. The wings never fight each other.
+- The loser's carrier goes from ~95 % to 0 in 2–4 s of wing alpha strike;
+  the winner's often takes under 10 %. That is why the loser always keeps
+  exactly 86 % (everything but its carrier).
+- Against the Lyceum, the Federation's damage is mostly torpedoes and the
+  Lyceum escorts screen them, so the Archive is barely touched whatever its
+  hull.
+
+Measured (FED-LYC unless noted, 8 seeds, FED win %):
+
+| Change | Result |
+|---|---|
+| Den Ship hull ×1.35 + bow guns 0.65 → 0.80 | CAT still 0 % in all three pairings; dies 0–5 s later |
+| Reliquary hull 1.25 → 1.05 | FED-LIT 12.5 %, LYC-LIT 100 %: no change |
+| Archive hull ×0.75 | 0 % |
+| Archive sensor 5.75 → 3.5 / 2.0 / 1.0 | 0 / 0 / 12.5 % |
+| Archive sensor 1.5, hull ×0.7 / 0.55 / 0.4 / 0.25 | 0 / 0 / 0 / 0 % |
+| Archive sensor 1.5, hull ×0.15 | 25 % |
+
+So the Archive's hull would have to drop to about a seventh of the
+Federation's, and its sensors to the Federation's, before FED-LYC even
+reaches 25 %; Cave Cats need several times the hull. Both erase the stated
+identity. What decides the duel is the wing mix and how the bot flies it
+(who sees first, torpedo vs beam alpha, escort point defence), not the
+carrier. No carrier value was changed, and every carrier `abstract_mul`
+stays at 1.0: the duel gives no carrier signal to set it from.
+
 **Next, before balance work:**
 
 1. **Carrier dive.** Stop the bot carrier at `CARRIER_ENGAGE_STANDOFF`, measured

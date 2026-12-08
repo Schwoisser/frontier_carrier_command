@@ -134,36 +134,52 @@ const _WEAK_PD: Dictionary = {
 # An unguided rocket pod. It is a "torpedo" to the sim (capital targets only,
 # drains the torpedo pool, fires in the bomber salvo, can be shot down by point
 # defence), but shot_kind() launches it fast, short-lived and with no homing.
+# This one (the Fang's) sits on the Fang's painted nose gun.
 const _ROCKET: Dictionary = {
 	"kind": "torpedo", "ordnance": "torpedo", "rocket": true,
 	"arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,
 	"range": ROCKET_RANGE, "cd_max": ROCKET_CD,
 	"damage_mul": ROCKET_DAMAGE_MUL, "bias_capital": ROCKET_BIAS_CAPITAL,
-	"torpedo_turn_mul": 0.0, "hp_y": -4.0,
+	"torpedo_turn_mul": 0.0, "hp_y": -18.0,
+}
+# The Maul's pods sit on its two painted bow guns, two pods each.
+const _ROCKET_PORT: Dictionary = {
+	"kind": "torpedo", "ordnance": "torpedo", "rocket": true,
+	"arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,
+	"range": ROCKET_RANGE, "cd_max": ROCKET_CD,
+	"damage_mul": ROCKET_DAMAGE_MUL, "bias_capital": ROCKET_BIAS_CAPITAL,
+	"torpedo_turn_mul": 0.0, "hp_x": -10.0, "hp_y": -16.0,
+}
+const _ROCKET_STBD: Dictionary = {
+	"kind": "torpedo", "ordnance": "torpedo", "rocket": true,
+	"arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,
+	"range": ROCKET_RANGE, "cd_max": ROCKET_CD,
+	"damage_mul": ROCKET_DAMAGE_MUL, "bias_capital": ROCKET_BIAS_CAPITAL,
+	"torpedo_turn_mul": 0.0, "hp_x": 10.0, "hp_y": -16.0,
 }
 
 # Whisker — light interceptor. Twin nose guns, no missile rack.
 const _WHISKER: Array = [
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 230.0, "cd_max": 0.40, "damage_mul": 0.45, "bias_fighter": 1.2, "hp_x": -2.0, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 230.0, "cd_max": 0.40, "damage_mul": 0.45, "bias_fighter": 1.2, "hp_x":  2.0, "hp_y": -3.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 230.0, "cd_max": 0.40, "damage_mul": 0.45, "bias_fighter": 1.2, "hp_x": 0.0, "hp_y": -12.5},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 230.0, "cd_max": 0.40, "damage_mul": 0.45, "bias_fighter": 1.2, "hp_x": 0.0, "hp_y": -12.5},
 ]
 
 # Claw — dogfighter. The Federation four-gun battery without the missile rack.
 const _CLAW: Array = [
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x": -3.5, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x":  3.5, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -1.5, "hp_y": -5.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  1.5, "hp_y": -5.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x": -1.5, "hp_y": -14.5},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x": 1.5, "hp_y": -14.5},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -1.5, "hp_y": -14.5},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 1.5, "hp_y": -14.5},
 ]
 
 # Fang — pounce striker. Six forward guns, one rocket pod, twin tail guns.
 const _FANG: Array = [
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -5.0, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  5.0, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -3.0, "hp_y": -4.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  3.0, "hp_y": -4.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x": -1.5, "hp_y": -6.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x":  1.5, "hp_y": -6.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -2.5, "hp_y": -12.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 2.5, "hp_y": -12.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -2.5, "hp_y": -12.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 2.5, "hp_y": -12.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x": 0.0, "hp_y": -18.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x": 0.0, "hp_y": -18.0},
 	_ROCKET,
 	{"kind": "cannon", "ordnance": "ammo", "arc_center": PI, "arc_half": Weapons.ARC_REAR, "range": 240.0, "cd_max": 0.7, "damage_mul": 0.4, "hp_x": -2.0, "hp_y": 4.0},
 	{"kind": "cannon", "ordnance": "ammo", "arc_center": PI, "arc_half": Weapons.ARC_REAR, "range": 240.0, "cd_max": 0.7, "damage_mul": 0.4, "hp_x":  2.0, "hp_y": 4.0},
@@ -171,57 +187,57 @@ const _FANG: Array = [
 
 # Maul — rocket gunboat. Four forward guns, four rocket pods, three turrets.
 const _MAUL: Array = [
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -5.0, "hp_y": -2.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  5.0, "hp_y": -2.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -3.0, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  3.0, "hp_y": -3.0},
-	_ROCKET, _ROCKET, _ROCKET, _ROCKET,
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -10.0, "hp_y": -16.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 10.0, "hp_y": -16.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -10.0, "hp_y": -16.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 10.0, "hp_y": -16.0},
+	_ROCKET_PORT, _ROCKET_STBD, _ROCKET_PORT, _ROCKET_STBD,
 	{"kind": "cannon", "ordnance": "ammo", "arc_center": PI, "arc_half": Weapons.ARC_REAR, "range": 240.0, "cd_max": 0.7, "damage_mul": 0.4, "hp_x": 0.0, "hp_y": 5.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 240.0, "cd_max": 0.7, "damage_mul": 0.4, "hp_x": -4.0, "hp_y": 1.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 240.0, "cd_max": 0.7, "damage_mul": 0.4, "hp_x":  4.0, "hp_y": 1.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 240.0, "cd_max": 0.7, "damage_mul": 0.4, "hp_x": -10.0, "hp_y": -16.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 240.0, "cd_max": 0.7, "damage_mul": 0.4, "hp_x": 10.0, "hp_y": -16.0},
 ]
 
 # Prowler — fast raider. Twin bow guns, a stern gun and one short AA rack (the
 # faction's "almost" in "almost no guided weapons"). The rack is no longer
 # ranged than the bow guns, so the hull closes to gun range.
 const _PROWLER: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.9, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x": -3.0, "hp_y": -8.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.9, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x":  3.0, "hp_y": -8.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI, "arc_half": Weapons.ARC_QUARTER, "range": 560.0, "cd_max": 1.0, "damage_mul": 0.45, "bias_fighter": 1.3, "hp_y": 8.0},
-	{"kind": "missile", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 460.0, "cd_max": 4.0, "damage_mul": 1.0, "bias_fighter": 1.5, "hp_y": 0.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.9, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x": -7.5, "hp_y": -11.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.9, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x": 7.5, "hp_y": -11.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI, "arc_half": Weapons.ARC_QUARTER, "range": 560.0, "cd_max": 1.0, "damage_mul": 0.45, "bias_fighter": 1.3, "hp_x": -7.5, "hp_y": 0.0},
+	{"kind": "missile", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 460.0, "cd_max": 4.0, "damage_mul": 1.0, "bias_fighter": 1.5, "hp_x": 7.5, "hp_y": 0.0},
 ]
 
 # Ravager — gun brawler. Twin fixed bow guns and three turrets that bear all
 # round, so it keeps firing in a turning fight at point-blank. No torpedo tubes.
 const _RAVAGER: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.60, "bias_capital": 1.2, "hp_x": -3.0, "hp_y": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.60, "bias_capital": 1.2, "hp_x":  3.0, "hp_y": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.50, "hp_y": -4.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.50, "hp_y":  2.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.50, "hp_y":  8.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.60, "bias_capital": 1.2, "hp_x": -23.5, "hp_y": -41.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.60, "bias_capital": 1.2, "hp_x": 23.5, "hp_y": -41.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.50, "hp_x": -22.0, "hp_y": -34.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.50, "hp_x": 22.0, "hp_y": -34.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.50, "hp_x": -20.5, "hp_y": -24.5},
 ]
 
 # Pride Ship — broadside brawler. Three heavy guns on each beam, a medium gun
 # fore and aft, no missile racks.
 const _PRIDE_SHIP: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -6.0, "hp_y": -6.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -6.0, "hp_y":  0.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -6.0, "hp_y":  6.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y": -6.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y":  0.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y":  6.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_y": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_y": 10.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -20.5, "hp_y": -26.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -20.5, "hp_y": -7.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -20.5, "hp_y": 11.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": 20.5, "hp_y": -26.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": 20.5, "hp_y": -7.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_BROAD, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": 20.5, "hp_y": 11.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": -20.5, "hp_y": -17.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI, "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": 20.5, "hp_y": 21.0},
 ]
 
 # Den Ship — forward-heavy carrier. Twin bow guns, a light gun on each beam,
 # nothing aft. Used for the commander carrier, the NPC carrier and the support
 # carrier alike.
 const _DEN_SHIP: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 720.0, "cd_max": 1.3, "damage_mul": 0.65, "hp_x": -4.0, "hp_y": -14.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 720.0, "cd_max": 1.3, "damage_mul": 0.65, "hp_x":  4.0, "hp_y": -14.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.35, "hp_x": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.35, "hp_x":  10.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 720.0, "cd_max": 1.3, "damage_mul": 0.65, "hp_x": -26.5, "hp_y": -92.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_QUARTER, "range": 720.0, "cd_max": 1.3, "damage_mul": 0.65, "hp_x": 26.5, "hp_y": -92.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2, "arc_half": Weapons.ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.35, "hp_x": -26.5, "hp_y": -92.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center":  PI / 2, "arc_half": Weapons.ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.35, "hp_x": 26.5, "hp_y": -92.5},
 ]
 
 const HULLS: Dictionary = {

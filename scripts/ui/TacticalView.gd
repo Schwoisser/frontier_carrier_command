@@ -10,6 +10,7 @@ const Factions = preload("res://scripts/data/Factions.gd")
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
+const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
 # Seconds a missile / torpedo / bolt shows a launch flash at its muzzle.
 const PROJ_MUZZLE_TIME: float = 0.08
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
@@ -1101,6 +1102,7 @@ const _STARFIELD_COUNTS   := [80,   120,  80]
 const _GALAXY_PARALLAX    := 0.35
 var _starfield: Array = []
 var _galaxies: Array  = []
+var _backdrop: SpaceBackdrop = null   # painted region backdrop, made on first draw
 
 # Spatial hash for nearest-unit queries. Rebuilt every frame in _update_visibility
 # from end-of-frame positions, then queried in the next frame's AI step (the same
@@ -2297,10 +2299,13 @@ func _draw() -> void:
 
 
 func _draw_world() -> void:
-	# Background
-	draw_rect(Rect2(0, 0, 1280, 720), C_BG)
+	# Background: the painted region backdrop (a child node drawn behind this
+	# one) or, where its art is missing, the flat fill + procedural galaxies.
 	_perf_begin("draw_starfield")
-	_draw_starfield()
+	var painted: bool = _backdrop_view()
+	if not painted:
+		draw_rect(Rect2(0, 0, 1280, 720), C_BG)
+	_draw_starfield(painted)
 	_perf_end("draw_starfield")
 	_perf_begin("draw_grid")
 	_draw_grid()
@@ -2650,7 +2655,8 @@ func _draw_world() -> void:
 						break
 					if k == 0 and sprite_trail:
 						pts.append(ShipVisuals.engine_anchor(unit.faction,
-							unit.unit_type, 1, w2s(unit.trail[idx]), unit.facing))
+							unit.unit_type, 1, w2s(unit.trail[idx]), unit.facing,
+							ShipVisuals.zoomed_length(unit.unit_type, 1, cam_zoom)))
 					else:
 						pts.append(w2s(unit.trail[idx]))
 					var c: Color = col if k < 3 else dim
@@ -2707,9 +2713,10 @@ func _draw_world() -> void:
 		var ghost_facing: float = float(lk.get("facing", -PI * 0.5))
 		var lk_type: String = lk["type"] as String
 		# A contact that is not one of the known ghost shapes reads as a cruiser.
-		ShipVisuals.draw_ship(self, int(lk.get("faction", 0)),
-			lk_type if _GHOST_HULL_TYPES.has(lk_type) else "cruiser", 1,
-			ghost_sp, ghost_facing, ghost_col, 1.0, "ghost")
+		var ghost_type: String = lk_type if _GHOST_HULL_TYPES.has(lk_type) else "cruiser"
+		ShipVisuals.draw_ship(self, int(lk.get("faction", 0)), ghost_type, 1,
+			ghost_sp, ghost_facing, ghost_col, 1.0, "ghost",
+			ShipVisuals.zoomed_length(ghost_type, 1, cam_zoom))
 		# §06 F7 — dashed-diamond tracking bracket around ghost
 		var bracket: Array = [
 			Vector2(0, -32), Vector2(32, 0), Vector2(0, 32), Vector2(-32, 0)
@@ -2794,8 +2801,10 @@ func _draw_world() -> void:
 		if draw_proj_flourish:
 			var age: float = float(p["life"]) - float(p["ttl"])
 			if age < PROJ_MUZZLE_TIME:
-				FxVisuals.draw_muzzle(self, w2s((p["pos"] as Vector2) - vel * age),
-					int(p.get("faction", 0)), 7.0 * head_mul,
+				# On the shooter's painted gun (render only).
+				FxVisuals.draw_muzzle(self, _muzzle_screen(int(p.get("attacker_id", -1)),
+						p.get("hp"), (p["pos"] as Vector2) - vel * age),
+					int(p.get("faction", 0)), 7.0 * head_mul * _fx_zoom_mul(),
 					1.0 - age / PROJ_MUZZLE_TIME)
 	_perf_end("draw_projectiles")
 
@@ -2808,7 +2817,9 @@ func _draw_world() -> void:
 			var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
 			var tc: Color = _tracer_color(tr)
 			var tw: float = float(tr.get("width", 1.0))
-			var ta := w2s(tr["from"] as Vector2)
+			# The shot leaves the shooter's painted gun (render only).
+			var ta := _muzzle_screen(int(tr.get("src", -1)), tr.get("hp"),
+				tr["from"] as Vector2)
 			var tb := w2s(tr["to"] as Vector2)
 			if not tr.has("team"):
 				# Cosmetic cue (Cave Cats pounce streaks): its own colour, a line.
@@ -2825,7 +2836,7 @@ func _draw_world() -> void:
 			else:
 				FxVisuals.draw_cannon_tracer(self, ta, tb, 1.0 - t_alpha, tw, tfac, t_alpha)
 			if t_alpha > 0.45:
-				FxVisuals.draw_muzzle(self, ta, tfac, 4.0 + tw * 1.5,
+				FxVisuals.draw_muzzle(self, ta, tfac, (4.0 + tw * 1.5) * _fx_zoom_mul(),
 					(t_alpha - 0.45) / 0.55)
 
 	# Hit flashes — F3 burst: cross + diagonals + bright center. 6 px crosses
@@ -3625,8 +3636,8 @@ func _draw_hangar_panel(font: Font) -> void:
 		# Sprite cell — wing blip drawn nose-up (facing = -PI/2)
 		var sprite_center := Vector2(px + 22.0, ry + 20.0)
 		var sprite_col := Color(C_DIM, 0.6) if unit.docked else C_ACCENT
-		ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sprite_center,
-			-PI * 0.5, sprite_col, 1.0, "", 26.0)
+		ShipVisuals.draw_icon(self, unit.faction, unit.unit_type, 1, sprite_center,
+			sprite_col, 26.0)
 
 		# Bay code + type label (e.g. "B3 Fighter MkII")
 		var wdata: WingData = _wing_data_for(unit)
@@ -8860,6 +8871,8 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 			"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
 			"team": attacker.team, "variant_id": variant_id, "width": width,
 			"faction": attacker.faction,   # render look only
+			# Render only (muzzle flash on the painted gun); never read by the sim.
+			"src": attacker.id, "hp": _hp_local(attacker, muzzle),
 		})
 		return
 	# Hit — roll damage, draw tracer to target, apply.
@@ -8873,6 +8886,8 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 		"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
 		"team": attacker.team, "variant_id": variant_id, "width": width,
 		"faction": attacker.faction,   # render look only
+		# Render only (muzzle flash on the painted gun); never read by the sim.
+		"src": attacker.id, "hp": _hp_local(attacker, muzzle),
 	})
 	if dmg > 0.001:
 		_apply_damage(attacker, defender, dmg)
@@ -9058,6 +9073,7 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		# Render look only (which sprite / muzzle flash) — the sim never reads
 		# it and compute_state_hash does not fold it.
 		"faction": attacker.faction,
+		"hp": _hp_local(attacker, muzzle),
 	}
 	_projectiles.append(proj)
 	return proj
@@ -9582,7 +9598,8 @@ func _draw_explosion_sprite(e: Dictionary, sp: Vector2, t: float, ekind: String)
 	match ekind:
 		"torpedo": size_px = 26.0
 		"missile": size_px = 16.0
-		_: size_px = float(e.get("size", 90.0 if capital else 34.0))
+		_: size_px = ShipVisuals.scale_for_zoom(
+			float(e.get("size", 90.0 if capital else 34.0)), cam_zoom)
 	return FxVisuals.draw_explosion(self, sp, t, capital, size_px,
 		float(e.get("rot", 0.0)))
 
@@ -11309,17 +11326,21 @@ func _draw_unit(unit: TUnit) -> void:
 	# reach _draw_unit at all; this branch only fires for visible cloaks.)
 	var cloaked: bool = unit.cloak_until > _mission_time \
 		and unit.cloak_decloak_until <= _mission_time
+	# The hull's drawn length at this zoom (0 for a procedural blip); rings,
+	# the hull bar and the carrier label size to it.
+	var dl: float = _unit_draw_len(unit)
+	var ring0: float = maxf(0.0, dl * 0.5 - 4.0)
 	if cloaked:
 		var pulse_a: float = 0.30 + 0.15 * abs(sin(_pulse * 2.4))
 		col = Color(col.r, col.g, col.b, pulse_a)
 		var ring_a: float = 0.35 + 0.20 * abs(sin(_pulse * 2.4))
-		draw_arc(sp, 14.0, 0.0, TAU, 32, Color(col.r, col.g, col.b, ring_a), 0.8)
+		draw_arc(sp, maxf(14.0, ring0), 0.0, TAU, 32, Color(col.r, col.g, col.b, ring_a), 0.8)
 
 	# The hull first, so the hull bar and the rings read on top of a sprite.
-	_draw_unit_hull(unit, sp, col)
+	_draw_unit_hull(unit, sp, col, dl)
 
 	# Hull bar above unit (clear of a large sprite's nose)
-	var bar_y: float = sp.y - maxf(20.0, _unit_draw_len(unit) * 0.42 + 4.0)
+	var bar_y: float = sp.y - maxf(20.0, dl * 0.42 + 4.0)
 	_draw_hull_bar(sp.x - 14, bar_y, 28, 4, unit.hull,
 		_pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
 	if unit.traits != null:   # HOOK draw_status (render only)
@@ -11327,11 +11348,12 @@ func _draw_unit(unit: TUnit) -> void:
 
 	# Selection ring
 	if unit.id == _selected_id:
-		draw_arc(sp, 18.0 + abs(sin(_pulse)) * 2.0, 0.0, TAU, 32, C_SELECT, 1.5)
+		draw_arc(sp, maxf(18.0, ring0 + 4.0) + abs(sin(_pulse)) * 2.0, 0.0, TAU, 32,
+			C_SELECT, 1.5)
 
 	# Primary target pulse ring
 	if unit.is_primary_target and unit.hull > 0.0:
-		var pr: float = 22.0 + float(abs(sin(_pulse * 1.5))) * 4.0
+		var pr: float = maxf(22.0, ring0 + 8.0) + float(abs(sin(_pulse * 1.5))) * 4.0
 		draw_arc(sp, pr, 0.0, TAU, 32, Color(C_PRIMARY.r, C_PRIMARY.g, C_PRIMARY.b, 0.55), 1.2)
 
 	# Focus broker pulse — a short-lived ring on the friendly wing the enemy
@@ -11340,7 +11362,7 @@ func _draw_unit(unit: TUnit) -> void:
 	if unit.team == 0 and unit.hull > 0.0 and unit.focus_pulse_until > _mission_time:
 		var t: float = (unit.focus_pulse_until - _mission_time) / FOCUS_PULSE_DURATION
 		t = clampf(t, 0.0, 1.0)
-		var fr: float = 18.0 + (1.0 - t) * 16.0
+		var fr: float = maxf(18.0, ring0 + 4.0) + (1.0 - t) * 16.0
 		draw_arc(sp, fr, 0.0, TAU, 32, Color(C_DANGER.r, C_DANGER.g, C_DANGER.b, t * 0.85), 1.6)
 
 	# Dead unit mark
@@ -11351,8 +11373,9 @@ func _draw_unit(unit: TUnit) -> void:
 
 # The hull itself through ShipVisuals (sprite, placeholder or blip), plus the
 # engine glow on a sprite's nozzles. Render only.
-func _draw_unit_hull(unit: TUnit, sp: Vector2, col: Color) -> void:
-	if not _draw_unit_shape(unit, sp, col):
+# `dl` is _unit_draw_len(unit): the hull's drawn length at this zoom.
+func _draw_unit_hull(unit: TUnit, sp: Vector2, col: Color, dl: float) -> void:
+	if not _draw_unit_shape(unit, sp, col, dl):
 		return
 	if unit.fstate.has("sh"):
 		_draw_shield_hit(unit, sp)
@@ -11366,7 +11389,7 @@ func _draw_unit_hull(unit: TUnit, sp: Vector2, col: Color) -> void:
 		and unit.cloak_decloak_until <= _mission_time
 	ShipVisuals.draw_engines(self, unit.faction, String(vt[0]), int(vt[1]), sp,
 		unit.facing, thrust, col.a * (0.35 if cloaked else 1.0),
-		float(unit.id % 97) * 0.61, cam_zoom >= LOW_ZOOM_GATE * 1.2)
+		float(unit.id % 97) * 0.61, cam_zoom >= LOW_ZOOM_GATE * 1.2, dl)
 
 
 # Litany aegis: when the unit's shield points ("sh", Litany.K_SHIELD) drop
@@ -11408,16 +11431,65 @@ func _unit_visual_type(unit: TUnit) -> Array:
 	return [unit.unit_type, 1]
 
 
-# On-screen length the hull is drawn at (sprite table), for placing overlays.
+# On-screen length the hull's sprite is drawn at, at the current zoom
+# (ShipVisuals.zoomed_length); 0 for a hull with no sprite (a procedural blip,
+# which keeps its fixed screen size). Render and hit-test only: cam_zoom never
+# feeds the sim.
 func _unit_draw_len(unit: TUnit) -> float:
 	var vt: Array = _unit_visual_type(unit)
 	if ShipVisuals.sprite_entry(unit.faction, String(vt[0]), int(vt[1])).is_empty():
 		return 0.0
-	return ShipVisuals.length_px(String(vt[0]), int(vt[1]))
+	return ShipVisuals.zoomed_length(String(vt[0]), int(vt[1]), cam_zoom)
+
+
+# Screen radius a click must land inside to pick `unit`: the old 24 px, or
+# half the drawn hull when that is bigger.
+func _unit_pick_px(unit: TUnit) -> float:
+	return maxf(24.0, _unit_draw_len(unit) * 0.5)
+
+
+# A hardpoint's offset from its hull's centre in the sim (world units), in the
+# hull's frame: Vector2(forward, right). Stamped on tracers and projectiles
+# for the muzzle flash; render only — the sim never reads it back.
+func _hp_local(unit: TUnit, muzzle: Vector2) -> Vector2:
+	var d: Vector2 = muzzle - unit.position
+	var fwd := Vector2(cos(unit.facing), sin(unit.facing))
+	return Vector2(d.dot(fwd), d.dot(Vector2(-fwd.y, fwd.x)))
+
+
+# The hull's sim length in world units: FactionHulls.hull_length (hardpoint
+# hp units, Weapons.HULL_LENGTH) times _SVG_S, the hp → world scale
+# _hardpoint_world uses. A hardpoint's offset / this = its fraction of the
+# hull, which _muzzle_screen lays onto the drawn sprite. 0 when unknown.
+func _sim_hull_len(unit: TUnit) -> float:
+	var hl: float = FactionHulls.hull_length(unit.unit_type)
+	if hl <= 0.0:
+		hl = FactionHulls.hull_length(String(_unit_visual_type(unit)[0]))
+	return hl * _SVG_S
+
+
+# Screen point of a shot's muzzle on the drawn sprite: the shooter's hardpoint
+# (`local`, from _hp_local) mapped onto its painted gun. Falls back to the sim
+# muzzle point `world` when the shooter is gone or has no sprite.
+func _muzzle_screen(shooter_id: int, local: Variant, world: Vector2) -> Vector2:
+	var sh: TUnit = _units.get(shooter_id)
+	if sh == null or not (local is Vector2):
+		return w2s(world)
+	var dl: float = _unit_draw_len(sh)
+	var sim_len: float = _sim_hull_len(sh)
+	if dl <= 0.0 or sim_len <= 0.0:
+		return w2s(world)
+	return ShipVisuals.hardpoint_screen(w2s(sh.position), sh.facing, local, sim_len, dl)
+
+
+# Size multiplier for ship-scaled effects (muzzle flashes): they shrink with
+# the hulls past ShipVisuals.REF_ZOOM, to half size at most.
+func _fx_zoom_mul() -> float:
+	return clampf(cam_zoom / ShipVisuals.REF_ZOOM, 0.5, 1.0)
 
 
 # Returns false for hulls that get no engine pass (transports, stations).
-func _draw_unit_shape(unit: TUnit, sp: Vector2, col: Color) -> bool:
+func _draw_unit_shape(unit: TUnit, sp: Vector2, col: Color, dl: float) -> bool:
 	if unit.unit_type == "transport":
 		# Friendly transports (resupply / depots) render in the transport blue;
 		# enemy transports (LOGISTIC_STRIKE convoy) render in the enemy palette.
@@ -11425,24 +11497,24 @@ func _draw_unit_shape(unit: TUnit, sp: Vector2, col: Color) -> bool:
 		# player can deprioritise them at range instead of wasting a torpedo run.
 		ShipVisuals.draw_ship(self, unit.faction, "transport", 1, sp, unit.facing,
 			C_TRANSPORT if unit.team == 0 else C_ENEMY, unit.hull,
-			"decoy" if unit.is_decoy else "")
+			"decoy" if unit.is_decoy else "", dl)
 		return false
 	if unit.is_station:
 		ShipVisuals.draw_ship(self, unit.faction, "station", 1, sp, unit.facing,
-			col, unit.hull)
+			col, unit.hull, "", dl)
 		return false
 	if unit.is_escort_target:
 		# same visual, friendly colour already correct
 		ShipVisuals.draw_ship(self, unit.faction, "transport", 1, sp, unit.facing,
-			C_TRANSPORT, unit.hull)
+			C_TRANSPORT, unit.hull, "", dl)
 		return false
 	if unit.is_carrier:
 		ShipVisuals.draw_ship(self, unit.faction, "CARRIER", GameManager.carrier_class,
-			sp, unit.facing, col, unit.hull)
+			sp, unit.facing, col, unit.hull, "", dl)
 		# §11 floating callsign + hull readout above the carrier blip
 		var cls_lbl: String = ["ESCORT", "FLEET", "SUPER"][int(GameManager.carrier_class)]
 		var lbl := "CV · %s · HULL %d%%" % [cls_lbl, int(round(unit.hull * 100.0))]
-		var lbl_y: float = -maxf(30.0, _unit_draw_len(unit) * 0.42 + 14.0)
+		var lbl_y: float = -maxf(30.0, dl * 0.42 + 14.0)
 		draw_string(ThemeDB.fallback_font, sp + Vector2(-44, lbl_y),
 			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
 			Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.85))
@@ -11451,16 +11523,16 @@ func _draw_unit_shape(unit: TUnit, sp: Vector2, col: Color) -> bool:
 			# Enemy small craft fly the same airframes as player wings — same
 			# hull key, drawn in the enemy palette.
 			ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sp,
-				unit.facing, col, unit.hull)
+				unit.facing, col, unit.hull, "", dl)
 		else:
 			# An NPC hull with no shape of its own reads as a cruiser.
 			ShipVisuals.draw_ship(self, unit.faction,
 				unit.unit_type if _NPC_HULL_TYPES.has(unit.unit_type) else "cruiser",
 				1, sp, unit.facing, col, unit.hull,
-				"stealth" if unit.is_stealth else "")
+				"stealth" if unit.is_stealth else "", dl)
 	else:
 		ShipVisuals.draw_ship(self, unit.faction, unit.unit_type, 1, sp,
-			unit.facing, col, unit.hull)
+			unit.facing, col, unit.hull, "", dl)
 	return true
 
 
@@ -13202,13 +13274,13 @@ func _nearest_friendly_in_range(from: Vector2, max_dist: float) -> TUnit:
 	return _bucket_nearest(from, 0, max_dist, false)
 
 
+# The pick radius follows each hull's drawn size (_unit_pick_px).
 func _unit_at(world_pos: Vector2, team: int) -> TUnit:
-	var hit_r := 24.0 / cam_zoom
-	var hit_r2 := hit_r * hit_r
 	for u: TUnit in _units.values():
 		if u.team != team or u.hull <= 0.0 or u.docked:
 			continue
-		if u.position.distance_squared_to(world_pos) <= hit_r2:
+		var hit_r: float = _unit_pick_px(u) / cam_zoom
+		if u.position.distance_squared_to(world_pos) <= hit_r * hit_r:
 			return u
 	return null
 
@@ -13240,17 +13312,17 @@ func _on_screen(sp: Vector2, margin: float) -> bool:
 		and sp.y > -margin and sp.y < 720.0 + margin
 
 
+# The nearest unit whose pick radius (_unit_pick_px) holds the point.
 func _unit_at_any_team(world_pos: Vector2) -> TUnit:
-	var hit_r: float = 24.0 / cam_zoom
 	var best: TUnit = null
-	var best_d: float = hit_r + 1.0
+	var best_d: float = INF
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
 			continue
 		if _fog_hidden(unit):
 			continue
 		var d: float = world_pos.distance_to(unit.position)
-		if d < best_d:
+		if d < best_d and d <= _unit_pick_px(unit) / cam_zoom:
 			best_d = d
 			best   = unit
 	return best
@@ -13482,11 +13554,22 @@ func _generate_starfield() -> void:
 		})
 
 
-func _draw_starfield() -> void:
+# Painted backdrop hook (scripts/render/SpaceBackdrop.gd). Render only: the
+# region is cosmetic and the sim never reads it. Returns true when the
+# backdrop covers the screen this frame.
+func _backdrop_view() -> bool:
+	if _backdrop == null:
+		_backdrop = SpaceBackdrop.new()
+		add_child(_backdrop)
+	return _backdrop.update_view(cam_pos, cam_zoom, _current_sector_idx)
+
+
+func _draw_starfield(painted: bool = false) -> void:
 	# Galaxies (mid-depth, p = _GALAXY_PARALLAX). Hidden at strategic zoom — they
 	# turn to noise at full-map view. Drawn UNDER stars so the bright cores +
-	# near-layer stars sit on top of any galaxy they overlap.
-	if cam_zoom >= LOW_ZOOM_GATE and not _galaxies.is_empty():
+	# near-layer stars sit on top of any galaxy they overlap. The painted
+	# backdrop replaces them.
+	if not painted and cam_zoom >= LOW_ZOOM_GATE and not _galaxies.is_empty():
 		var gp := _GALAXY_PARALLAX
 		var off := cam_pos * gp
 		var center := Vector2(HALF_W, HALF_H)

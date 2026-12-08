@@ -253,6 +253,16 @@ static func weapons(faction: int, table_key: String) -> Array:
 	return out
 
 
+# Sim length of a hull, in the hull-local units of its hardpoints' hp_x / hp_y
+# (Weapons.HULL_LENGTH). `hp / hull_length` is a hardpoint's offset as a
+# fraction of the hull's length — what a renderer scales into the drawn sprite.
+# One length per role for every faction; 0 for an unknown unit type.
+static func hull_length(unit_type: String) -> float:
+	var role: String = role_of(unit_type)
+	var key: String = role if role != "" else unit_type
+	return float(Weapons.HULL_LENGTH.get(key, 0.0))
+
+
 # [missiles, ammo, torpedoes] per craft for a wing type key.
 static func ordnance(faction: int, type_key: String) -> Array:
 	var fed: Array = Weapons.WING_ORDNANCE.get(type_key, [0, 0, 0])

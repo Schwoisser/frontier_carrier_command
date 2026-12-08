@@ -10,8 +10,10 @@ extends Node
 #  Writes into DIR (default user://sprite_showcase/):
 #    parade.png            every faction's roster at its in-game size, engines
 #                          lit, friend / enemy outline, then variants and fx
-#    parade_icons.png      the same rosters at HUD / shop icon size
-#    <A>_vs_<B>_z<zoom>.png a live BATTLE between two factions, at 3 zooms
+#    parade_icons.png      every faction's list icons (draw_icon) at 20, 26
+#                          and 36 px, the sizes of the loadout / panel / shop
+#    <A>_vs_<B>_z<zoom>.png a live BATTLE between two factions, at 4 zooms
+#                          (ships shrink past ShipVisuals.REF_ZOOM)
 #  and quits. Render only: it reads the sim, never steers it.
 # =============================================================================
 
@@ -20,8 +22,11 @@ const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 
 const PAIRS: Array = [[0, 1], [2, 3], [1, 2], [3, 0]]
-const ZOOMS: Array = [0.16, 0.45, 1.1]
+const ZOOMS: Array = [0.06, 0.16, 0.45, 1.1]
+const ICON_SIZES: Array = [20.0, 26.0, 36.0]
 const BATTLE_WARMUP_FRAMES := 600
+
+const SHOWCASE_SAVE_PATH := "user://sprite_showcase_save.json"
 
 var _out: String = "user://sprite_showcase/"
 
@@ -41,6 +46,9 @@ class Parade extends Node2D:
 	func _draw() -> void:
 		draw_rect(Rect2(0, 0, 1280, 720), Color(0.02, 0.04, 0.05))
 		var font := ThemeDB.fallback_font
+		if icons:
+			_draw_icons(font)
+			return
 		var y: float = 70.0
 		for f: int in Factions.COUNT:
 			draw_string(font, Vector2(12, y + 4), Factions.tag(f),
@@ -50,24 +58,20 @@ class Parade extends Node2D:
 			for role_v in Factions.roles(f):
 				var role: String = String(role_v)
 				var cls: int = 1
-				var len_px: float = 22.0 if icons else ShipVisuals.length_px(role, cls)
+				var len_px: float = ShipVisuals.length_px(role, cls)
 				x += len_px * 0.5 + 10.0
 				var col: Color = C_FRIENDLY if i % 2 == 0 else C_ENEMY
-				var facing: float = -PI * 0.5 if icons else -PI * 0.5 + 0.35 * float(i % 3 - 1)
-				ShipVisuals.draw_ship(self, f, role, cls, Vector2(x, y), facing, col,
-					1.0, "", 22.0 if icons else 0.0)
-				if not icons:   # after the hull, as TacticalView draws them
-					ShipVisuals.draw_engines(self, f, role, cls, Vector2(x, y), facing,
-						1.0, 1.0, float(i), true)
-				if not icons:
-					draw_string(font, Vector2(x - 20, y + len_px * 0.5 + 20),
-						role.to_lower().left(9), HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-						Color(0.5, 0.6, 0.55))
+				var facing: float = -PI * 0.5 + 0.35 * float(i % 3 - 1)
+				ShipVisuals.draw_ship(self, f, role, cls, Vector2(x, y), facing, col)
+				# After the hull, as TacticalView draws them.
+				ShipVisuals.draw_engines(self, f, role, cls, Vector2(x, y), facing,
+					1.0, 1.0, float(i), true)
+				draw_string(font, Vector2(x - 20, y + len_px * 0.5 + 20),
+					role.to_lower().left(9), HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+					Color(0.5, 0.6, 0.55))
 				x += len_px * 0.5 + 10.0
 				i += 1
-			y += 54.0 if icons else 150.0
-		if icons:
-			return
+			y += 150.0
 		# Variants: stealth, decoy, damaged, ghost — on a Litany destroyer.
 		y = 660.0
 		var vx: float = 70.0
@@ -103,8 +107,39 @@ class Parade extends Node2D:
 		for k in 4:
 			FxVisuals.draw_muzzle(self, Vector2(600 - k * 16, y + 30), k, 8.0, 1.0)
 
+	# Each faction's wing roster as list icons, one block per icon size, in
+	# the loadout's state colours (deployed / reserve / standby / unavailable).
+	func _draw_icons(font: Font) -> void:
+		var states: Array = [Color(0.20, 0.90, 0.45), Color(1.0, 0.70, 0.23),
+			Color(0.45, 0.52, 0.55), Color(0.30, 0.32, 0.34)]
+		var y: float = 40.0
+		for sz_v in ICON_SIZES:
+			var sz: float = float(sz_v)
+			draw_string(font, Vector2(12, y - 14), "%d px" % int(sz),
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.7, 0.8, 0.75))
+			for f: int in Factions.COUNT:
+				draw_string(font, Vector2(12, y + 4), Factions.tag(f),
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.7, 0.8, 0.75))
+				var x: float = 60.0
+				var i: int = 0
+				for role_v in Factions.roles(f):
+					var role: String = String(role_v)
+					if role == "CARRIER":
+						continue
+					ShipVisuals.draw_icon(self, f, role, 1, Vector2(x, y),
+						states[i % states.size()], sz)
+					draw_string(font, Vector2(x + sz * 0.6, y + 4),
+						role.to_lower().left(8), HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+						Color(0.5, 0.6, 0.55))
+					x += maxf(110.0, sz * 1.2 + 60.0)
+					i += 1
+				y += sz + 12.0
+			y += 22.0
+
 
 func _ready() -> void:
+	# The battles start campaigns that autosave: keep them off the real save.
+	SaveManager.save_path = SHOWCASE_SAVE_PATH
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	var oi: int = args.find("--out")
 	if oi >= 0 and oi + 1 < args.size():
@@ -128,6 +163,7 @@ func _ready() -> void:
 	for pair: Array in PAIRS:
 		await _battle(int(pair[0]), int(pair[1]))
 	print("[SHOWCASE] done → %s" % ProjectSettings.globalize_path(_out))
+	SaveManager.delete_save()
 	get_tree().quit()
 
 

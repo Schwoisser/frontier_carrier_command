@@ -70,8 +70,34 @@ const WING_ORDNANCE: Dictionary = {
 #   damage_mul:   multiplier on attacker.attack_power roll (default 1.0)
 #   bias_capital: extra damage_mul vs capital-class targets (default 1.0)
 #   bias_fighter: extra damage_mul vs fighter-class targets (default 1.0)
-#   hp_x, hp_y:   SVG-space hardpoint anchor (for muzzle flash; default 0,0)
+#   hp_x, hp_y:   hardpoint anchor in hull-local units: x right (starboard)
+#                 positive, y nose negative (default 0,0). The sim spawns tracers
+#                 and projectiles there (TacticalView._hardpoint_world, world =
+#                 hp * _SVG_S = hp * 0.5). See HULL_LENGTH below for the scale.
 # ---------------------------------------------------------------------------
+
+# Sim length of each hull in the same hull-local units as hp_x / hp_y, keyed by
+# roster role (FactionHulls.role_of) or, for hulls no faction rosters, by unit
+# type. Read it through FactionHulls.hull_length(unit_type).
+#
+# Hardpoints sit on the guns painted on each faction's sprite. They were copied
+# by hand from assets/sprites/ships/<faction>/mounts.json (render data the sim
+# never reads): a painted gun at normalized canvas coords (nx, ny) became
+#   hp = n / ShipVisuals.SPRITE_FILL * HULL_LENGTH[role]       (SPRITE_FILL 0.88)
+# So `hp / HULL_LENGTH` is the hardpoint's offset as a fraction of the hull's
+# length, and a renderer places a muzzle flash at
+#   (hp / HULL_LENGTH) * drawn hull length in px
+# on the drawn sprite (ShipVisuals.length_px), whatever the class or zoom. Every
+# carrier key (PLAYER_CARRIER, carrier, support_carrier) shares one length, as
+# all of them draw the same faction carrier image.
+const HULL_LENGTH: Dictionary = {
+	"SCOUT": 26.0, "FIGHTER": 30.0, "HEAVY_FIGHTER": 36.0, "BOMBER": 38.0,
+	"GUNSHIP": 38.0, "RECON": 34.0,
+	"FRIGATE": 96.0, "DESTROYER": 128.0, "CRUISER": 168.0, "CARRIER": 200.0,
+	# No faction sprite paints their guns; their hardpoints predate the sprites.
+	"SHUTTLE": 26.0, "transport": 40.0, "station": 128.0,
+}
+
 const WEAPONS_TABLE: Dictionary = {
 	# ── Player wings ───────────────────────────────────────────────────────
 	# Scout — twin nose cannons (Wing Commander Arrow loadout) + 1 missile rack.
@@ -89,13 +115,13 @@ const WEAPONS_TABLE: Dictionary = {
 	# carry the damage; large 48-rd magazine lets it stay in a turning fight.
 	"FIGHTER": [
 		# Outer wing-root pair — light, high RPM
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x": -3.5, "hp_y": -3.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x":  3.5, "hp_y": -3.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x": -5.5, "hp_y": -4.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x": 5.5, "hp_y": -4.5},
 		# Inner nose pair — medium, longer reach and higher per-shot damage
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -1.5, "hp_y": -5.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  1.5, "hp_y": -5.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -5.5, "hp_y": -4.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 5.5, "hp_y": -4.5},
 		# Belly missile rack
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 690.0, "cd_max": 3.0,  "damage_mul": 1.0, "hp_y": -4.0},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 690.0, "cd_max": 3.0,  "damage_mul": 1.0, "hp_x": 0.0, "hp_y": -4.5},
 	],
 	# Heavy Fighter — P-47 Thunderbolt / WC Thunderbolt VII. Massive forward
 	# battery (4× wing-mounted M-cannon + 2× nose H-cannon), belly missile +
@@ -104,20 +130,20 @@ const WEAPONS_TABLE: Dictionary = {
 	# unit, not a turn fighter.
 	"HEAVY_FIGHTER": [
 		# 4× wing-mounted medium cannons — primary forward battery
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -5.0, "hp_y": -3.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  5.0, "hp_y": -3.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -3.0, "hp_y": -4.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  3.0, "hp_y": -4.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -12.5, "hp_y": 7.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 12.5, "hp_y": 7.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -7.5, "hp_y": -7.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 7.5, "hp_y": -7.5},
 		# 2× nose heavy cannons — anti-capital bunker-busters
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x": -1.5, "hp_y": -6.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x":  1.5, "hp_y": -6.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x": -7.5, "hp_y": -7.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_NARROW,  "range": 350.0, "cd_max": 0.70, "damage_mul": 0.85, "bias_capital": 1.4, "hp_x": 7.5, "hp_y": -7.5},
 		# Belly missile rack
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 720.0, "cd_max": 2.8,  "damage_mul": 1.0, "hp_y": -5.0},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_MISSILE, "range": 720.0, "cd_max": 2.8,  "damage_mul": 1.0, "hp_x": 0.0, "hp_y": -7.5},
 		# Single hardpoint torpedo — anti-capital opportunity strike
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_y": -5.0},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -7.5},
 		# Twin tail turret — paired light defensive cannons, 180° rear arc
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x": -2.0, "hp_y":  4.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x":  2.0, "hp_y":  4.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x": -12.5, "hp_y": 7.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x": 12.5, "hp_y": 7.0},
 	],
 	# Bomber — Broadsword (WC2) lineage. Slow, tough torpedo truck. Mass-driver
 	# array for sustained forward fire, a triple torpedo bay for the signature
@@ -126,19 +152,19 @@ const WEAPONS_TABLE: Dictionary = {
 	# Torpedo Salvo (T) with a committed run for cruiser/carrier killshots.
 	"BOMBER": [
 		# 4× wing-mounted medium cannons — sustained mass-driver array
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -5.0, "hp_y": -2.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  5.0, "hp_y": -2.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -3.0, "hp_y": -3.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  3.0, "hp_y": -3.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -4.5, "hp_y": -16.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 4.5, "hp_y": -16.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -4.5, "hp_y": -16.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,    "arc_half": ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 4.5, "hp_y": -16.5},
 		# 3× torpedo bay — triple throw is the signature; Torpedo Salvo (T) fires all three
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x":  0.0, "hp_y": -5.0},
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": -2.5, "hp_y": -4.0},
-		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x":  2.5, "hp_y": -4.0},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -16.5},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": -4.5, "hp_y": -16.5},
+		{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,    "arc_half": ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0,  "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": 4.5, "hp_y": -16.5},
 		# Rear turret — 180° aft coverage
 		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,     "arc_half": ARC_REAR,    "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x":  0.0, "hp_y":  5.0},
 		# Port + starboard side turrets — broadside flank cover
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x": -4.0, "hp_y":  1.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center":  PI/2,  "arc_half": ARC_BROAD,   "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x":  4.0, "hp_y":  1.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x": -4.5, "hp_y": -16.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center":  PI/2,  "arc_half": ARC_BROAD,   "range": 240.0, "cd_max": 0.7,  "damage_mul": 0.4, "hp_x": 4.5, "hp_y": -16.5},
 	],
 	# Gunship — Flying Fortress lineage (B-17 / TBF Avenger turret philosophy,
 	# WC Sabre's all-around coverage). Pure omni platform: 4× M-cannon corner
@@ -147,13 +173,13 @@ const WEAPONS_TABLE: Dictionary = {
 	# pop a 360° defensive burst when a swarm closes.
 	"GUNSHIP": [
 		# 4 omni cannon turrets at corners — covers any direction
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x":  4.0, "hp_y": -2.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -4.0, "hp_y": -2.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x":  4.0, "hp_y":  2.0},
-		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -4.0, "hp_y":  2.0},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": 9.0, "hp_y": -10.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -9.0, "hp_y": -10.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": 10.5, "hp_y": 1.5},
+		{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.5, "hp_x": -10.5, "hp_y": 1.5},
 		# 2× omni missile racks — defensive interception, picks any target in any quadrant
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 660.0, "cd_max": 3.2,  "damage_mul": 1.0, "hp_x":  2.0, "hp_y":  0.0},
-		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 660.0, "cd_max": 3.2,  "damage_mul": 1.0, "hp_x": -2.0, "hp_y":  0.0},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 660.0, "cd_max": 3.2,  "damage_mul": 1.0, "hp_x": 10.5, "hp_y": 1.5},
+		{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": ARC_OMNI, "range": 660.0, "cd_max": 3.2,  "damage_mul": 1.0, "hp_x": -10.5, "hp_y": 1.5},
 	],
 	"SHUTTLE": [],
 	# Stealth Fighter — Excalibur lineage (WC3 cloaked Confed flagship). Light
@@ -173,13 +199,13 @@ const WEAPONS_TABLE: Dictionary = {
 	# Point-Defense Surge (G) — 5 s window, all CDs ×0.4, missile force-fires.
 	"FRIGATE": [
 		# Fore cannon — anti-fighter biased
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 620.0, "cd_max": 0.9,  "damage_mul": 0.55, "bias_fighter": 1.3, "hp_y": -8.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 620.0, "cd_max": 0.9,  "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x": 4.5, "hp_y": 0.0},
 		# Aft cannon — anti-fighter biased
-		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 560.0, "cd_max": 1.0,  "damage_mul": 0.45, "bias_fighter": 1.3, "hp_y":  8.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 560.0, "cd_max": 1.0,  "damage_mul": 0.45, "bias_fighter": 1.3, "hp_x": 4.5, "hp_y": 0.0},
 		# Port AA sponson — broad arc, anti-fighter
-		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -5.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -4.5, "hp_y": 0.0},
 		# Omni AA missile rack — flak salvo, screens any quadrant
-		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_OMNI,    "range": 660.0, "cd_max": 4.0,  "damage_mul": 1.0,  "bias_fighter": 1.5, "hp_y": 0.0},
+		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_OMNI,    "range": 660.0, "cd_max": 4.0,  "damage_mul": 1.0,  "bias_fighter": 1.5, "hp_x": 0.0, "hp_y": 0.0},
 	],
 	# Player Destroyer — Shimakaze / Kilrathi Ralari lineage. Long-range torpedo
 	# platform: 2 medium cannons (fore/aft main battery), 2 light cannons (port/
@@ -187,21 +213,21 @@ const WEAPONS_TABLE: Dictionary = {
 	# Long Lance Salvo (T) — force-fires every torpedo tube at primary target.
 	"DESTROYER": [
 		# Fore main battery — medium cannon
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_y": -10.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_x": -9.5, "hp_y": -42.0},
 		# Aft main battery — medium cannon
-		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 1.0,  "damage_mul": 0.50, "hp_y":  10.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 1.0,  "damage_mul": 0.50, "hp_x": 9.5, "hp_y": 23.5},
 		# Port AA secondary — light cannon, anti-fighter biased
-		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -6.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -9.5, "hp_y": 23.5},
 		# Stbd AA secondary — light cannon, anti-fighter biased
-		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x":  6.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": 9.5, "hp_y": -42.0},
 		# Forward torpedo tube 1 — long range, capital biased
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  4.0, "hp_y": -3.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": -9.5, "hp_y": -42.0},
 		# Forward torpedo tube 2
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  4.0, "hp_y":  3.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": 9.5, "hp_y": -42.0},
 		# Forward torpedo tube 3
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  6.0, "hp_y": -1.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": -9.5, "hp_y": -42.0},
 		# Forward torpedo tube 4
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  6.0, "hp_y":  1.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": 9.5, "hp_y": -42.0},
 	],
 	# Player Cruiser — Plunkett-class avenger / Iowa-class battleship lineage.
 	# Heavy bombardment platform: 3 fore heavy cannons (main battery), 2 medium
@@ -209,19 +235,19 @@ const WEAPONS_TABLE: Dictionary = {
 	# 8 s anchored, +40% range, +50% damage, ×0.6 cooldowns.
 	"CRUISER": [
 		# Fore heavy turret (port shoulder)
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y": -10.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -15.5, "hp_y": -55.5},
 		# Fore heavy turret (stbd shoulder)
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y":  10.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": 15.5, "hp_y": -55.5},
 		# Fore heavy turret (centerline prow)
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.70, "bias_capital": 1.3, "hp_x": 10.0, "hp_y":   0.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.70, "bias_capital": 1.3, "hp_x": 19.0, "hp_y": -22.0},
 		# Port broadside — medium cannon
-		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": -6.0, "hp_y":   0.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": -19.0, "hp_y": -22.0},
 		# Stbd broadside — medium cannon
-		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x":  6.0, "hp_y":   0.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": 19.0, "hp_y": 26.0},
 		# Capital missile rack 1 — omni, capital-biased
-		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": -4.0, "hp_y":  -4.0},
+		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": -19.0, "hp_y": 26.0},
 		# Capital missile rack 2 — omni, capital-biased
-		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": -4.0, "hp_y":   4.0},
+		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": 19.0, "hp_y": 26.0},
 	],
 	# ── Enemy capitals (lowercase keys match unit_type) ───────────────────
 	# Mirror the player capital loadouts so encounters are role-symmetric;
@@ -230,53 +256,53 @@ const WEAPONS_TABLE: Dictionary = {
 	# remain player-only — that's the player's edge.
 	"frigate": [
 		# Anti-fighter screen — mirrors FRIGATE
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 620.0, "cd_max": 0.9,  "damage_mul": 0.55, "bias_fighter": 1.3, "hp_y": -8.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 560.0, "cd_max": 1.0,  "damage_mul": 0.45, "bias_fighter": 1.3, "hp_y":  8.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -5.0},
-		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_OMNI,    "range": 660.0, "cd_max": 4.0,  "damage_mul": 1.0,  "bias_fighter": 1.5, "hp_y":  0.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 620.0, "cd_max": 0.9,  "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x": 4.5, "hp_y": 0.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 560.0, "cd_max": 1.0,  "damage_mul": 0.45, "bias_fighter": 1.3, "hp_x": 4.5, "hp_y": 0.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -4.5, "hp_y": 0.0},
+		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_OMNI,    "range": 660.0, "cd_max": 4.0,  "damage_mul": 1.0,  "bias_fighter": 1.5, "hp_x": 0.0, "hp_y": 0.0},
 	],
 	"destroyer": [
 		# Long-range torpedo platform — mirrors DESTROYER
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_y": -10.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 1.0,  "damage_mul": 0.50, "hp_y":  10.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -6.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x":  6.0},
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  4.0, "hp_y": -3.0},
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  4.0, "hp_y":  3.0},
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  6.0, "hp_y": -1.0},
-		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  6.0, "hp_y":  1.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 0.85, "damage_mul": 0.55, "hp_x": -9.5, "hp_y": -42.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": PI,     "arc_half": ARC_QUARTER, "range": 700.0, "cd_max": 1.0,  "damage_mul": 0.50, "hp_x": 9.5, "hp_y": 23.5},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -9.5, "hp_y": 23.5},
+		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2,  "arc_half": ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": 9.5, "hp_y": -42.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": -9.5, "hp_y": -42.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": 9.5, "hp_y": -42.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": -9.5, "hp_y": -42.0},
+		{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,    "arc_half": ARC_QUARTER, "range": 1280.0, "cd_max": 6.0, "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": 9.5, "hp_y": -42.0},
 	],
 	"cruiser": [
 		# Heavy bombardment battleship — mirrors CRUISER
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y": -10.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y":  10.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.70, "bias_capital": 1.3, "hp_x": 10.0, "hp_y":   0.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": -6.0, "hp_y":   0.0},
-		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x":  6.0, "hp_y":   0.0},
-		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": -4.0, "hp_y":  -4.0},
-		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": -4.0, "hp_y":   4.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -15.5, "hp_y": -55.5},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": 15.5, "hp_y": -55.5},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 880.0, "cd_max": 1.1, "damage_mul": 0.70, "bias_capital": 1.3, "hp_x": 19.0, "hp_y": -22.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": -19.0, "hp_y": -22.0},
+		{"kind": "cannon",  "ordnance": "none", "arc_center":  PI/2, "arc_half": ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": 19.0, "hp_y": 26.0},
+		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": -19.0, "hp_y": 26.0},
+		{"kind": "missile", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_OMNI,    "range": 780.0, "cd_max": 5.0, "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": 19.0, "hp_y": 26.0},
 	],
 	"carrier": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_y": -14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_y":  14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x": -10.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x":  10.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_x": -22.5, "hp_y": -47.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.6, "hp_x": 38.5, "hp_y": 61.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x": -27.5, "hp_y": -95.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 720.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x": 27.5, "hp_y": -95.5},
 	],
 	# Support carrier — lighter than fleet carrier: fore + aft + 2 broadsides,
 	# all 30° half-arcs and lower damage. The stern hangar slit is decorative
 	# in Phase 1; wing-launching is Phase 2.
 	"support_carrier": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 800.0, "cd_max": 1.4, "damage_mul": 0.45, "hp_y": -10.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4,  "hp_y":  10.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4,  "hp_x": -7.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4,  "hp_x":  7.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 800.0, "cd_max": 1.4, "damage_mul": 0.45, "hp_x": -22.5, "hp_y": -47.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4, "hp_x": 38.5, "hp_y": 61.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_BROAD,   "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4, "hp_x": -27.5, "hp_y": -95.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_BROAD,   "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4, "hp_x": 27.5, "hp_y": -95.5},
 	],
 	# Player carrier — keyed separately to differentiate from enemy "carrier"
 	"PLAYER_CARRIER": [
-		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_y": -14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_y":  14.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x": -10.0},
-		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x":  10.0},
+		{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,   "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x": -22.5, "hp_y": -47.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI,    "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.5, "hp_x": 38.5, "hp_y": 61.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": -PI/2, "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x": -27.5, "hp_y": -95.5},
+		{"kind": "cannon", "ordnance": "none", "arc_center": PI/2,  "arc_half": ARC_QUARTER, "range": 640.0, "cd_max": 1.5, "damage_mul": 0.4, "hp_x": 27.5, "hp_y": -95.5},
 	],
 	# Defense station — 4 omni point-defense turrets (no rotation, fortified)
 	"station": [

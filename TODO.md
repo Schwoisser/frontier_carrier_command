@@ -187,22 +187,40 @@ sprites). Still open:
       (escort / super), support carriers, transport, station, shuttle. Until then
       carrier classes and support carriers draw the faction carrier at their own
       size and the props keep the procedural blip.
-- [ ] **Small-craft size — Milan to judge in play.** Sprites are screen-constant
-      like the blips; small craft draw at 1.4× their old blip length (fighter
-      ~21 px, `ShipVisuals.SMALL_CRAFT_MUL`), capitals at the blip length
-      (cruiser 84 px). The art brief imagined a ~30 px fighter. Capitals overlap
-      heavily at the default zoom 0.16 in a big battle.
-- [ ] **Gun mounts are unused.** `mounts.json` "guns" points are not read; muzzle
-      flashes sit at the sim's `_hardpoint_world` origin, which does not match the
-      painted guns. Matching them means moving the sim hardpoint tables, not the
-      render.
-- [ ] **Hangar / loadout icons** use the full sprite at 20-26 px; a few hulls
-      (Lyceum recon, Litany scout) read as blobs at that size. A dedicated icon
-      set, or a per-role icon scale, if it bothers.
+- [ ] **Sizes and zoom curve — Milan to judge in play.** Small craft are 2.0×
+      their old blip (fighter 30 px); ships shrink below `REF_ZOOM` 0.45 to a
+      floor of max(12 px, 32 %) (`ShipVisuals`). Tune the three constants by feel.
+- [ ] **Muzzle flashes follow the sim hardpoints**, mapped onto the sprite by hull
+      fraction. They only land on the painted guns if the sim hardpoint tables
+      match `mounts.json` "guns" (still unread by the render).
+- [ ] **Ghost brackets and "LAST KNOWN" labels** are a fixed 32 px and stack up at
+      low zoom now that the ships shrink; scale or thin them out.
+- [ ] **Icons for carriers / props.** `assets/sprites/icons/` covers every
+      non-carrier roster role; carriers, transport, station and shuttle fall back
+      to the full sprite in lists.
 - [ ] **Export preset**: `mounts.json` is loaded with `FileAccess`; when an export
       preset is added, include `*.json` in its non-resource filter.
 - [ ] **Live check in the editor build**: only seen through
       `tests/tools/SpriteShowcase.tscn` screenshots so far.
+
+## Space backdrop leftovers (2026-12-08)
+
+Painted region backdrops are in (`specs/backgrounds.md`, `docs/rendering.md`
+§ Space backdrop). Open:
+
+- [ ] **Brightness — Milan to judge in play.** Per-region dimming is
+      `SpaceBackdrop.REGIONS` (`far` / `mid` / `body_mod`). Only checked on
+      `tests/tools/BackdropShowcase.tscn` screenshots, not in a real session.
+- [ ] **Region is not shown anywhere in the UI** (no name on the top bar or the
+      war map). `SpaceBackdrop.region_name()` exists if wanted.
+- [ ] **Layers are static.** No slow drift of the gas layer and no twinkle in
+      the painted stars; the procedural star layers on top still twinkle.
+- [ ] **Region mix is uniform**: six regions shuffled over the anchors, HQ
+      always Giant's Edge. No weighting by control or strategic value.
+- [ ] **One art set per region.** Sectors of a region differ only by layer
+      offset and body placement. A second `far` / `body` per region would help.
+- [ ] **Old mockup** `Frontier Carrier Command Background.html` describes the
+      procedural galaxies, now only the fallback.
 
 ## Docs to update
 

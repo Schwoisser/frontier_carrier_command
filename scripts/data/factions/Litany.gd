@@ -119,32 +119,32 @@ const _ROUT_TYPES: Dictionary = {
 
 # Votary — picket scout. Twin light casters, no missile rack.
 const W_VOTARY: Array = [
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 250.0, "cd_max": 0.45, "damage_mul": 0.45, "hp_x": -2.0, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 250.0, "cd_max": 0.45, "damage_mul": 0.45, "hp_x":  2.0, "hp_y": -3.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 250.0, "cd_max": 0.45, "damage_mul": 0.45, "hp_x": 0.0, "hp_y": -12.0},
+	{"kind": "cannon", "ordnance": "ammo", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 250.0, "cd_max": 0.45, "damage_mul": 0.45, "hp_x": 0.0, "hp_y": -12.0},
 ]
 const S_VOTARY: Array = ["L_CANNON", "L_CANNON"]
 
 # Acolyte — line fighter. Two prong casters, one light nose caster, one small
 # missile rack: its only answer to a target that will not hold still.
 const W_ACOLYTE: Array = [
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -3.0, "hp_y": -4.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  3.0, "hp_y": -4.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,  "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_y": -5.0},
-	{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": Weapons.ARC_MISSILE, "range": 690.0, "cd_max": 3.5,  "damage_mul": 1.0,  "hp_y": -3.0},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -2.0, "hp_y": -13.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,  "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 2.0, "hp_y": -13.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW,  "range": 260.0, "cd_max": 0.35, "damage_mul": 0.45, "hp_x": -2.0, "hp_y": -13.5},
+	{"kind": "missile", "ordnance": "missile", "arc_center": 0.0, "arc_half": Weapons.ARC_MISSILE, "range": 690.0, "cd_max": 3.5,  "damage_mul": 1.0, "hp_x": 0.0, "hp_y": -13.5},
 ]
 const S_ACOLYTE: Array = ["M_CANNON", "M_CANNON", "L_CANNON", "MISSILE"]
 
 # Penitent — plasma striker. Four prong casters, two heavy lances for capitals,
 # one plasma torpedo, one tail caster. No missiles.
 const W_PENITENT: Array = [
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x": -5.0, "hp_y": -3.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x":  5.0, "hp_y": -3.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x": -3.0, "hp_y": -4.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x":  3.0, "hp_y": -4.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 380.0, "cd_max": 0.80, "damage_mul": 0.90, "bias_capital": 1.4, "hp_x": -1.5, "hp_y": -6.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 380.0, "cd_max": 0.80, "damage_mul": 0.90, "bias_capital": 1.4, "hp_x":  1.5, "hp_y": -6.0},
-	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.8, "bias_capital": 1.6, "hp_y": -5.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": Weapons.ARC_REAR,   "range": 240.0, "cd_max": 0.70, "damage_mul": 0.40, "hp_y": 4.0},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x": 0.0, "hp_y": -3.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x": 0.0, "hp_y": -3.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x": 0.0, "hp_y": -3.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.60, "damage_mul": 0.65, "hp_x": 0.0, "hp_y": -3.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 380.0, "cd_max": 0.80, "damage_mul": 0.90, "bias_capital": 1.4, "hp_x": 0.0, "hp_y": -3.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 380.0, "cd_max": 0.80, "damage_mul": 0.90, "bias_capital": 1.4, "hp_x": 0.0, "hp_y": -3.5},
+	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0, "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.8, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -3.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,  "arc_half": Weapons.ARC_REAR,   "range": 240.0, "cd_max": 0.70, "damage_mul": 0.40, "hp_x": 0.0, "hp_y": -3.5},
 ]
 const S_PENITENT: Array = [
 	"M_CANNON", "M_CANNON", "M_CANNON", "M_CANNON", "H_CANNON", "H_CANNON",
@@ -153,12 +153,12 @@ const S_PENITENT: Array = [
 # Censer — plasma torpedo bomber. Two forward casters, four torpedo tubes, a
 # tail caster and one on each flank.
 const W_CENSER: Array = [
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,       "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": -4.0, "hp_y": -2.0},
-	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,       "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x":  4.0, "hp_y": -2.0},
-	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x": -3.5, "hp_y": -4.0},
-	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x": -1.2, "hp_y": -5.0},
-	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x":  1.2, "hp_y": -5.0},
-	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x":  3.5, "hp_y": -4.0},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,       "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 0.0, "hp_y": -11.5},
+	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": 0.0,       "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.65, "hp_x": 0.0, "hp_y": -11.5},
+	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -11.5},
+	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -11.5},
+	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -11.5},
+	{"kind": "torpedo", "ordnance": "torpedo", "arc_center": 0.0,       "arc_half": Weapons.ARC_TORP_NARROW, "range": 780.0, "cd_max": 8.0, "damage_mul": 1.6, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -11.5},
 	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI,        "arc_half": Weapons.ARC_REAR,   "range": 240.0, "cd_max": 0.70, "damage_mul": 0.40, "hp_y": 5.0},
 	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,  "range": 240.0, "cd_max": 0.70, "damage_mul": 0.40, "hp_x": -4.0, "hp_y": 1.0},
 	{"kind": "cannon",  "ordnance": "ammo",    "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,  "range": 240.0, "cd_max": 0.70, "damage_mul": 0.40, "hp_x":  4.0, "hp_y": 1.0},
@@ -171,10 +171,10 @@ const S_CENSER: Array = [
 # missile rack, because bolts alone do not keep fighters off a convoy. No stern
 # gun.
 const W_VERGER: Array = [
-	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.90, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_y": -8.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -5.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x":  5.0},
-	{"kind": "missile", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_OMNI,    "range": 660.0, "cd_max": 3.5,  "damage_mul": 1.0,  "bias_fighter": 1.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.90, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x": -13.5, "hp_y": 6.0},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -13.5, "hp_y": 6.0},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": 13.5, "hp_y": 6.0},
+	{"kind": "missile", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_OMNI,    "range": 660.0, "cd_max": 3.5,  "damage_mul": 1.0,  "bias_fighter": 1.5, "hp_x": 13.5, "hp_y": 6.0},
 ]
 const S_VERGER: Array = [
 	"CAP_CANNON_LIGHT", "CAP_CANNON_LIGHT", "CAP_CANNON_LIGHT", "CAP_MISSILE"]
@@ -182,14 +182,14 @@ const S_VERGER: Array = [
 # Deacon — plasma battery destroyer. Fore and aft casters, two flank casters,
 # a two-gun heavy battery forward, and two plasma torpedo tubes.
 const W_DEACON: Array = [
-	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 700.0,  "cd_max": 0.85, "damage_mul": 0.55, "hp_y": -10.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": PI,        "arc_half": Weapons.ARC_QUARTER, "range": 700.0,  "cd_max": 1.00, "damage_mul": 0.50, "hp_y":  10.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 580.0,  "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -6.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 580.0,  "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x":  6.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 900.0,  "cd_max": 1.30, "damage_mul": 0.80, "bias_capital": 1.3, "hp_x": -3.0, "hp_y": -6.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 900.0,  "cd_max": 1.30, "damage_mul": 0.80, "bias_capital": 1.3, "hp_x":  3.0, "hp_y": -6.0},
-	{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 1280.0, "cd_max": 6.0,  "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": -5.0, "hp_y": -2.0},
-	{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 1280.0, "cd_max": 6.0,  "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x":  5.0, "hp_y": -2.0},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 700.0,  "cd_max": 0.85, "damage_mul": 0.55, "hp_x": 6.5, "hp_y": -19.0},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": PI,        "arc_half": Weapons.ARC_QUARTER, "range": 700.0,  "cd_max": 1.00, "damage_mul": 0.50, "hp_x": -6.5, "hp_y": 7.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 580.0,  "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -6.5, "hp_y": 7.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 580.0,  "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": 6.5, "hp_y": 7.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 900.0,  "cd_max": 1.30, "damage_mul": 0.80, "bias_capital": 1.3, "hp_x": -6.5, "hp_y": -19.0},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 900.0,  "cd_max": 1.30, "damage_mul": 0.80, "bias_capital": 1.3, "hp_x": 6.5, "hp_y": -19.0},
+	{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 1280.0, "cd_max": 6.0,  "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": -6.5, "hp_y": -19.0},
+	{"kind": "torpedo", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 1280.0, "cd_max": 6.0,  "damage_mul": 1.6,  "bias_capital": 1.6, "hp_x": 6.5, "hp_y": -19.0},
 ]
 const S_DEACON: Array = [
 	"CAP_CANNON_MEDIUM", "CAP_CANNON_MEDIUM", "CAP_CANNON_LIGHT", "CAP_CANNON_LIGHT",
@@ -198,13 +198,13 @@ const S_DEACON: Array = [
 # Basilica — the anchor. Two shoulder casters and one great lance forward, a
 # caster on each flank and one astern, one capital missile rack.
 const W_BASILICA: Array = [
-	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 880.0, "cd_max": 1.10, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -6.0, "hp_y": -8.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 880.0, "cd_max": 1.10, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x":  6.0, "hp_y": -8.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 960.0, "cd_max": 1.60, "damage_mul": 1.00, "bias_capital": 1.4, "hp_y": -12.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": -6.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x":  6.0},
-	{"kind": "cannon",  "ordnance": "none", "arc_center": PI,        "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 1.00, "damage_mul": 0.50, "hp_y": 10.0},
-	{"kind": "missile", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_OMNI,    "range": 780.0, "cd_max": 5.0,  "damage_mul": 1.10, "bias_capital": 1.3, "hp_y": 2.0},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 880.0, "cd_max": 1.10, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": -6.5, "hp_y": -76.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 880.0, "cd_max": 1.10, "damage_mul": 0.65, "bias_capital": 1.2, "hp_x": 6.5, "hp_y": -76.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 960.0, "cd_max": 1.60, "damage_mul": 1.00, "bias_capital": 1.4, "hp_x": -6.5, "hp_y": -76.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": -53.5, "hp_y": 5.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.50, "hp_x": 53.5, "hp_y": 5.5},
+	{"kind": "cannon",  "ordnance": "none", "arc_center": PI,        "arc_half": Weapons.ARC_QUARTER, "range": 700.0, "cd_max": 1.00, "damage_mul": 0.50, "hp_x": 53.5, "hp_y": 5.5},
+	{"kind": "missile", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_OMNI,    "range": 780.0, "cd_max": 5.0,  "damage_mul": 1.10, "bias_capital": 1.3, "hp_x": -53.5, "hp_y": 5.5},
 ]
 const S_BASILICA: Array = [
 	"CAP_CANNON_HEAVY", "CAP_CANNON_HEAVY", "CAP_CANNON_HEAVY", "CAP_CANNON_MEDIUM",
@@ -214,12 +214,22 @@ const S_BASILICA: Array = [
 # (the Federation carrier has one), for a commander's carrier and an NPC one
 # alike. A support carrier keeps the Federation battery.
 const W_RELIQUARY: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.55, "hp_y": -14.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI,        "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.55, "hp_y":  14.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x": -10.0, "hp_y": -5.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x": -10.0, "hp_y":  5.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x":  10.0, "hp_y": -5.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x":  10.0, "hp_y":  5.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.55, "hp_x": -9.0, "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI,        "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.55, "hp_x": 9.0, "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x": -9.0, "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x": -9.0, "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x": 9.0, "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_QUARTER, "range": 680.0, "cd_max": 1.6, "damage_mul": 0.40, "hp_x": 9.0, "hp_y": -91.0},
+]
+
+# The Federation support carrier's guns (range, cooldown, damage) moved onto the
+# Reliquary's two painted bow guns, so a Litany support carrier fires from its
+# own sprite's guns.
+const W_RELIQUARY_SUPPORT: Array = [
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 800.0, "cd_max": 1.4, "damage_mul": 0.45, "hp_x": -9.0, "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI,        "arc_half": Weapons.ARC_QUARTER, "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4,  "hp_x": 9.0,  "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4,  "hp_x": -9.0, "hp_y": -91.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 800.0, "cd_max": 1.4, "damage_mul": 0.4,  "hp_x": 9.0,  "hp_y": -91.0},
 ]
 
 # ── Hulls ───────────────────────────────────────────────────────────────────
@@ -228,7 +238,7 @@ const HULLS: Dictionary = {
 	"CARRIER": {
 		"stat_mul": {"speed": RELIQUARY_SPEED_MUL},
 		"hull_mul": CAPITAL_HULL_MUL,
-		"weapons": {"PLAYER_CARRIER": W_RELIQUARY, "carrier": W_RELIQUARY},
+		"weapons": {"PLAYER_CARRIER": W_RELIQUARY, "carrier": W_RELIQUARY, "support_carrier": W_RELIQUARY_SUPPORT},
 	},
 	"SCOUT": {
 		"stat_mul": {"speed": SMALL_CRAFT_SPEED_MUL, "detect_range": VOTARY_DETECT_MUL},

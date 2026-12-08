@@ -361,12 +361,12 @@ func _draw_wing_list(font: Font) -> void:
 		var l1 := row.position.y + 22.0
 		var l2 := row.position.y + 46.0
 
-		# Line 1: blip icon + wing type.
+		# Line 1: ship icon + wing type.
 		var bx := row.position.x + 34.0
 		var icon_col := C_ACCENT if deployed else \
 			(C_WARN if reserve else (C_DIM if avail_txt else C_UNAVAIL))
-		ShipVisuals.draw_ship(self, w.faction, _wing_type_key(w.wing_type), 1,
-			Vector2(bx, l1 - 4.0), -PI * 0.5, icon_col, 1.0, "", 20.0)
+		ShipVisuals.draw_icon(self, w.faction, _wing_type_key(w.wing_type), 1,
+			Vector2(bx, l1 - 4.0), icon_col, 20.0)
 		draw_string(font, Vector2(bx + 22, l1),
 			w.type_label().to_upper(),
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt_col)
@@ -984,11 +984,10 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 		if is_hov and can_buy:
 			draw_rect(Rect2(row.position.x, row.position.y, 2.0, row.size.y), C_ACCENT)
 
-		# Blip icon
+		# Ship icon
 		var icon_col := C_ACCENT if can_buy else C_UNAVAIL
-		ShipVisuals.draw_ship(self, shop_faction, _wing_type_key(wtype), 1,
-			Vector2(rx + 22, row_y + SHOP_ROW_H * 0.5 - 2), -PI * 0.5, icon_col,
-			1.0, "", 26.0)
+		ShipVisuals.draw_icon(self, shop_faction, _wing_type_key(wtype), 1,
+			Vector2(rx + 22, row_y + SHOP_ROW_H * 0.5 - 2), icon_col, 26.0)
 
 		# Name + role
 		var txt_col := C_TEXT if can_buy else C_UNAVAIL

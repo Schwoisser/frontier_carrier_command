@@ -12,9 +12,13 @@ extends Node
 const Factions = preload("res://scripts/data/Factions.gd")
 
 const SAVE_PATH    := "user://save.json"
-# Active save file. Production keeps SAVE_PATH; the headless test runner points
-# this at a throwaway file so a test run never touches the player's campaign.
-var save_path: String = SAVE_PATH
+# Where a test or tool run saves when it did not pick its own file.
+const TOOL_SAVE_PATH := "user://tool_save.json"
+# Active save file. Production keeps SAVE_PATH. Any run started from a test
+# scene or a --script tool starts on TOOL_SAVE_PATH instead (is_tool_run), so a
+# tool that forgets to redirect still never touches the player's campaign; a
+# tool or runner may then point it at its own throwaway file.
+var save_path: String = TOOL_SAVE_PATH if is_tool_run(OS.get_cmdline_args()) else SAVE_PATH
 # v3: adds support_carriers to enemy_fleet / friendly_fleet. v1/v2 saves are
 # read by defaulting the missing key to 0 — the deserialiser only copies
 # keys that exist in the saved dict, so SectorData's default 0 stands.
@@ -44,6 +48,17 @@ var save_path: String = SAVE_PATH
 # every wing. Missing in v1–v11 → 0 everywhere: an older save loads as the
 # Federation on both sides. An id the registry does not know also loads as 0.
 const SAVE_VERSION := 12
+
+
+# True when the process was started as a test or tool rather than the game:
+# a `--script` / `-s` SceneTree tool, or a scene / script under res://tests/
+# run directly (`godot res://tests/TestRunner.tscn`, the editor's "run this
+# scene" on a test scene). The game itself starts with neither.
+static func is_tool_run(args: PackedStringArray) -> bool:
+	for a: String in args:
+		if a == "--script" or a == "-s" or a.begins_with("res://tests/"):
+			return true
+	return false
 
 
 func has_save() -> bool:

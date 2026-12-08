@@ -26,6 +26,9 @@ const Factions = preload("res://scripts/data/Factions.gd")
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 
 const SPRITE_DIR: String = "res://assets/sprites/ships/"
+# Simplified per-faction icons for the wing panel, shop and loadout rows
+# (20-36 px), same <faction>/<role>.png keys as the ships. draw_icon.
+const ICON_DIR: String = "res://assets/sprites/icons/"
 
 # Indexed by Factions.Id — the <faction> half of a visual key.
 const FACTION_SLUGS: Array = ["federation", "cave_cats", "lyceum", "litany"]
@@ -37,7 +40,7 @@ const CARRIER_ROLE_BY_CLASS: Array = ["carrier_escort", "carrier", "carrier_supe
 const VARIANT_ROLES: Array = [
 	"carrier_escort", "carrier_super", "support_carrier", "transport", "station"]
 
-static var _tex_cache: Dictionary = {}   # visual key → Texture2D or null
+static var _tex_cache: Dictionary = {}   # texture path → Texture2D or null
 
 
 # ── Keys ────────────────────────────────────────────────────────────────────
@@ -121,10 +124,10 @@ static func variant_keys() -> Array:
 
 # ── Sizes and mounts (render data) ──────────────────────────────────────────
 
-# On-screen length in px of each hull's longest dimension. The radar view draws
-# ships at a fixed screen size at every zoom, like the procedural blips; these
-# numbers match each blip's extent so selection rings, hull bars and the 24 px
-# pick radius still fit. A DATA TABLE: never derived from a texture.
+# On-screen length in px of each hull's longest dimension at REF_ZOOM and
+# closer (the base numbers match each old blip's extent). Zoomed out past
+# REF_ZOOM the tactical view shrinks a sprite with the zoom until it reaches
+# its floor (zoomed_length). A DATA TABLE: never derived from a texture.
 const LENGTH_PX: Dictionary = {
 	"scout": 13.0, "fighter": 15.0, "heavy_fighter": 18.0, "bomber": 19.0,
 	"gunship": 19.0, "recon": 17.0, "shuttle": 13.0,
@@ -134,15 +137,26 @@ const LENGTH_PX: Dictionary = {
 }
 # A commander's own carrier, by class (Escort / Fleet / Super).
 const CARRIER_LENGTH_PX: Array = [72.0, 100.0, 128.0]
-# Small craft read better a little larger than their old blip; the pick
-# radius (24 px) still covers them.
-const SMALL_CRAFT_MUL: float = 1.4
+# Small craft draw at twice their old blip's length (a fighter is 30 px), so
+# their sprite detail reads next to the capitals.
+const SMALL_CRAFT_MUL: float = 2.0
+# Zoom scaling (tactical view only). At REF_ZOOM and closer a hull draws at its
+# full length_px; further out it shrinks in step with the zoom, so capitals
+# stop piling onto each other at the default zoom (0.16), until it reaches its
+# floor: MIN_FRAC of its full length, but never under MIN_PX (still clickable
+# and readable), never over the full length. The floor keeps the size order
+# (fighter < frigate < cruiser < super carrier) at the widest zoom (0.045).
+const REF_ZOOM: float = 0.45
+const MIN_PX: float = 12.0
+const MIN_FRAC: float = 0.32
 # The ship spans this much of its square canvas (sprite-assets.md §2).
 const SPRITE_FILL: float = 0.88
 # Silhouettes for the side outline are built at most this many px square.
 const SILHOUETTE_RES: int = 128
-# Side outline: thickness in px, and its opacity.
+# Side outline: thickness in px (a hull drawn shorter than OUTLINE_FULL_LEN px
+# gets a thinner one, down to 0.7 of it), and its opacity.
 const OUTLINE_PX: float = 1.1
+const OUTLINE_FULL_LEN: float = 40.0
 const OUTLINE_ALPHA: float = 0.95
 # Hull fraction below which a sprite darkens, and below which it smokes.
 const DAMAGE_HULL: float = 0.5
@@ -151,6 +165,7 @@ const SMOKE_HULL: float = 0.3
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 
 static var _entries: Dictionary = {}    # unit_type → {faction*4+class → entry}
+static var _icon_entries: Dictionary = {}   # same, for the icon set
 static var _mounts: Dictionary = {}     # faction slug → parsed mounts.json
 static var _OUTLINE_DIRS: Array = [
 	Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1),
@@ -163,6 +178,18 @@ static func length_px(unit_type: String, carrier_class: int = 1) -> float:
 	var role: String = unit_type.to_lower()
 	var px: float = float(LENGTH_PX.get(role, LENGTH_PX["cruiser"]))
 	return px * SMALL_CRAFT_MUL if px < 30.0 else px
+
+
+# On-screen length of a hull drawn at camera zoom `zoom` (see REF_ZOOM).
+# Render only: cam_zoom feeds this and never the sim.
+static func zoomed_length(unit_type: String, carrier_class: int, zoom: float) -> float:
+	return scale_for_zoom(length_px(unit_type, carrier_class), zoom)
+
+
+# `full_len` (a length_px value) at camera zoom `zoom`.
+static func scale_for_zoom(full_len: float, zoom: float) -> float:
+	var floor_px: float = minf(full_len, maxf(MIN_PX, full_len * MIN_FRAC))
+	return maxf(floor_px, full_len * clampf(zoom / REF_ZOOM, 0.0, 1.0))
 
 
 # The faction's mounts.json (engine and gun points), parsed once. Render data:
@@ -208,11 +235,11 @@ static func sprite_entry(faction: int, unit_type: String, carrier_class: int = 1
 	return entry
 
 
-static func _load_tex(key: String) -> Texture2D:
-	if not _tex_cache.has(key):
-		var path: String = texture_path(key)
-		_tex_cache[key] = load(path) if ResourceLoader.exists(path) else null
-	return _tex_cache[key]
+static func _load_tex(key: String, dir: String = SPRITE_DIR) -> Texture2D:
+	var path: String = "%s%s.png" % [dir, key]
+	if not _tex_cache.has(path):
+		_tex_cache[path] = load(path) if ResourceLoader.exists(path) else null
+	return _tex_cache[path]
 
 
 # A white copy of the sprite's shape, drawn in the side colour under the sprite
@@ -249,8 +276,9 @@ static func _silhouette(t: Texture2D) -> Texture2D:
 #                 SMOKE_HULL; blips show damage their own way
 #   variant     — "" | "stealth" (flickers in and out) | "decoy" (washed out)
 #                 | "ghost" (a last-known contact: the silhouette only)
-#   size_px     — override the on-screen length (HUD and shop icons); 0 = the
-#                 LENGTH_PX table
+#   size_px     — the on-screen length (the tactical view passes the zoomed
+#                 length); 0 = the full LENGTH_PX table. HUD / shop icons go
+#                 through draw_icon instead. A procedural blip ignores it.
 static func draw_ship(canvas: CanvasItem, faction: int, unit_type: String,
 		carrier_class: int, pos: Vector2, facing: float, col: Color,
 		hull: float = 1.0, variant: String = "", size_px: float = 0.0) -> void:
@@ -264,6 +292,40 @@ static func draw_ship(canvas: CanvasItem, faction: int, unit_type: String,
 		return
 	canvas.call("_draw_federation_ship", unit_type, carrier_class, pos, facing,
 		col, hull, variant)
+
+
+# Draw a ship's list icon (wing panel, shop, loadout rows), nose up, `size_px`
+# long, outlined in `col` like draw_ship. Uses the simplified icon from
+# assets/sprites/icons/<key>.png when the key chain has one, else the full
+# sprite (then the placeholder / blip) through draw_ship.
+static func draw_icon(canvas: CanvasItem, faction: int, unit_type: String,
+		carrier_class: int, pos: Vector2, col: Color, size_px: float,
+		facing: float = -PI * 0.5) -> void:
+	var e: Dictionary = icon_entry(faction, unit_type, carrier_class)
+	if e.is_empty():
+		draw_ship(canvas, faction, unit_type, carrier_class, pos, facing, col,
+			1.0, "", size_px)
+		return
+	_draw_sprite(canvas, e, pos, facing, col, 1.0, "", size_px)
+
+
+# Like sprite_entry, for the icon set: {} when no icon in the key chain exists.
+static func icon_entry(faction: int, unit_type: String, carrier_class: int = 1) -> Dictionary:
+	var by_type: Dictionary = _icon_entries.get(unit_type, {})
+	if by_type.is_empty():
+		_icon_entries[unit_type] = by_type
+	var slot: int = faction * 4 + clampi(carrier_class, 0, 2)
+	if by_type.has(slot):
+		return by_type[slot]
+	var entry: Dictionary = {}
+	for key: String in key_chain(faction, unit_type, carrier_class):
+		var t: Texture2D = _load_tex(key, ICON_DIR)
+		if t != null:
+			entry = {"tex": t, "sil": _silhouette(t), "key": key,
+				"len": length_px(unit_type, carrier_class), "mounts": {}}
+			break
+	by_type[slot] = entry
+	return entry
 
 
 static func _draw_sprite(canvas: CanvasItem, e: Dictionary, pos: Vector2,
@@ -295,7 +357,7 @@ static func _draw_sprite(canvas: CanvasItem, e: Dictionary, pos: Vector2,
 			alpha *= 0.55
 	if sil != null:
 		var oc := Color(col.r, col.g, col.b, OUTLINE_ALPHA * alpha)
-		var w: float = OUTLINE_PX if size_px <= 0.0 else OUTLINE_PX * 0.8
+		var w: float = OUTLINE_PX * clampf(length / OUTLINE_FULL_LEN, 0.7, 1.0)
 		for d: Vector2 in _OUTLINE_DIRS:
 			FxVisuals.quad(canvas, sil, pos + d * w, up, right, half, half, oc)
 	var mod := Color(1, 1, 1, alpha)
@@ -307,7 +369,7 @@ static func _draw_sprite(canvas: CanvasItem, e: Dictionary, pos: Vector2,
 		var dk: float = 1.0 - clampf((DAMAGE_HULL - hull) / DAMAGE_HULL, 0.0, 1.0) * 0.5
 		mod = Color(dk, dk * 0.94, dk * 0.90, alpha)
 	FxVisuals.quad(canvas, e["tex"], pos, up, right, half, half, mod)
-	if hull > 0.0 and hull < SMOKE_HULL and size_px <= 0.0:
+	if hull > 0.0 and hull < SMOKE_HULL and length >= 20.0:
 		_draw_damage(canvas, e, pos, up, right, length, hull, alpha)
 
 
@@ -317,7 +379,7 @@ static func _draw_damage(canvas: CanvasItem, e: Dictionary, pos: Vector2,
 		up: Vector2, right: Vector2, length: float, hull: float, alpha: float) -> void:
 	var t_now: float = FxVisuals.now()
 	var h: int = String(e["key"]).hash()
-	var spots: int = 2 if length < 30.0 else 4
+	var spots: int = 2 if length < 40.0 else 4
 	var sev: float = clampf((SMOKE_HULL - hull) / SMOKE_HULL, 0.0, 1.0)
 	for i in spots:
 		var hx: float = float((h >> (i * 5)) & 31) / 31.0 - 0.5
@@ -339,9 +401,10 @@ static func _draw_damage(canvas: CanvasItem, e: Dictionary, pos: Vector2,
 # look. thrust ~0 idle .. 1 cruise .. 1.3 boost; read from the unit's motion by
 # the caller. `phase` varies the flicker per unit. No-op without a sprite or
 # without engine mounts. plume_on = false draws only the nozzle glow.
+# size_px is the hull's drawn length (as handed to draw_ship); 0 = full size.
 static func draw_engines(canvas: CanvasItem, faction: int, unit_type: String,
 		carrier_class: int, pos: Vector2, facing: float, thrust: float,
-		alpha: float, phase: float, plume_on: bool = true) -> void:
+		alpha: float, phase: float, plume_on: bool = true, size_px: float = 0.0) -> void:
 	var e: Dictionary = sprite_entry(faction, unit_type, carrier_class)
 	if e.is_empty():
 		return
@@ -349,7 +412,7 @@ static func draw_engines(canvas: CanvasItem, faction: int, unit_type: String,
 	var engines: Array = m.get("engines", [])
 	if engines.is_empty():
 		return
-	var side_px: float = float(e["len"]) / SPRITE_FILL
+	var side_px: float = (size_px if size_px > 0.0 else float(e["len"])) / SPRITE_FILL
 	var up := Vector2(cos(facing), sin(facing))
 	var right := Vector2(-up.y, up.x)
 	var look: Dictionary = FxVisuals.engine_look(faction)
@@ -365,9 +428,9 @@ static func draw_engines(canvas: CanvasItem, faction: int, unit_type: String,
 
 
 # Screen point of the engines' centre (for exhaust trails), or `pos` when the
-# hull has no sprite / no engine mounts.
+# hull has no sprite / no engine mounts. size_px as in draw_engines.
 static func engine_anchor(faction: int, unit_type: String, carrier_class: int,
-		pos: Vector2, facing: float) -> Vector2:
+		pos: Vector2, facing: float, size_px: float = 0.0) -> Vector2:
 	var e: Dictionary = sprite_entry(faction, unit_type, carrier_class)
 	if e.is_empty():
 		return pos
@@ -378,10 +441,29 @@ static func engine_anchor(faction: int, unit_type: String, carrier_class: int,
 	for n_v: Variant in engines:
 		sy += float((n_v as Array)[1])
 	sy /= float(engines.size())
-	return pos - Vector2(cos(facing), sin(facing)) * sy * float(e["len"]) / SPRITE_FILL
+	var length: float = size_px if size_px > 0.0 else float(e["len"])
+	return pos - Vector2(cos(facing), sin(facing)) * sy * length / SPRITE_FILL
 
 
-# On-screen length of a hull as drawn (sprite or not) — for effects that size
-# to the ship (shield bubble, explosion).
+# On-screen length of a hull as drawn at full size (sprite or not) — for
+# effects that size to the ship (shield bubble, explosion); scale it with
+# scale_for_zoom for the zoomed view.
 static func drawn_length(unit_type: String, carrier_class: int = 1) -> float:
 	return length_px(unit_type, carrier_class)
+
+
+# ── Gun points ──────────────────────────────────────────────────────────────
+
+# Screen point of a sim hardpoint on the drawn sprite. `local` is the
+# hardpoint's offset from the hull centre in the sim's world units, in the
+# hull's frame: Vector2(forward, right). `sim_len` is the hull's length in
+# those same units; the offset keeps its fraction of the hull, so it lands on
+# the painted gun at any zoom. Render only.
+static func hardpoint_screen(pos: Vector2, facing: float, local: Vector2,
+		sim_len: float, drawn_len: float) -> Vector2:
+	if sim_len <= 0.0 or drawn_len <= 0.0:
+		return pos
+	var up := Vector2(cos(facing), sin(facing))
+	var right := Vector2(-up.y, up.x)
+	var k: float = drawn_len / sim_len
+	return pos + up * (local.x * k) + right * (local.y * k)

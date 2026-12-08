@@ -6,8 +6,13 @@ extends SceneTree
 # It boots a real campaign + TacticalView, steps the sim by hand, and exercises
 # the in-system jump command end to end.
 
+const SMOKE_SAVE_PATH := "user://mpsmoke_save.json"
+
+
 func _init() -> void:
 	await process_frame
+	# Keep any campaign save this run triggers off the player's real save.
+	root.get_node("SaveManager").save_path = SMOKE_SAVE_PATH
 	var GM: Node = root.get_node("GameManager")
 	GM.new_campaign(18, 777)
 	var v: Node = load("res://scenes/TacticalView.tscn").instantiate()
@@ -34,4 +39,5 @@ func _init() -> void:
 	print("[SMOKE] carrier %s -> %s  reach=%.0f (cap %.0f) cooldown=%.1f"
 		% [before, after, reach, v.CARRIER_INSYS_JUMP_RANGE,
 			v._units[v._carrier_id].insys_jump_cooldown])
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(SMOKE_SAVE_PATH))
 	quit()

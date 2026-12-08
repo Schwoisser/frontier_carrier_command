@@ -10,6 +10,10 @@ extends "res://tests/TestBase.gd"
 #   3. Every drawn hull has an on-screen length in the data table, and the
 #      table — not the texture — decides it.
 #   4. The fx set loads, and each faction's shots pick their own sprite.
+#   5. Zoom scaling: full size at REF_ZOOM and closer, shrinking past it to a
+#      floor that keeps the size order; a hardpoint keeps its fraction of the
+#      hull on the drawn sprite at any drawn length.
+#   6. Every rostered wing role of every faction has a list icon.
 
 const Factions = preload("res://scripts/data/Factions.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
@@ -30,6 +34,9 @@ func run() -> void:
 	_test_fallbacks()
 	_test_lengths()
 	_test_fx()
+	_test_zoom_scaling()
+	_test_hardpoint_mapping()
+	_test_icons()
 
 
 func _test_roster_loads() -> void:
@@ -144,3 +151,56 @@ func _test_fx() -> void:
 	for f: int in Factions.COUNT:
 		ok("%s has an engine look" % Factions.tag(f),
 			FxVisuals.ENGINE.has(f))
+
+
+func _test_zoom_scaling() -> void:
+	var cr: float = ShipVisuals.length_px("cruiser")
+	approx("a fighter is twice its old 15 px blip", ShipVisuals.length_px("FIGHTER"), 30.0)
+	approx("full size at REF_ZOOM",
+		ShipVisuals.zoomed_length("cruiser", 1, ShipVisuals.REF_ZOOM), cr)
+	approx("no growth past REF_ZOOM",
+		ShipVisuals.zoomed_length("cruiser", 1, 2.0), cr)
+	approx("half size at half REF_ZOOM",
+		ShipVisuals.zoomed_length("cruiser", 1, ShipVisuals.REF_ZOOM * 0.5), cr * 0.5)
+	approx("the floor holds at the widest zoom",
+		ShipVisuals.zoomed_length("cruiser", 1, 0.01), cr * ShipVisuals.MIN_FRAC)
+	ok("small craft never draw under MIN_PX",
+		ShipVisuals.zoomed_length("SCOUT", 1, 0.01) >= ShipVisuals.MIN_PX - 0.001)
+	ok("the floor keeps a super carrier above a cruiser",
+		ShipVisuals.zoomed_length("CARRIER", 2, 0.045)
+			> ShipVisuals.zoomed_length("cruiser", 1, 0.045))
+	ok("the floor keeps a cruiser above a fighter",
+		ShipVisuals.zoomed_length("cruiser", 1, 0.045)
+			> ShipVisuals.zoomed_length("FIGHTER", 1, 0.045))
+	ok("capitals shrink at the default zoom (0.16)",
+		ShipVisuals.zoomed_length("cruiser", 1, 0.16) < cr * 0.5)
+
+
+func _test_hardpoint_mapping() -> void:
+	# A gun 40% of the hull forward and 10% to starboard, on a nose-up hull.
+	var sim_len: float = 50.0
+	var local := Vector2(0.4, 0.1) * sim_len
+	for drawn: float in [84.0, 30.0]:
+		var at: Vector2 = ShipVisuals.hardpoint_screen(Vector2(100, 100), -PI * 0.5,
+			local, sim_len, drawn)
+		approx("forward offset keeps its fraction at %d px" % int(drawn),
+			100.0 - at.y, 0.4 * drawn)
+		approx("starboard offset keeps its fraction at %d px" % int(drawn),
+			at.x - 100.0, 0.1 * drawn)
+	ok("no sim length: the hull centre",
+		ShipVisuals.hardpoint_screen(Vector2(5, 5), 0.0, local, 0.0, 30.0) == Vector2(5, 5))
+
+
+func _test_icons() -> void:
+	for f: int in Factions.COUNT:
+		for role_v in Factions.roles(f):
+			var role: String = String(role_v)
+			if role == "CARRIER":
+				continue
+			var key: String = "%s/%s" % [ShipVisuals.faction_slug(f), role.to_lower()]
+			if not ResourceLoader.exists(ShipVisuals.texture_path(key)):
+				continue   # no ship sprite yet → no icon either
+			var e: Dictionary = ShipVisuals.icon_entry(f, role, 1)
+			ok("%s has a list icon" % key, not e.is_empty())
+			if not e.is_empty():
+				eq("%s icon resolves to its own key" % key, String(e["key"]), key)

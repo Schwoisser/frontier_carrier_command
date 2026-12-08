@@ -6,3 +6,6 @@ export.cfg
 
 # Sprite import settings (mipmaps) must travel with the PNGs.
 !assets/sprites/**/*.import
+
+# Backdrop import settings must travel with the PNGs.
+!assets/backgrounds/**/*.import

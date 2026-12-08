@@ -104,69 +104,69 @@ const DEFAULTS: Dictionary = {
 
 # Lens — scout. One light beam; its job is the sensor.
 const _LENS: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 230.0, "cd_max": 0.50, "damage_mul": 0.55, "hp_y": -3.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 230.0, "cd_max": 0.50, "damage_mul": 0.55, "hp_x": 0.0, "hp_y": -11.0},
 ]
 
 # Prism — fighter. Twin beams.
 const _PRISM: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 280.0, "cd_max": 0.45, "damage_mul": 1.05, "hp_x": -2.5, "hp_y": -4.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 280.0, "cd_max": 0.45, "damage_mul": 1.05, "hp_x":  2.5, "hp_y": -4.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 280.0, "cd_max": 0.45, "damage_mul": 1.05, "hp_x": 0.0, "hp_y": -12.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 280.0, "cd_max": 0.45, "damage_mul": 1.05, "hp_x": 0.0, "hp_y": -12.0},
 ]
 
 # Lancet — heavy fighter. One anti-capital lance and two beams.
 const _LANCET: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 360.0, "cd_max": 0.90, "damage_mul": 2.2, "bias_capital": 1.6, "hp_y": -6.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.95, "hp_x": -4.0, "hp_y": -3.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.95, "hp_x":  4.0, "hp_y": -3.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 360.0, "cd_max": 0.90, "damage_mul": 2.2, "bias_capital": 1.6, "hp_x": 0.0, "hp_y": -15.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.95, "hp_x": 0.0, "hp_y": -15.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 0.55, "damage_mul": 0.95, "hp_x": 0.0, "hp_y": -15.0},
 ]
 
 # Mirror — gunship. Two all-round beams; also a missile screen (MIRROR_PD_*).
 const _MIRROR: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.90, "bias_fighter": 1.2, "hp_x": -4.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.90, "bias_fighter": 1.2, "hp_x":  4.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.90, "bias_fighter": 1.2, "hp_x": -11.5, "hp_y": -11.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_OMNI, "range": 260.0, "cd_max": 0.55, "damage_mul": 0.90, "bias_fighter": 1.2, "hp_x": 11.5, "hp_y": -11.5},
 ]
 
 # Null — cloaked striker. One strike lance and a light beam.
 const _NULL: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 1.20, "damage_mul": 2.6, "bias_capital": 1.5, "hp_y": -4.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 260.0, "cd_max": 0.45, "damage_mul": 0.50, "hp_y": -3.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 300.0, "cd_max": 1.20, "damage_mul": 2.6, "bias_capital": 1.5, "hp_x": 0.0, "hp_y": -14.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0, "arc_half": Weapons.ARC_NARROW, "range": 260.0, "cd_max": 0.45, "damage_mul": 0.50, "hp_x": 0.0, "hp_y": -14.0},
 ]
 
 # Monitor — frigate. Point-defence picket: anti-fighter beams on three sides,
 # and the stronger missile screen (MONITOR_PD_*).
 const _MONITOR: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.90, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_y": -8.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.45, "bias_fighter": 1.4, "hp_x": -5.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.45, "bias_fighter": 1.4, "hp_x":  5.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 620.0, "cd_max": 0.90, "damage_mul": 0.55, "bias_fighter": 1.3, "hp_x": 0.0, "hp_y": -43.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.45, "bias_fighter": 1.4, "hp_x": -8.5, "hp_y": -8.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 560.0, "cd_max": 0.85, "damage_mul": 0.45, "bias_fighter": 1.4, "hp_x": 8.5, "hp_y": -8.0},
 ]
 
 # Theorem — destroyer. One long beam (1200 px after the range bonus, so it
 # reaches from the destroyer's standoff ring) and two light side beams.
 const _THEOREM: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 960.0, "cd_max": 1.60, "damage_mul": 1.9, "bias_capital": 1.5, "hp_y": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": -6.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x":  6.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 960.0, "cd_max": 1.60, "damage_mul": 1.9, "bias_capital": 1.5, "hp_x": 0.0, "hp_y": -54.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": 0.0, "hp_y": -54.5},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 580.0, "cd_max": 0.85, "damage_mul": 0.40, "bias_fighter": 1.4, "hp_x": 0.0, "hp_y": -54.5},
 ]
 
 # Proof — cruiser. One siege lance and two broadside beams.
 const _PROOF: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 900.0, "cd_max": 1.50, "damage_mul": 2.6, "bias_capital": 1.4, "hp_y": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.55, "hp_x": -6.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.55, "hp_x":  6.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": 0.0,       "arc_half": Weapons.ARC_QUARTER, "range": 900.0, "cd_max": 1.50, "damage_mul": 2.6, "bias_capital": 1.4, "hp_x": 0.0, "hp_y": -66.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.55, "hp_x": 0.0, "hp_y": -66.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_BROAD,   "range": 700.0, "cd_max": 0.95, "damage_mul": 0.55, "hp_x": 0.0, "hp_y": -66.0},
 ]
 
 # Archive — carrier. Two weak side beams; it fights with its sensors and wings.
 const _ARCHIVE_COMMAND: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_REAR, "range": 600.0, "cd_max": 1.5, "damage_mul": 0.40, "hp_x": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_REAR, "range": 600.0, "cd_max": 1.5, "damage_mul": 0.40, "hp_x":  10.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_REAR, "range": 600.0, "cd_max": 1.5, "damage_mul": 0.40, "hp_x": -9.5, "hp_y": -58.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_REAR, "range": 600.0, "cd_max": 1.5, "damage_mul": 0.40, "hp_x": 9.5, "hp_y": -58.0},
 ]
 const _ARCHIVE_NPC: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_REAR, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.50, "hp_x": -10.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_REAR, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.50, "hp_x":  10.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_REAR, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.50, "hp_x": -9.5, "hp_y": -58.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_REAR, "range": 680.0, "cd_max": 1.5, "damage_mul": 0.50, "hp_x": 9.5, "hp_y": -58.0},
 ]
 const _ARCHIVE_SUPPORT: Array = [
-	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_REAR, "range": 760.0, "cd_max": 1.4, "damage_mul": 0.40, "hp_x": -7.0},
-	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_REAR, "range": 760.0, "cd_max": 1.4, "damage_mul": 0.40, "hp_x":  7.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": -PI / 2.0, "arc_half": Weapons.ARC_REAR, "range": 760.0, "cd_max": 1.4, "damage_mul": 0.40, "hp_x": -9.5, "hp_y": -58.0},
+	{"kind": "cannon", "ordnance": "none", "arc_center": PI / 2.0,  "arc_half": Weapons.ARC_REAR, "range": 760.0, "cd_max": 1.4, "damage_mul": 0.40, "hp_x": 9.5, "hp_y": -58.0},
 ]
 
 const _NO_ORDNANCE: Array = [0, 0, 0]

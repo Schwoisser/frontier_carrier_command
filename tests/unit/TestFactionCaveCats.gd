@@ -752,7 +752,7 @@ func _test_rockets() -> void:
 	eq("the rocket is still flying", v._projectiles.size(), 1)
 	ok("…dead straight", (v._projectiles[0]["vel"] as Vector2).is_equal_approx(vel0))
 	approx("…down the launch bearing",
-		(v._projectiles[0]["pos"] as Vector2).y, at.y + pod.get("hp_x", 0.0), 8.0)
+		(v._projectiles[0]["pos"] as Vector2).y, v._hardpoint_world(maul, pod).y, 8.0)
 	for _i in 32:
 		v._advance_projectiles(DT)
 	eq("it burns out after 1.4 s", v._projectiles.size(), 0)

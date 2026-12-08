@@ -11,6 +11,7 @@ func run() -> void:
 	_test_ser_des_sector()
 	_test_pilot_null_roundtrip()
 	_test_ser_des_player()
+	_test_tool_runs_never_hit_the_real_save()
 
 
 func _make_sm() -> Node:
@@ -146,3 +147,42 @@ func _test_ser_des_sector() -> void:
 	approx("enemy_strength roundtrip", s2.enemy_strength, s.enemy_strength)
 	eq("adjacent_indices roundtrip", s2.adjacent_indices, s.adjacent_indices)
 	sm.free()
+
+
+# A test or tool run must never write the player's campaign (user://save.json).
+# SaveManager starts such a run on TOOL_SAVE_PATH by itself; on top of that
+# every tool under tests/tools/ that can reach a save picks its own file, so
+# two tools (or the clients of one mp_match_test run) never share one.
+func _test_tool_runs_never_hit_the_real_save() -> void:
+	const SM = preload("res://scripts/autoloads/SaveManager.gd")
+	ok("this run does not save to the real save",
+		SaveManager.save_path != SM.SAVE_PATH)
+	ok("a test scene run is a tool run",
+		SM.is_tool_run(PackedStringArray(["--headless", "--path", ".",
+			"res://tests/TestRunner.tscn"])))
+	ok("a --script run is a tool run",
+		SM.is_tool_run(PackedStringArray(["--headless", "--script",
+			"res://tests/tools/MpSmoke.gd"])))
+	ok("a -s run is a tool run",
+		SM.is_tool_run(PackedStringArray(["-s", "res://x.gd"])))
+	ok("the game is not a tool run",
+		not SM.is_tool_run(PackedStringArray(["--path", "."])))
+	ok("the game's main scene is not a tool run",
+		not SM.is_tool_run(PackedStringArray(["res://scenes/Main.tscn"])))
+	ok("a tool run starts off the real save",
+		SM.TOOL_SAVE_PATH != SM.SAVE_PATH)
+	# Every tool that boots a campaign or the tactical view (both can autosave)
+	# names its own save file.
+	var dir := DirAccess.open("res://tests/tools/")
+	ok("tests/tools/ opens", dir != null)
+	if dir == null:
+		return
+	for f: String in dir.get_files():
+		if not f.ends_with(".gd"):
+			continue
+		var src: String = FileAccess.get_file_as_string("res://tests/tools/" + f)
+		var can_save: bool = src.contains("GameManager") \
+			or src.contains("TacticalView") or src.contains("SaveManager")
+		if can_save:
+			ok("tests/tools/%s redirects SaveManager.save_path" % f,
+				src.contains(".save_path ="))
