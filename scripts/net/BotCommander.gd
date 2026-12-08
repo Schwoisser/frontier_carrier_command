@@ -132,11 +132,17 @@ func decide(ps, gen = null, war_tick: int = -1, match_seed: int = -1) -> void:
 	var from_idx: int = int(_psget(ps, "current_sector_idx", ctx.origin_idx))
 	var cmd_id: int = int(_psget(ps, "commander_id", 0))
 
+	# One BFS from the bot's sector serves every candidate's hop count and the
+	# chosen route (it was recomputed per call before; same graph, same result).
+	var prev: Dictionary = {}
+	if from_idx >= 0 and from_idx < sectors.size():
+		prev = _bfs_prev(sectors, from_idx)
+
 	var best_i := -1
 	var best_score := -INF
 	for i in candidates.size():
 		var m: MissionData = candidates[i]
-		var hops := _hops_to(sectors, from_idx, m.target_sector_idx)
+		var hops := _hops_to(sectors, from_idx, m.target_sector_idx, prev)
 		var score := _score(m, hops)
 		# Deterministic tiebreak: keyed jitter strictly inside one W_DIST step so
 		# it never overrides a genuine score gap, only breaks exact ties.
@@ -150,7 +156,7 @@ func decide(ps, gen = null, war_tick: int = -1, match_seed: int = -1) -> void:
 		return
 
 	var chosen: MissionData = candidates[best_i]
-	var plan := _plan_route(sectors, from_idx, chosen.target_sector_idx)
+	var plan := _plan_route(sectors, from_idx, chosen.target_sector_idx, prev)
 
 	scratch["target"] = chosen.target_sector_idx
 	scratch["mtype"]  = int(chosen.mission_type)
@@ -306,12 +312,14 @@ func _score(m: MissionData, hops: int) -> float:
 
 # Hop count from `from_idx` to `to_idx` over the adjacency graph. Returns a
 # large number when unreachable so it sorts last.
-func _hops_to(sectors: Array, from_idx: int, to_idx: int) -> int:
+# `prev` is an optional precomputed _bfs_prev(sectors, from_idx); empty = compute.
+func _hops_to(sectors: Array, from_idx: int, to_idx: int, prev: Dictionary = {}) -> int:
 	if from_idx == to_idx:
 		return 0
 	if from_idx < 0 or from_idx >= sectors.size() or to_idx < 0 or to_idx >= sectors.size():
 		return 9999
-	var prev := _bfs_prev(sectors, from_idx)
+	if prev.is_empty():
+		prev = _bfs_prev(sectors, from_idx)
 	if int(prev.get(to_idx, -1)) == -1 and to_idx != from_idx:
 		return 9999
 	# Walk back from target to source counting hops.
@@ -329,13 +337,14 @@ func _hops_to(sectors: Array, from_idx: int, to_idx: int) -> int:
 # Shortest path from `from_idx` to `to_idx` as an ordered list of sector indices
 # (excluding `from_idx`, ending at `to_idx`). Empty when already there or
 # unreachable.
-func _plan_route(sectors: Array, from_idx: int, to_idx: int) -> Array:
+func _plan_route(sectors: Array, from_idx: int, to_idx: int, prev: Dictionary = {}) -> Array:
 	var out: Array = []
 	if from_idx == to_idx or from_idx < 0 or to_idx < 0:
 		return out
 	if from_idx >= sectors.size() or to_idx >= sectors.size():
 		return out
-	var prev := _bfs_prev(sectors, from_idx)
+	if prev.is_empty():
+		prev = _bfs_prev(sectors, from_idx)
 	if int(prev.get(to_idx, -1)) == -1:
 		return out
 	# Reconstruct path target → source, then reverse.

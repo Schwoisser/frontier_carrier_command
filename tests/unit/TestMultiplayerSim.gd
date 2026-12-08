@@ -29,6 +29,7 @@ func run() -> void:
 	_test_view_helpers_are_side_relative()
 	_test_shot_colours_are_side_relative()
 	_cleanup_net()
+	_test_sim_clock_runs_after_mission_resolves()
 
 
 # ── Harness ─────────────────────────────────────────────────────────────────
@@ -220,3 +221,31 @@ func _test_shot_colours_are_side_relative() -> void:
 	var fixed := Color(1.0, 0.78, 0.30)
 	eq("a fixed-colour effect keeps its colour", v._tracer_color({"col": fixed}), fixed)
 	_unmount(v)
+
+
+# The sector stays live after its mission resolves (persistent hub): combat
+# continues, so every `*_until > _mission_time` gate and timed cache must keep
+# expiring. _mission_time used to advance only while _mission_state ==
+# "active", so after resolve a dive boost, a cloak or a cache stamped in the
+# sector never expired. Single-player mount (no fake match).
+func _test_sim_clock_runs_after_mission_resolves() -> void:
+	GameManager.new_campaign(18, 4242)
+	var tree := Engine.get_main_loop() as SceneTree
+	var v: Node = TacticalScene.instantiate()
+	v.set_process(false)
+	tree.root.add_child(v)
+	for i in 5:
+		v.sim_step_once()
+	v._clear_designated_mission()
+	eq("mission resolved in place", v._mission_state, "resolved")
+	var t0: float = v._mission_time
+	var u = v._units[v._carrier_id]
+	u.speed_mul = 1.5
+	u.dive_until = t0 + 0.5
+	for i in 30:
+		v.sim_step_once()
+	ok("sim clock keeps running after resolve (%.3f -> %.3f)" % [t0, v._mission_time],
+		v._mission_time > t0 + 0.9)
+	eq("a timed boost stamped after resolve expires", u.speed_mul, 1.0)
+	tree.root.remove_child(v)
+	v.free()

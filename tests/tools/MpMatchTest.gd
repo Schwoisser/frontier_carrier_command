@@ -70,6 +70,8 @@ var _role: String = "host"
 var _view: Node = null
 var _elapsed: float = 0.0
 var _last_hashed_tick: int = -1
+# _elapsed at the first confirmed tick; the report prints the tick rate since.
+var _first_tick_elapsed: float = -1.0
 var _started: bool = false
 # Campaign: latched at TRAVEL_AT_TICK on every client from the same sim state.
 # 2 when the host's jump lands in a sector no human holds (a new instance
@@ -190,6 +192,9 @@ func _state_hash() -> int:
 
 func _on_match_started(seed_val: int, players: Array) -> void:
 	_started = true
+	var lk: Node = root.get_node("LockstepEngine")
+	if not lk.tick_confirmed.is_connected(_on_tick_confirmed):
+		lk.tick_confirmed.connect(_on_tick_confirmed)
 	# Guests learn the match kind only from the start handshake.
 	if root.get_node("NetManager").is_campaign():
 		RUN_SECONDS = maxf(RUN_SECONDS, _elapsed + CAMPAIGN_SECONDS)
@@ -237,26 +242,6 @@ func _process(delta: float) -> bool:
 		_report()
 		return true
 
-	# Issue one scripted command mid-run so the barrier actually carries input
-	# (an all-empty-marker run would pass even if command sync were broken).
-	if _view != null and not _view._units.is_empty():
-		var lk: Node = root.get_node("LockstepEngine")
-		if lk.confirmed_tick == 90:
-			var C = load("res://scripts/net/CommandData.gd")
-			_view.submit_command(C.set_order(_view._carrier_id + 1, 1))
-		# Campaign: the host's carrier hops to the first neighbour no human
-		# holds, so a sector instance spawns mid-match on every client. Every
-		# client works out the same pick (sim state only) to set its expectation.
-		if net.is_campaign() and not _travel_planned \
-				and lk.confirmed_tick == TRAVEL_AT_TICK:
-			_travel_planned = true
-			_plan_travel(net)
-		if lk.confirmed_tick > _last_hashed_tick \
-				and lk.confirmed_tick % HASH_EVERY == 0:
-			_last_hashed_tick = lk.confirmed_tick
-			print("[MPTEST] HASH tick=%d %d"
-				% [lk.confirmed_tick, _state_hash()])
-
 	if _elapsed >= RUN_SECONDS:
 		_report()
 		return true
@@ -267,6 +252,31 @@ func _process(delta: float) -> bool:
 # adjacency order, that no human commander holds. With none free the host jumps
 # to the first neighbour anyway and the two instances merge, so only one is
 # expected to be live.
+# Per confirmed tick (LockstepEngine.tick_confirmed). The engine paces ticks to
+# wall-clock time and can consume several in one frame, so per-tick actions hang
+# off this hook rather than polling confirmed_tick once per frame.
+func _on_tick_confirmed(tick: int) -> void:
+	if _view == null or _view._units.is_empty():
+		return
+	var net: Node = root.get_node("NetManager")
+	if _first_tick_elapsed < 0.0:
+		_first_tick_elapsed = _elapsed
+	# Issue one scripted command mid-run so the barrier actually carries input
+	# (an all-empty-marker run would pass even if command sync were broken).
+	if tick == 90:
+		var C = load("res://scripts/net/CommandData.gd")
+		_view.submit_command(C.set_order(_view._carrier_id + 1, 1))
+	# Campaign: the host's carrier hops to the first neighbour no human
+	# holds, so a sector instance spawns mid-match on every client. Every
+	# client works out the same pick (sim state only) to set its expectation.
+	if net.is_campaign() and not _travel_planned and tick == TRAVEL_AT_TICK:
+		_travel_planned = true
+		_plan_travel(net)
+	if tick > _last_hashed_tick and tick % HASH_EVERY == 0:
+		_last_hashed_tick = tick
+		print("[MPTEST] HASH tick=%d %d" % [tick, _state_hash()])
+
+
 func _plan_travel(net: Node) -> void:
 	var host_ps = null
 	var held: Dictionary = {}
@@ -315,7 +325,9 @@ func _report() -> void:
 	if _view != null and root.get_node("NetManager").is_campaign():
 		_check("campaign: sector instances live (>= %d)" % _expect_instances,
 			_view._get_driver().instance_count() >= _expect_instances)
-	print("[MPTEST] %s done — confirmed_tick=%d" % [_role, lk.confirmed_tick])
+	var run_s: float = _elapsed - _first_tick_elapsed if _first_tick_elapsed >= 0.0 else 0.0
+	print("[MPTEST] %s done — confirmed_tick=%d over %.1fs (%.1f ticks/s)"
+		% [_role, lk.confirmed_tick, run_s, lk.confirmed_tick / run_s if run_s > 0.0 else 0.0])
 
 
 func _check(label: String, cond: bool) -> void:

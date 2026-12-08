@@ -323,7 +323,7 @@ func _draw_button(font: Font, idx: int, rect: Rect2, has_save: bool) -> void:
 	var label_size := 16
 	var baseline := rect.position.y + rect.size.y * 0.5 + label_size * 0.36
 	var chev_col := text_col if not disabled else C_DIM
-	var chev := "▸"
+	var chev := ">"
 	var chev_w := font.get_string_size(chev, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
 	draw_string(font,
 		Vector2(rect.position.x + BTN_PAD_L, baseline),

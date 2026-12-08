@@ -227,3 +227,12 @@ Painted region backdrops are in (`specs/backgrounds.md`, `docs/rendering.md`
 - [ ] `CLAUDE.md` + `docs/war-simulation.md` describe "war ticks fire 1 per jump" —
       now the war advances on the **real-time strategic clock**, not per jump. Update
       once the pacing is confirmed.
+
+## Bot AI / balance follow-ups (2026-12-08)
+
+- **Re-run the faction duel once the bot-AI follow-up and the wing-balance pass have both landed.** The two ran in parallel (progress over prerequisites), so balance was tuned against bot behaviour that was still changing.
+- Bot movement (carrier standoff, rally point, jump) must use last-known enemy positions only, with search behaviour when there are no contacts (decided 2026-12-08). Target picking already respects fog.
+- Cornered bot carrier: slide the retreat along the world edge instead of clamping (decided 2026-12-08).
+- Player ATTACK ignores enemy-player capitals (case-sensitive type check); treat them like NPC capitals (decided 2026-12-08). Check `_wing_ready_to_launch` (team vs owner) for 2v2.
+- `docs/combat-units.md` does not yet describe the new bot standoff / wing targeting.
+- Perf leftovers: minimap redraw throttle not done; `_on_screen` hardcodes a 1280x720 viewport; PD carrier walk via `_carrier_ids` skipped (insertion-order tie-breaks).

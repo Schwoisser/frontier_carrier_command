@@ -64,6 +64,33 @@ func run() -> void:
 	# Both runs must have had something to simulate.
 	ok("units were spawned", int(a["units"]) > 0)
 
+	_test_twin_hardpoints_get_distinct_index()
+
+
+# Shot rolls are keyed on the hardpoint index. Array.find compares Dictionaries
+# by content, so two content-equal twin mounts on one unit used to share an
+# index (and roll identical hits/damage on the same tick). _hp_index matches by
+# identity: every hardpoint resolves to its own slot.
+func _test_twin_hardpoints_get_distinct_index() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	GameManager.new_campaign(SECTORS, SEED)
+	var view: Node = TacticalScene.instantiate()
+	view.set_process(false)
+	tree.root.add_child(view)
+	var twins: int = 0
+	var wrong: int = 0
+	for u in view._units.values():
+		var ws: Array = u.weapons
+		for i in ws.size():
+			if view._hp_index(u, ws[i]) != i:
+				wrong += 1
+			if ws.find(ws[i]) != i:
+				twins += 1
+	ok("roster has content-equal twin hardpoints (test is meaningful): %d" % twins, twins > 0)
+	eq("every hardpoint resolves to its own index", wrong, 0)
+	tree.root.remove_child(view)
+	view.free()
+
 
 # ── Harness ─────────────────────────────────────────────────────────────────
 

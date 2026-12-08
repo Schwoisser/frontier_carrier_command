@@ -170,6 +170,23 @@ static func draw_engine(canvas: CanvasItem, look: Dictionary, n: Vector2,
 			Color(glow_c.r, glow_c.g, glow_c.b, 0.45 * (1.0 - ph) * alpha), 1.0)
 
 
+# Far-zoom engine glow: every nozzle of a few-px hull as one blob at the
+# engine centroid (`r` = the nozzles' combined radius). One draw, no plume.
+static func draw_engine_lod(canvas: CanvasItem, look: Dictionary, n: Vector2,
+		r: float, thrust: float, alpha: float, phase: float, t_now: float) -> void:
+	var k: float = 1.0 + float(look["flicker"]) * sin(t_now * TAU * float(look["hz"]) + phase * 2.3)
+	var th: float = clampf(thrust, 0.0, 1.4)
+	var glow_c: Color = look["glow"]
+	var core_c: Color = look["core"]
+	var c: Color = glow_c.lerp(core_c, 0.35)
+	var rr: float = maxf(r, 1.0) * (1.8 + 0.8 * th) * k
+	var g: Texture2D = tex("engine_glow")
+	if g == null:
+		canvas.draw_circle(n, rr * 0.5, Color(c.r, c.g, c.b, 0.8 * alpha))
+		return
+	blob(canvas, g, n, rr, Color(c.r, c.g, c.b, (0.75 + 0.2 * th) * alpha))
+
+
 # ── Weapons ─────────────────────────────────────────────────────────────────
 
 # A short star-burst at a muzzle; `a` 0..1 is what is left of the flash.

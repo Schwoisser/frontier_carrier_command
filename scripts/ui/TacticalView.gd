@@ -808,7 +808,7 @@ var _selected_id     := -1      # selected wing id
 
 var _pulse        := 0.0
 var _paused       := false
-var _mission_time := 0.0    # seconds since mission start (paused with _paused)
+var _mission_time := 0.0    # sim seconds since sector arrival; always advances in _sim_step (paused with _paused)
 # Mechanism A (contact-gating): _mission_time at which the live mission first
 # "went hot" (a team-0 unit reached the engagement). -1 = not yet engaged.
 # Wave / reinforcement / fail schedules count from here, not from sector-load,
@@ -1714,16 +1714,19 @@ func _process(delta: float) -> void:
 		# try_advance() applies queued commands in deterministic order + steps the
 		# sim for every fully-confirmed tick (capped per call), and exchanges the
 		# periodic state hash. drive() first reports the local peer ready for the
-		# next tick so the barrier completes when no local command was issued.
-		# Track barrier stalls so the HUD can say WHY the world is frozen
+		# next ticks so the barrier completes when no local command was issued,
+		# and paces advancement to SIM_DT of wall-clock time (not one tick per
+		# frame). Track barrier stalls so the HUD can say WHY the world is frozen
 		# (Agent #8) — a stalled lockstep looks exactly like a hung game
-		# otherwise. One or two stalled frames is ordinary jitter.
+		# otherwise. One or two stalled frames is ordinary jitter. A frame that
+		# simply owes no tick yet (fps > 30) is not a stall.
 		# The engine drives the sector driver, not this view, so one confirmed
 		# tick steps every live sector (§11.3) and the exchanged hash covers all.
-		if _lockstep.drive(_get_driver()) > 0:
-			_lockstep_stall_frames = 0
-		else:
+		_lockstep.drive(_get_driver(), delta)
+		if _lockstep.is_stalled():
 			_lockstep_stall_frames += 1
+		else:
+			_lockstep_stall_frames = 0
 	else:
 		# Single-player: the driver's fixed-timestep accumulator (multiplayer Phase
 		# 0 seam) — whole SIM_DT steps, capped per frame; render every frame.
@@ -1740,8 +1743,14 @@ func _sim_step() -> void:
 	_sim_tick += 1
 	var delta := SIM_DT
 
-	if _mission_state == "active":
-		_mission_time += delta
+	# The sector's sim clock. It runs whatever the mission state: the sector
+	# persists after its mission resolves and combat goes on, so every
+	# `*_until > _mission_time` gate and timed cache must keep expiring (it used
+	# to freeze outside "active"). It still restarts at 0 on sector arrival
+	# (travel), which is also where a designated mission is adopted, so
+	# absolute mission timers (DEFEND_WAVE_CEILING, RELIEVE_GRACE_SECONDS, the
+	# T+ readout) still read time since the mission's sector was entered.
+	_mission_time += delta
 
 	# The real-time strategic clock (StrategicConductor round every
 	# STRATEGIC_TICK_INTERVAL ticks + the co-location sync) runs ONCE per global
@@ -2598,13 +2607,8 @@ func _draw_world() -> void:
 			if dsp.y + r_out < 0.0 or dsp.y - r_out > 720.0:
 				continue
 			var r_in:  float = r_out * 0.556       # 20/36 from F6 spec
-			# Faint disk fill (8% accent), drawn as a 64-segment filled poly
-			var disk_pts := PackedVector2Array()
-			for i in 64:
-				var a: float = (TAU * float(i)) / 64.0
-				disk_pts.append(dsp + Vector2(cos(a), sin(a)) * r_out)
-			draw_colored_polygon(disk_pts,
-				Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.05))
+			# Faint disk fill (8% accent): one native filled circle.
+			draw_circle(dsp, r_out, Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.05))
 			# Outer rim (40% alpha)
 			draw_arc(dsp, r_out, 0.0, TAU, 48,
 				Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.18), 0.8)
@@ -2646,17 +2650,18 @@ func _draw_world() -> void:
 				# A sprite hull's trail is its exhaust: it leaves the engines
 				# (mounts.json), the newest stretch in the faction's exhaust
 				# colour, then fades into the side colour.
-				var sprite_trail: bool = not ShipVisuals.sprite_entry(
-					unit.faction, unit.unit_type, 1).is_empty()
+				var trail_e: Dictionary = ShipVisuals.sprite_entry(
+					unit.faction, unit.unit_type, 1)
+				var sprite_trail: bool = not trail_e.is_empty()
 				var exhaust: Color = FxVisuals.engine_look(unit.faction)["glow"]
 				for k in 6:
 					var idx: int = n_trail - 1 - k * 2
 					if idx < 0:
 						break
 					if k == 0 and sprite_trail:
-						pts.append(ShipVisuals.engine_anchor(unit.faction,
-							unit.unit_type, 1, w2s(unit.trail[idx]), unit.facing,
-							ShipVisuals.zoomed_length(unit.unit_type, 1, cam_zoom)))
+						pts.append(ShipVisuals.entry_engine_anchor(trail_e,
+							w2s(unit.trail[idx]), unit.facing,
+							ShipVisuals.scale_for_zoom(float(trail_e["len"]), cam_zoom)))
 					else:
 						pts.append(w2s(unit.trail[idx]))
 					var c: Color = col if k < 3 else dim
@@ -2714,24 +2719,33 @@ func _draw_world() -> void:
 		var lk_type: String = lk["type"] as String
 		# A contact that is not one of the known ghost shapes reads as a cruiser.
 		var ghost_type: String = lk_type if _GHOST_HULL_TYPES.has(lk_type) else "cruiser"
+		var ghost_len: float = ShipVisuals.zoomed_length(ghost_type, 1, cam_zoom)
 		ShipVisuals.draw_ship(self, int(lk.get("faction", 0)), ghost_type, 1,
-			ghost_sp, ghost_facing, ghost_col, 1.0, "ghost",
-			ShipVisuals.zoomed_length(ghost_type, 1, cam_zoom))
-		# §06 F7 — dashed-diamond tracking bracket around ghost
+			ghost_sp, ghost_facing, ghost_col, 1.0, "ghost", ghost_len)
+		# §06 F7 — dashed-diamond tracking bracket around ghost. It sizes to
+		# the drawn hull (32 px at full size), so zoomed out the brackets of a
+		# lost fleet shrink with their silhouettes instead of piling up.
+		# br_px: the bracket's screen radius; the SVG points are in _SVG_S units.
+		var br_px: float = clampf(ghost_len * 0.6 + 3.0, 6.0, 16.0)
+		var br: float = br_px / _SVG_S
 		var bracket: Array = [
-			Vector2(0, -32), Vector2(32, 0), Vector2(0, 32), Vector2(-32, 0)
+			Vector2(0, -br), Vector2(br, 0), Vector2(0, br), Vector2(-br, 0)
 		]
+		var small_br: bool = br_px < 11.0
+		var dash: float = 2.0 if small_br else 3.0
 		_svg_dashed_poly(ghost_sp, _CAP_FWD, _CAP_PERP, bracket,
-			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.5), 1.2, 3.0, 3.0)
-		# "?" marker beside ghost + "LAST KNOWN T-MM:SS" sublabel (§11)
+			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.5), 1.0 if small_br else 1.2, dash, dash)
+		# "?" marker beside ghost + "LAST KNOWN T-MM:SS" sublabel (§11). The
+		# sublabel only reads close in; zoomed out the "?" alone marks it.
 		var dim_col := Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.65)
-		draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(14, -10),
-			"?", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, dim_col)
-		var since: float = _mission_time - float(lk.get("last_seen", _mission_time))
-		var lk_lbl := "LAST KNOWN T-%02d:%02d" % [int(since / 60.0), int(since) % 60]
-		draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(-32, 26),
-			lk_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.55))
+		draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(br_px * 0.9, -br_px * 0.6),
+			"?", HORIZONTAL_ALIGNMENT_LEFT, -1, 9 if small_br else 12, dim_col)
+		if cam_zoom >= GHOST_LABEL_ZOOM:
+			var since: float = _mission_time - float(lk.get("last_seen", _mission_time))
+			var lk_lbl := "LAST KNOWN T-%02d:%02d" % [int(since / 60.0), int(since) % 60]
+			draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(-32, br_px + 10.0),
+				lk_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
+				Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.55))
 	_perf_end("draw_ghosts")
 
 	# Projectiles — missiles (dot + fading trail) and torpedoes (wave-line).
@@ -2744,6 +2758,10 @@ func _draw_world() -> void:
 	_perf_begin("draw_projectiles")
 	for p: Dictionary in _projectiles:
 		var psp := w2s(p["pos"] as Vector2)
+		# Off-screen cull before any per-shot work. The margin covers the
+		# head sprite, the trail / tail and the launch flash near the shooter.
+		if not _on_screen(psp, PROJ_CULL_MARGIN):
+			continue
 		var base_pcol: Color = _team_color(int(p["team"]))
 		var pfx: Dictionary = _variant_fx(String(p.get("variant_id", "")))
 		var pcol: Color = _variant_tint(base_pcol, pfx)
@@ -2814,13 +2832,17 @@ func _draw_world() -> void:
 	_perf_begin("draw_effects")
 	if cam_zoom >= LOW_ZOOM_GATE:
 		for tr: Dictionary in _tracers:
+			# Cull only when both ends sit off the same side of the screen: a
+			# beam whose ends are both off-screen can still cross it.
+			var tb := w2s(tr["to"] as Vector2)
+			if _segment_off_screen(w2s(tr["from"] as Vector2), tb, PROJ_CULL_MARGIN):
+				continue
 			var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
 			var tc: Color = _tracer_color(tr)
 			var tw: float = float(tr.get("width", 1.0))
 			# The shot leaves the shooter's painted gun (render only).
 			var ta := _muzzle_screen(int(tr.get("src", -1)), tr.get("hp"),
 				tr["from"] as Vector2)
-			var tb := w2s(tr["to"] as Vector2)
 			if not tr.has("team"):
 				# Cosmetic cue (Cave Cats pounce streaks): its own colour, a line.
 				draw_line(ta, tb, Color(tc.r, tc.g, tc.b, t_alpha), tw)
@@ -2844,6 +2866,8 @@ func _draw_world() -> void:
 	if cam_zoom >= LOW_ZOOM_GATE:
 		for f in _flashes:
 			var sp := w2s(f.pos)
+			if not _on_screen(sp, 10.0):
+				continue
 			var alpha := clampf(f.ttl / 0.28, 0.0, 1.0)
 			var col := Color(C_FLASH.r, C_FLASH.g, C_FLASH.b, alpha)
 			var diag := Color(C_FLASH.r, C_FLASH.g, C_FLASH.b, alpha * 0.5)
@@ -2862,6 +2886,9 @@ func _draw_world() -> void:
 	var C_F_CREAM := Color(1.0, 0.92, 0.63)          # #FFEAA0 core
 	for e in _explosions:
 		var sp := w2s(e.pos)
+		# Largest burst: a capital's sprite (~90 px) or its 36 px * scale ring.
+		if not _on_screen(sp, maxf(100.0, 40.0 * float(e.scale))):
+			continue
 		var t: float = 1.0 - clampf(e.ttl / e.life, 0.0, 1.0)   # 0 → 1
 		var fade: float = 1.0 - t
 		var s: float = e.scale                                  # ring radius factor
@@ -2952,8 +2979,11 @@ func _draw_hud() -> void:
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
 	var arrow_x := 46.0 + font.get_string_size(mt_label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 6.0
-	draw_string(font, Vector2(arrow_x, 16), "→",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
+	# Drawn, not a "→" glyph: the default font lacks it, and the system-font
+	# fallback costs ~1 ms per call (TestHudGlyphs guards the strings).
+	draw_line(Vector2(arrow_x, 12), Vector2(arrow_x + 7.0, 12), C_DIM, 1.0)
+	draw_colored_polygon(PackedVector2Array([Vector2(arrow_x + 10.0, 12),
+		Vector2(arrow_x + 6.0, 9), Vector2(arrow_x + 6.0, 15)]), C_DIM)
 
 	var target_x := arrow_x + 14.0
 	if _primary_id in _units:
@@ -3046,7 +3076,7 @@ func _draw_hud() -> void:
 	var can_jump := jump_neighbor >= 0 and not low_fuel and _can_navigate()
 	_btn_jump = Rect2(790, 2, 156, 19)
 	if can_jump:
-		_draw_button_state(font, _btn_jump, "[ JUMP ▶ ]  -10% FUEL",
+		_draw_button_state(font, _btn_jump, "[ JUMP > ]  -10% FUEL",
 			_jump_hover, true)
 	else:
 		var jp_hint: String = "LOW FUEL" if (jump_neighbor >= 0 and low_fuel) \
@@ -3086,7 +3116,7 @@ func _draw_hud() -> void:
 	# Left edge accent stripe (3px, chip-language)
 	draw_rect(Rect2(_btn_resupply.position.x, 0, 3.0, 44.0), rb_bdr)
 	# Bracket-style primary label, centred on row 1
-	var rb_label := "[ RESUPPLY ▶ ]" if can_resupply \
+	var rb_label := "[ RESUPPLY > ]" if can_resupply \
 		else ("[ IN TRANSIT ]" if in_transit else "[ NO SUPPLY ROUTE ]")
 	var rb_label_w := font.get_string_size(rb_label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
@@ -7067,7 +7097,7 @@ func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
 			return null
 		var cached: TUnit = _units.get(cached_id)
 		if cached != null and cached.hull > 0.0 and not cached.docked \
-				and _visible_enemy_ids.has(cached_id):
+				and _vis_set_for(carrier.team).has(cached_id):
 			return cached
 		# stale — fall through and rescan
 	# Bucket-narrow on cache miss — team-1 candidates inside
@@ -7075,10 +7105,13 @@ func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
 	# keep the capital-class + fog (`_visible_enemy_ids`) filters here.
 	var best: TUnit = null
 	var best_score := INF
-	for u: TUnit in _bucket_unit_candidates(carrier.position, 1, BROADSIDE_TRIGGER_RANGE):
+	# Side-relative (a team-1 human or bot carrier broadsides team-0 capitals).
+	var seen: Dictionary = _vis_set_for(carrier.team)
+	var foe_team: int = 1 if carrier.team == 0 else 0
+	for u: TUnit in _bucket_unit_candidates(carrier.position, foe_team, BROADSIDE_TRIGGER_RANGE):
 		if not _is_capital(u):
 			continue
-		if not _visible_enemy_ids.has(u.id):
+		if not seen.has(u.id):
 			continue
 		var d2 := carrier.position.distance_squared_to(u.position)
 		# Heaviest first, then nearest. Class weights mirror the bomber's
@@ -8011,7 +8044,8 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 	if leader == null or leader.id == follower.id:
 		# Either we just got promoted, or there is no leader at all. Either
 		# way, fall back to the leader path so this craft can run orders.
-		if follower.team == 0:
+		# Control picks the state machine, not side (a team-1 human/bot wing).
+		if not follower.ai_controlled:
 			_move_wing(follower, delta)
 		else:
 			_move_enemy_wing(follower, delta)
@@ -8074,12 +8108,13 @@ func _move_follower(follower: TUnit, delta: float) -> void:
 # multiple targets when the leader is committed.
 func _follower_pick_target(follower: TUnit, leader: TUnit) -> TUnit:
 	var dr2: float = follower.detect_range * follower.detect_range
-	# Friendly leaders' STRIKE order: prefer the strike target if visible.
-	if follower.team == 0:
+	# Player-commanded leaders' STRIKE order: prefer the strike target if their
+	# side can see it. Control, not side: a team-1 human or bot wing strikes too.
+	if not follower.ai_controlled:
 		if leader.order == WingOrder.STRIKE and leader.strike_target_id in _units:
 			var st: TUnit = _units[leader.strike_target_id]
 			if st.hull > 0.0 and not st.docked \
-					and _visible_enemy_ids.has(st.id) \
+					and _vis_set_for(follower.team).has(st.id) \
 					and follower.position.distance_squared_to(st.position) <= dr2:
 				return st
 	# Enemy leader pursuing a target: same preference, but fog-gated.
@@ -8456,22 +8491,42 @@ func _update_weapons(delta: float) -> void:
 		if attacker.weapons.is_empty():
 			continue
 
+		# With no live, undocked opposing unit in the sector the gather below
+		# returns nothing (it bails on an empty grid, and the fog list is a
+		# subset of the grid's members), so nothing can fire: tick cooldowns
+		# only. The grid is not rebuilt inside this pass. Quiet sectors and the
+		# hub skip every can_fire / range call this way.
+		var opp_empty: bool = (_grid_t1 if attacker.team == 0 else _grid_t0).is_empty()
+
 		# Pass 1 — tick cooldowns and work out whether anything can fire at all,
 		# plus the widest effective reach on the unit (siege / broadside stretch
-		# individual weapons, so this is computed, not cached).
+		# individual weapons, so this is computed per tick). Each ready
+		# hardpoint's reach is kept in _wrng for pass 3: siege_until and
+		# broadside_until are only written in the command / movement phases and
+		# _mission_time does not move during this pass, so it cannot change.
+		var ws: Array = attacker.weapons
+		var nw: int = ws.size()
+		if _wrng.size() < nw:
+			_wrng.resize(nw)
 		var any_ready := false
 		var max_rng := 0.0
-		for w: Dictionary in attacker.weapons:
+		for wi: int in nw:
+			var w: Dictionary = ws[wi]
+			_wrng[wi] = -1.0
 			var cd: float = float(w["cd"])
 			if cd > 0.0:
 				cd = maxf(0.0, cd - delta)
 				w["cd"] = cd
 				if cd > 0.0:
 					continue
+			if opp_empty:
+				continue
 			if not _weapon_can_fire(attacker, w):
 				continue
 			any_ready = true
-			max_rng = maxf(max_rng, _effective_weapon_range(attacker, w))
+			var r: float = _effective_weapon_range(attacker, w)
+			_wrng[wi] = r
+			max_rng = maxf(max_rng, r)
 		if not any_ready:
 			continue
 
@@ -8480,13 +8535,19 @@ func _update_weapons(delta: float) -> void:
 		if _wcand_n == 0:
 			continue
 
-		# Pass 3 — per-hardpoint narrow phase over the gathered set.
-		for w: Dictionary in attacker.weapons:
+		# Pass 3 — per-hardpoint narrow phase over the gathered set. can_fire
+		# stays LIVE: an earlier hardpoint's shot this pass can drain the shared
+		# ammo / missile / torpedo counter.
+		for wi: int in nw:
+			var w: Dictionary = ws[wi]
 			if float(w["cd"]) > 0.0:
 				continue
 			if not _weapon_can_fire(attacker, w):
 				continue
-			var tgt := _pick_target_from_candidates(attacker, w)
+			var r: float = _wrng[wi]
+			if r < 0.0:
+				r = _effective_weapon_range(attacker, w)
+			var tgt := _pick_target_from_candidates(attacker, w, r)
 			if tgt == null:
 				continue
 			_fire_weapon(attacker, w, tgt)
@@ -8511,6 +8572,12 @@ func _effective_weapon_range(attacker: TUnit, w: Dictionary) -> float:
 var _wcand: Array[TUnit] = []
 var _wcand_d2: PackedFloat32Array = PackedFloat32Array()
 var _wcand_n: int = 0
+# Pass-1 effective range per hardpoint index of the current attacker (-1 = not
+# computed). Float64 so the reused value is the exact one pass 1 computed.
+var _wrng: PackedFloat64Array = PackedFloat64Array()
+# Shared default for read-only bucket lookups (grid.get(key, _NO_UNITS)): a
+# miss no longer allocates a fresh Array. Never append to it.
+var _NO_UNITS: Array = []
 
 
 # Fill the scratch buffers with every opposing unit within `max_rng` of
@@ -8558,7 +8625,7 @@ func _gather_weapon_candidates(attacker: TUnit, max_rng: float) -> void:
 	var cy: int = floori(ap.y / float(_GRID_BUCKET))
 	for dy in range(-radius_buckets, radius_buckets + 1):
 		for dx in range(-radius_buckets, radius_buckets + 1):
-			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
+			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), _NO_UNITS)
 			for cand: TUnit in bucket:
 				# hull/dock pre-filtered by _rebuild_unit_grid; recheck guards
 				# against same-tick deaths/docks between rebuild and query.
@@ -8588,8 +8655,7 @@ func _push_weapon_candidate(cand: TUnit, d2: float) -> void:
 # Tie-breaking (strictly-nearest wins) matches the pre-restructure behaviour,
 # and candidates are visited in gather order, so the pick is unchanged — which
 # matters: this runs inside the lockstep sim.
-func _pick_target_from_candidates(attacker: TUnit, w: Dictionary) -> TUnit:
-	var rng := _effective_weapon_range(attacker, w)
+func _pick_target_from_candidates(attacker: TUnit, w: Dictionary, rng: float) -> TUnit:
 	var rng2 := rng * rng
 	var arc_c: float = float(w["arc_center"])
 	var arc_h: float = float(w["arc_half"])
@@ -8850,9 +8916,10 @@ func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> vo
 	# synchronized state: sim tick, attacker id, hardpoint index, defender id. The
 	# hardpoint index disambiguates simultaneous shots from one attacker the same
 	# tick; per-purpose salts keep hit / miss-jitter / crit on independent streams.
-	# (weapons.find matches the dict by reference — w is mutated in place, never
-	#  re-inserted, so the index is stable for the unit's lifetime.)
-	var hp_index: int = attacker.weapons.find(w)
+	# _hp_index matches the dict by IDENTITY. (Array.find compares Dictionaries
+	# by content, so two identical twin mounts used to share one index and roll
+	# identical hits and damage.)
+	var hp_index: int = _hp_index(attacker, w)
 	var base_key: int = SimRand.mix([_sim_tick, attacker.id, hp_index, defender.id])
 	if not SimRand.chance(SimRand.mix([base_key, _SALT_CANNON_HIT]), hit_chance):
 		# Miss — tracer flies past the target along the muzzle→target vector,
@@ -9083,6 +9150,20 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 # target stepped out of visibly flies past before it fades.
 const BOLT_OVERFLY: float = 1.25
 
+# Index of hardpoint `w` in attacker.weapons, matched by reference (is_same),
+# or -1 when `w` is not one of the unit's own hardpoint dicts. Every caller
+# passes the dict it got by iterating attacker.weapons, and hardpoints are
+# mutated in place, never re-inserted, so the index is stable for the unit's
+# lifetime. Not Array.find: that compares Dictionaries by CONTENT and returns
+# the first content-equal twin.
+func _hp_index(attacker: TUnit, w: Dictionary) -> int:
+	var ws: Array = attacker.weapons
+	for i: int in ws.size():
+		if is_same(ws[i], w):
+			return i
+	return -1
+
+
 # Fire `w` as a bolt: an unguided travelling shot (projectile kind "bolt") that
 # a faction's shot_kind hook can use in place of the instant cannon hit. Aimed
 # at where the target will be if it holds its course. Damage and hit chance
@@ -9091,7 +9172,7 @@ const BOLT_OVERFLY: float = 1.25
 # missile or a torpedo: point defence, interceptors, homing and the inbound-
 # ordnance scans never see it.
 func _spawn_bolt(attacker: TUnit, w: Dictionary, target: TUnit, speed: float) -> Dictionary:
-	var hp_index: int = attacker.weapons.find(w)
+	var hp_index: int = _hp_index(attacker, w)
 	var base_key: int = SimRand.mix([_sim_tick, attacker.id, hp_index, target.id])
 	var dmg: float = _roll_damage(attacker, w, target,
 		SimRand.mix([base_key, _SALT_CANNON_DMG]))
@@ -10263,6 +10344,18 @@ func _bot_nearest_enemy(from: Vector2, target_team: int, max_dist: float) -> TUn
 	return _nearest_in_range(from, target_team, max_dist)
 
 
+# The opposing units side `team` can see — the side's sim visibility
+# (_vis_units_for), identical on every client, never the local render fog.
+func _bot_visible_enemies(team: int) -> Array:
+	return _vis_units_for(team)
+
+
+# Per-airframe target score for a bot wing — the enemy AI's own picker
+# (_target_score), so bot and AI wings share one notion of role preference.
+func _bot_target_score(wing: TUnit, candidate: TUnit, d2: float) -> float:
+	return _target_score(wing, candidate, d2)
+
+
 # Drives every bot-owned carrier + wings by emitting the SAME CommandData a human
 # issues, applied directly via _apply_command (see the pass in _sim_step).
 func _run_bot_controllers() -> void:
@@ -10270,7 +10363,8 @@ func _run_bot_controllers() -> void:
 	if owners.is_empty():
 		return
 	var cmds: Array = TacticalBotControllerScript.decide(
-		_units, owners, _sim_tick, NetManager.match_seed, Callable(self, "_bot_nearest_enemy"))
+		_units, owners, _sim_tick, NetManager.match_seed, Callable(self, "_bot_nearest_enemy"),
+		Callable(self, "_bot_visible_enemies"), Callable(self, "_bot_target_score"))
 	for cmd in cmds:
 		_apply_command(cmd)
 
@@ -10494,10 +10588,9 @@ func _check_mission() -> void:
 		# — never fall through to the per-mission branches below. Falling
 		# through was a desync: in 2v2/4v4/coop a player whose own carrier dies
 		# while a teammate survives would hit the "CARRIER DESTROYED" branch and
-		# set _mission_state = "failure" ON THAT CLIENT ONLY, which stops
-		# _mission_time advancing there. Every `*_until > _mission_time` gate
-		# (cloak, siege, surge, broadside, PD bubble, Phantom Veil) then
-		# diverges from the other peers. A skirmish has no mission anyway
+		# set _mission_state = "failure" ON THAT CLIENT ONLY, a sim-state
+		# divergence from the other peers (it used to freeze _mission_time
+		# there too, before the clock ran in every state). A skirmish has no mission anyway
 		# (_spawn_sector_contents returns before the objective spawn).
 		if _carrier_id in _units and (_units[_carrier_id] as TUnit).hull <= 0.0 \
 				and not _local_carrier_lost:
@@ -11339,10 +11432,16 @@ func _draw_unit(unit: TUnit) -> void:
 	# The hull first, so the hull bar and the rings read on top of a sprite.
 	_draw_unit_hull(unit, sp, col, dl)
 
-	# Hull bar above unit (clear of a large sprite's nose)
-	var bar_y: float = sp.y - maxf(20.0, dl * 0.42 + 4.0)
-	_draw_hull_bar(sp.x - 14, bar_y, 28, 4, unit.hull,
-		_pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
+	# Hull bar above unit (clear of a large sprite's nose). It sizes to the
+	# drawn hull, so zoomed out it shrinks with the sprite; there a wing's
+	# followers drop theirs (the leader's stands for the wing) and, furthest
+	# out, an undamaged hull shows none (_hull_bar_shown).
+	if _hull_bar_shown(unit):
+		var bar_w: float = 28.0 if dl <= 0.0 else clampf(dl * 0.8, 12.0, 28.0)
+		var bar_h: float = 4.0 if bar_w >= 20.0 else 3.0
+		var bar_y: float = sp.y - (20.0 if dl <= 0.0 else dl * 0.42 + 5.0)
+		_draw_hull_bar(sp.x - bar_w * 0.5, bar_y, bar_w, bar_h, unit.hull,
+			_pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
 	if unit.traits != null:   # HOOK draw_status (render only)
 		unit.traits.draw_status(self, unit, sp)
 
@@ -11440,6 +11539,21 @@ func _unit_draw_len(unit: TUnit) -> float:
 	if ShipVisuals.sprite_entry(unit.faction, String(vt[0]), int(vt[1])).is_empty():
 		return 0.0
 	return ShipVisuals.zoomed_length(String(vt[0]), int(vt[1]), cam_zoom)
+
+
+# Far-zoom clutter control for the per-unit hull bar (render only):
+#   below HULL_BAR_FOLLOWER_ZOOM a wing follower draws none (its leader's
+#   bar stands for the wing); below HULL_BAR_DAMAGED_ZOOM only a damaged hull
+#   draws one. The selected unit always keeps its bar.
+const HULL_BAR_FOLLOWER_ZOOM: float = 0.30
+const HULL_BAR_DAMAGED_ZOOM: float = 0.10
+
+func _hull_bar_shown(unit: TUnit) -> bool:
+	if unit.id == _selected_id or cam_zoom >= HULL_BAR_FOLLOWER_ZOOM:
+		return true
+	if unit.is_wing and unit.craft_idx != 0:
+		return false
+	return cam_zoom >= HULL_BAR_DAMAGED_ZOOM or unit.hull < 0.999
 
 
 # Screen radius a click must land inside to pick `unit`: the old 24 px, or
@@ -11540,6 +11654,9 @@ func _draw_unit_shape(unit: TUnit, sp: Vector2, col: Color, dl: float) -> bool:
 # fog-of-war ghost can show.
 const _NPC_HULL_TYPES: Array = [
 	"carrier", "support_carrier", "cruiser", "destroyer", "frigate"]
+# Below this zoom a ghost drops its "LAST KNOWN T-MM:SS" sublabel (a lost
+# fleet's labels otherwise stack into a wall of text); the "?" stays.
+const GHOST_LABEL_ZOOM: float = 0.20
 const _GHOST_HULL_TYPES: Array = [
 	"carrier", "support_carrier", "cruiser", "destroyer", "frigate",
 	"FIGHTER", "HEAVY_FIGHTER", "BOMBER"]
@@ -13110,7 +13227,21 @@ func _consume_carrier_ammo_on_dock(wing: TUnit) -> void:
 
 
 func _nearest_enemy_to_carrier(carrier: TUnit, max_range: float) -> TUnit:
-	return _bucket_nearest(carrier.position, 1, max_range, true)
+	if carrier.team == 0:
+		return _bucket_nearest(carrier.position, 1, max_range, true)
+	# A team-1 commander's carrier (PvP / bot): nearest team-0 unit its side
+	# sees. _bucket_nearest's fog filter only knows team 0's view.
+	var best: TUnit = null
+	var best_d2 := INF
+	var seen: Dictionary = _vis_set_for(carrier.team)
+	for u: TUnit in _bucket_unit_candidates(carrier.position, 0, max_range):
+		if not seen.has(u.id):
+			continue
+		var d2 := carrier.position.distance_squared_to(u.position)
+		if d2 < best_d2:
+			best_d2 = d2
+			best = u
+	return best
 
 
 # Nearest opponent visible to `team` (default 0 — the single-player player
@@ -13188,17 +13319,40 @@ func _nearest_enemy_to_pos(from: Vector2, max_dist: float) -> TUnit:
 
 func _nearest_team_unit(from: Vector2, team: int) -> TUnit:
 	# Closest live undocked unit on the given team (no range cap) — used by
-	# the hunter ai_state to vector toward the player.
+	# the hunter ai_state to vector toward the player. Walks the per-tick team
+	# roster (_team_roster) instead of all of _units; same _units order and the
+	# same strict-< first-minimum, so the pick is identical.
 	var best: TUnit = null
 	var best_d2 := INF
-	for u: TUnit in _units.values():
-		if u.team != team or u.hull <= 0.0 or u.docked:
+	for u: TUnit in _team_roster(team):
+		if u.hull <= 0.0 or u.docked:
 			continue
 		var d2 := from.distance_squared_to(u.position)
 		if d2 < best_d2:
 			best_d2 = d2
 			best = u
 	return best
+
+
+# Every unit of `team` in _units iteration order, rebuilt lazily once per tick.
+# hull / docked / position are NOT snapshotted — callers read them live — so
+# only membership and order are cached. The key also carries _units.size() and
+# _next_id: any spawn (fresh id) or erase in between rebuilds it, so the list
+# always matches what a fresh `_units.values()` walk would visit. team is only
+# written at spawn, before a unit enters _units.
+var _team_roster_cache: Array = [[], []]
+var _team_roster_key: Array = [Vector3i(-1, -1, -1), Vector3i(-1, -1, -1)]
+
+func _team_roster(team: int) -> Array:
+	var key := Vector3i(_sim_tick, _units.size(), _next_id)
+	if _team_roster_key[team] != key:
+		var arr: Array = []
+		for u: TUnit in _units.values():
+			if u.team == team:
+				arr.append(u)
+		_team_roster_cache[team] = arr
+		_team_roster_key[team] = key
+	return _team_roster_cache[team]
 
 
 func _scan_nodes_centroid() -> Vector2:
@@ -13310,6 +13464,17 @@ func _minimap_to_world(p: Vector2) -> Vector2:
 func _on_screen(sp: Vector2, margin: float) -> bool:
 	return sp.x > -margin and sp.x < 1280.0 + margin \
 		and sp.y > -margin and sp.y < 720.0 + margin
+
+
+# Render cull margin (px) for shots: head sprite, trail and launch flash.
+const PROJ_CULL_MARGIN: float = 48.0
+
+# True when the screen segment a-b cannot touch the (margin-grown) viewport:
+# both ends lie past the same edge. Conservative — never drops a crossing beam.
+func _segment_off_screen(a: Vector2, b: Vector2, margin: float) -> bool:
+	return (a.x < -margin and b.x < -margin) or (a.y < -margin and b.y < -margin) \
+		or (a.x > 1280.0 + margin and b.x > 1280.0 + margin) \
+		or (a.y > 720.0 + margin and b.y > 720.0 + margin)
 
 
 # The nearest unit whose pick radius (_unit_pick_px) holds the point.
@@ -14137,7 +14302,7 @@ func _on_sector_control_changed(sector_idx: int, new_control: int) -> void:
 		var name := "SECTOR"
 		if sector_idx >= 0 and sector_idx < WarStateManager.sectors.size():
 			name = String(WarStateManager.sectors[sector_idx].sector_name).to_upper()
-		_push_wartick_chip("%s → %s (COMBAT)" % [name, _control_label(new_control)],
+		_push_wartick_chip("%s -> %s (COMBAT)" % [name, _control_label(new_control)],
 			_control_color(new_control))
 		return
 	_wartick_pending_flips.append({"idx": sector_idx, "control": new_control})
@@ -14161,7 +14326,7 @@ func _on_war_advanced(count: int, reason: String) -> void:
 			name = String(WarStateManager.sectors[idx].sector_name).to_upper()
 		var ctrl_lbl := _control_label(int(f["control"]))
 		var ctrl_col := _control_color(int(f["control"]))
-		_push_wartick_chip("%s → %s" % [name, ctrl_lbl], ctrl_col)
+		_push_wartick_chip("%s -> %s" % [name, ctrl_lbl], ctrl_col)
 	if flips.size() > shown:
 		_push_wartick_chip("+%d MORE SECTOR CHANGES" % (flips.size() - shown), C_DIM)
 	_wartick_pending_flips.clear()

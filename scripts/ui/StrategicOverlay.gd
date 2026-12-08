@@ -222,7 +222,7 @@ func _draw() -> void:
 	draw_rect(_btn_designate, dg_bdr, false, 1.5 if have_pick else 1.0)
 	draw_rect(Rect2(_btn_designate.position.x, _btn_designate.position.y,
 		3.0, _btn_designate.size.y), dg_bdr)
-	var dg_lbl := "[ DESIGNATE ► ]"
+	var dg_lbl := "[ DESIGNATE > ]"
 	var dg_size := font.get_string_size(dg_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 	draw_string(font, Vector2(
 			_btn_designate.position.x + (_btn_designate.size.x - dg_size.x) * 0.5,
@@ -381,7 +381,7 @@ func _draw_fleet_movements(y: float, font: Font) -> float:
 		var label: String = str(f.get("size_label", "SMALL"))
 		var side_col: Color = C_ACCENT if side == 0 else C_DANGER
 		# Route text — "FROM → TO", side-tinted, truncated to leave room for the pill.
-		var route := "%s → %s" % [from_name, to_name]
+		var route := "%s -> %s" % [from_name, to_name]
 		draw_string(font, Vector2(px + 12, ry), route,
 			HORIZONTAL_ALIGNMENT_LEFT, pw - 96, 9, side_col)
 		# Size pill, right-anchored.

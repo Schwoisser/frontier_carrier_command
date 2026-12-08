@@ -123,6 +123,13 @@ func generate_mission_set(count: int = 3) -> Array[MissionData]:
 
 # Side-parameterized single mission. The human path is `generate_mission()`.
 func generate_mission_for(ctx: MissionContext) -> MissionData:
+	_dists_cache_begin()
+	var m := _generate_mission_for_impl(ctx)
+	_dists_cache_end()
+	return m
+
+
+func _generate_mission_for_impl(ctx: MissionContext) -> MissionData:
 	var sectors: Array = WarStateManager.sectors
 	if sectors.is_empty():
 		push_error("MissionGenerator: no sectors loaded")
@@ -183,6 +190,13 @@ func generate_mission_for(ctx: MissionContext) -> MissionData:
 # recons on unused sectors when builders run out. The human path is
 # `generate_mission_set()`.
 func generate_mission_set_for(ctx: MissionContext, count: int = 3) -> Array[MissionData]:
+	_dists_cache_begin()
+	var out := _generate_mission_set_for_impl(ctx, count)
+	_dists_cache_end()
+	return out
+
+
+func _generate_mission_set_for_impl(ctx: MissionContext, count: int) -> Array[MissionData]:
 	var out: Array[MissionData] = []
 	var sectors: Array = WarStateManager.sectors
 	if sectors.is_empty():
@@ -221,7 +235,7 @@ func generate_mission_set_for(ctx: MissionContext, count: int = 3) -> Array[Miss
 	# already in the set — duplicate types are not allowed even via the fallback.
 	if out.size() < count \
 			and not used_types.has(MissionData.MissionType.RECON):
-		var dists := _bfs_from_side(sectors, ctx.side)
+		var dists := _side_dists(sectors, ctx.side)
 		var ordered: Array[int] = []
 		for i in sectors.size():
 			if not used_sectors.has(i) and sectors[i].control != own_control(ctx):
@@ -255,7 +269,7 @@ func _builders() -> Array[Callable]:
 
 func _try_priority_strike(sectors: Array, hq_idx: int, ctx: MissionContext) -> MissionData:
 	# Foe carrier within 1 hop of own space.
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var foe := foe_control(ctx)
 	var best_idx := -1
 	var best_dist := 9999
@@ -321,7 +335,7 @@ func _try_relieve(sectors: Array, _hq_idx: int, ctx: MissionContext) -> MissionD
 	# own-side disadvantage in a reachable sector where there's still a
 	# fleet worth saving (≥ 2 own capitals) and the foe has a
 	# ≥ 1.5× numerical advantage.
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var foe := foe_control(ctx)
 	var best_idx := -1
 	var best_score := 0.0
@@ -371,7 +385,7 @@ func _try_battle(sectors: Array, _hq_idx: int, ctx: MissionContext) -> MissionDa
 	# SWEEP / INTERCEPT / STRIKE handle the lower-tier composition instead of
 	# a 12-frigate slugfest. Score weights heavy capitals × 100 over total ship
 	# count, so capital-rich battles dominate selection.
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var best_idx := -1
 	var best_score := 0
 	for i in sectors.size():
@@ -429,7 +443,7 @@ func _try_strike(sectors: Array, hq_idx: int, ctx: MissionContext) -> MissionDat
 	# Foe sector with cruiser(s) or support carrier(s) one hop out.
 	# Support carriers count as a 1.2× cruiser (strength weight 5 vs 4) when
 	# scoring candidates so they're preferred over equal numbers of cruisers.
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var foe := foe_control(ctx)
 	var best_idx := -1
 	var best_score := 0.0
@@ -488,7 +502,7 @@ func _try_strike(sectors: Array, hq_idx: int, ctx: MissionContext) -> MissionDat
 
 func _try_sweep(sectors: Array, hq_idx: int, ctx: MissionContext) -> MissionData:
 	# Foe sector dominated by destroyers (good target before a strike follows)
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var foe := foe_control(ctx)
 	var best_idx := -1
 	var best_score := 0.0
@@ -527,7 +541,7 @@ func _try_logistic_strike(sectors: Array, _hq_idx: int, ctx: MissionContext) -> 
 	# sector wins; sector must be SV ≥ 2 (SV1 sectors barely produce, so the
 	# penalty is meaningless). Skipped while debit is already applied to avoid
 	# stacking strikes against the same logistics convoy.
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var foe := foe_control(ctx)
 	var best_idx := -1
 	var best_score := 0
@@ -675,7 +689,7 @@ func _try_defend(sectors: Array, hq_idx: int, ctx: MissionContext) -> MissionDat
 
 func _try_recon(sectors: Array, hq_idx: int, ctx: MissionContext) -> MissionData:
 	# Foe sector adjacent to contested/own with no intel (low known strength)
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var own := own_control(ctx)
 	var best_idx := -1
 	var best_score := 0.0
@@ -709,7 +723,7 @@ func _fallback_recon(sectors: Array, _hq_idx: int, ctx: MissionContext) -> Missi
 	# Last resort — nearest non-own sector
 	var own := own_control(ctx)
 	var best_idx := 0
-	var dists := _bfs_from_side(sectors, ctx.side)
+	var dists := _side_dists(sectors, ctx.side)
 	var best_dist := 9999
 	for i in sectors.size():
 		if sectors[i].control != own and dists[i] < best_dist:
@@ -732,6 +746,40 @@ func _fallback_recon(sectors: Array, _hq_idx: int, ctx: MissionContext) -> Missi
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+# One generate call runs up to ~10 builders that each need the same per-side
+# hop distances, and nothing in a generate call changes sector control or
+# adjacency. So the BFS result is computed once per (sectors, side) inside a
+# generate call and shared. Builders treat `dists` as read-only. Outside a
+# generate call (tests calling a builder directly) every call computes fresh.
+var _dists_cache_on: bool = false
+var _dists_cache: Dictionary = {}   # side -> Array[int]
+var _dists_cache_sectors: Array = []
+
+
+func _dists_cache_begin() -> void:
+	_dists_cache_on = true
+	_dists_cache = {}
+	_dists_cache_sectors = []
+
+
+func _dists_cache_end() -> void:
+	_dists_cache_on = false
+	_dists_cache = {}
+	_dists_cache_sectors = []
+
+
+func _side_dists(sectors: Array, side: int) -> Array[int]:
+	if not _dists_cache_on:
+		return _bfs_from_side(sectors, side)
+	if not is_same(_dists_cache_sectors, sectors):
+		_dists_cache = {}
+		_dists_cache_sectors = sectors
+	if not _dists_cache.has(side):
+		_dists_cache[side] = _bfs_from_side(sectors, side)
+	var d: Array[int] = _dists_cache[side]
+	return d
+
 
 # Per-sector hop distance from the nearest sector under `side` control. Replaces
 # the friendly-only _bfs_from_friendly; the friendly path passes side=FRIENDLY.

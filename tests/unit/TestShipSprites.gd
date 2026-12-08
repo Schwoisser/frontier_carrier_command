@@ -37,6 +37,7 @@ func run() -> void:
 	_test_zoom_scaling()
 	_test_hardpoint_mapping()
 	_test_icons()
+	_test_render_lod()
 
 
 func _test_roster_loads() -> void:
@@ -204,3 +205,42 @@ func _test_icons() -> void:
 			ok("%s has a list icon" % key, not e.is_empty())
 			if not e.is_empty():
 				eq("%s icon resolves to its own key" % key, String(e["key"]), key)
+
+
+# 7. Render LOD caches (perf): the engine centroid cached in the entry matches
+#    the mounts, the trail anchor reads it, the outline bake grows the
+#    silhouette, and the outline level tracks the drawn size.
+func _test_render_lod() -> void:
+	var e: Dictionary = ShipVisuals.sprite_entry(FED, "FIGHTER", 1)
+	if e.is_empty():
+		return
+	var engines: Array = (e["mounts"] as Dictionary).get("engines", [])
+	eq("engine count cached", int(e["eng_n"]), engines.size())
+	if not engines.is_empty():
+		var sy: float = 0.0
+		for n_v: Variant in engines:
+			sy += float((n_v as Array)[1])
+		approx("engine centroid cached", (e["eng_c"] as Vector2).y, sy / engines.size())
+		var p: Vector2 = ShipVisuals.engine_anchor(FED, "FIGHTER", 1, Vector2(50, 50), 0.0, 30.0)
+		ok("anchor sits aft of the centre", p.x < 50.0)
+		ok("entry anchor == engine_anchor",
+			ShipVisuals.entry_engine_anchor(e, Vector2(50, 50), 0.0, 30.0) == p)
+	ok("thinner outline on a bigger drawn canvas",
+		ShipVisuals.outline_level(1.0, 140.0, 128) < ShipVisuals.outline_level(1.0, 20.0, 128))
+	var img: Image = e.get("sil_img")
+	if img == null:
+		return   # no image to bake from: the eight-copy outline path runs
+	var ol: Texture2D = ShipVisuals.outline_texture(e, 2)
+	ok("outline bakes", ol != null)
+	if ol != null:
+		ok("outline cached", ShipVisuals.outline_texture(e, 2) == ol)
+		var oi: Image = ol.get_image()
+		var n_sil: int = 0
+		var n_ol: int = 0
+		for y in range(0, img.get_height(), 2):
+			for x in range(0, img.get_width(), 2):
+				if img.get_pixel(x, y).a > 0.5:
+					n_sil += 1
+				if oi.get_pixel(x, y).a > 0.5:
+					n_ol += 1
+		ok("outline is wider than the silhouette", n_ol > n_sil)

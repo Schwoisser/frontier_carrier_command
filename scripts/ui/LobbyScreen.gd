@@ -487,7 +487,7 @@ func _rebuild_roster() -> void:
 		var team := int(p["team"])
 		var is_self := pid == NetManager.local_peer_id
 		var ready_tag := "[READY]" if NetManager.is_peer_ready(pid) else "[    ]"
-		var self_tag := "  ◂ YOU" if is_self else ""
+		var self_tag := "  < YOU" if is_self else ""
 		var team_tag: String = "TEAM %d" % team
 		if NetManager.is_coop():
 			team_tag = "ALLIED"

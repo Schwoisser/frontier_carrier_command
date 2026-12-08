@@ -614,7 +614,7 @@ func _draw_legend(_total_w: float, total_h: float) -> void:
 	var rows := [
 		[Vector2(20, 34), HEX_FILL_FRIENDLY,  C_FRIENDLY,  "FRIENDLY"],
 		[Vector2(120, 34), HEX_FILL_CONTESTED, C_CONTESTED, "CONTESTED"],
-		[Vector2(20, 54), HEX_FILL_ENEMY,     C_ENEMY,     "ENEMY · ✶ ORIGIN"],
+		[Vector2(20, 54), HEX_FILL_ENEMY,     C_ENEMY,     "ENEMY · * ORIGIN"],
 	]
 	for r: Array in rows:
 		var p: Vector2 = Vector2(lx, ly) + r[0]

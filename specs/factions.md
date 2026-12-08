@@ -866,15 +866,87 @@ identity. What decides the duel is the wing mix and how the bot flies it
 carrier. No carrier value was changed, and every carrier `abstract_mul`
 stays at 1.0: the duel gives no carrier signal to set it from.
 
+**Bot carrier standoff and wing targeting (2026-12-08, uncommitted).**
+`TacticalBotController` was rewritten so the duel measures fleets rather
+than carriers. Bots still act only through `CommandData`, and every decision
+reads only synchronized state.
+
+- **Carrier standoff.** The bot measures the front from the nearest enemy
+  *combat* unit (wing or escort), not from a centroid that includes the enemy
+  carrier. The front falls back to the enemy carrier only when nothing else
+  is left. The carrier holds `CARRIER_STANDOFF` (1500 px) short of the front
+  and does nothing inside a 350 px band. When an enemy capital comes within
+  1100 px it retreats directly away from it (clamped to the world edge).
+  Enemy wings alone never make it flee: its own guns and point defence
+  handle those.
+- **Wing targets.** Each airborne leader gets a `SET_STRIKE_TARGET`, chosen
+  from what its side can see (`_vis_units_for(team)`) within 2500 px. The
+  score is `TacticalView._target_score` (the same per-airframe rules player
+  wings use) plus two role factors:
+  - Screen types (fighter, gunship, frigate, scout) weight enemies within
+    1000 px of their own carrier ×0.2.
+  - Strike types (heavy fighter / torpedo craft, destroyer, cruiser) weight
+    capitals ×0.15.
+
+  A wing keeps its current target until something scores better by 2×, so
+  targets don't flip every pass. A target that slips into fog is kept within
+  1500 px.
+- **When nothing is visible**, the wing does not idle on ATTACK. It
+  waypoints to a rally point 1200 px ahead of its carrier toward the front
+  (700 px while far away), so the wings lead and the carrier follows.
+- **Team-0 assumptions fixed in TacticalView**, so team-1 commanders (bot or
+  human) behave like team 0:
+  - `_nearest_enemy_to_carrier`: a team-1 carrier's escorts used to "engage"
+    their own side.
+  - `_carrier_broadside_threat`.
+  - `_follower_pick_target`: the STRIKE preference.
+  - `_move_follower`: promotion.
+
+  Team 0 behaves exactly as before. The all-Federation state hash is
+  unchanged (TestDeterminism green).
+
+A per-tick probe (FED-CAT, 2 seeds):
+- **Contact.** It comes at about 20 s.
+- **Wing targets.** From then on almost every leader targets enemy craft or
+  escorts. The enemy carrier is a target only in single passes, late.
+- **Carrier distance.** The closest the carriers came was 1826 / 2215 px,
+  where before they passed within 20–50 px.
+- **Losses and the decision.** The first wing died at about 25 s, the battle
+  was decided at 220–480 s, and the carrier that died had lost its screen
+  first: in seed 2 it had 2–4 airborne wings against 17 with 15 enemies
+  within 900 px.
+
+Duel after the change. Same options (8 seeds, 5000 points, Super carrier,
+8 min cap), with the hp_index fix for content-equal hardpoints in the tree:
+
+| Pairing | Win % before | Win % after | kill / cap | Decision (s) after | Surv A % | Surv B % |
+|---|---|---|---|---|---|---|
+| FED-CAT | 100 | 100 | 7 / 1 | 239 | 45 | 8 |
+| FED-LYC | 0 | 0 | 8 / 0 | 105 | 12 | 64 |
+| FED-LIT | 12.5 | 0 | 6 / 2 | 247 | 20 | 62 |
+| CAT-LYC | 0 | 0 | 8 / 0 | 80 | 0.5 | 87 |
+| CAT-LIT | 0 | 0 | 8 / 0 | 224 | 7 | 79 |
+| LYC-LIT | 100 | 100 | 8 / 0 | 132 | 44 | 36 |
+
+Per faction after: LYC 100 %, LIT 67 %, FED 33 %, CAT 0 %.
+
+**What the new table shows:**
+- **The winners are the same, but battles are now fleet fights.** A battle
+  takes 80–250 s instead of 50–90 s. The loser's fleet is mostly gone
+  (0–20 % survives, where 86 % used to), and the winner pays for it
+  (45–87 % survives instead of 86–100 %).
+- **The outcome now reflects the wing mix.** Cave Cats lose every pairing
+  with almost nothing left. Lyceum beat the Federation and Cave Cats
+  outright.
+- **LYC-LIT is the exception.** The Litany often keeps 40–60 % and still
+  loses its carrier, so the Lyceum strike craft still reach the Reliquary
+  through an intact screen. It is the first place to look when tuning.
+
 **Next, before balance work:**
 
-1. **Carrier dive.** Stop the bot carrier at `CARRIER_ENGAGE_STANDOFF`, measured
-   from the enemy's wings or escorts rather than from the centroid that
-   includes the enemy carrier, or keep it behind its own escorts. Then re-run
-   the duel.
-2. **Wing engagement without sight.** Decide whether the bot's ATTACK should
-   send wings toward the last known position or the enemy carrier when nothing
-   is visible.
+1. Done (2026-12-08): carrier standoff and wing targeting, above.
+2. Done (2026-12-08): wings with nothing in sight advance to a rally point
+   ahead of their carrier instead of idling on ATTACK.
 3. **Then** feed the balance flags from §7.5, §7.7, §7.8 and §7.9 through the
    duel, and set `abstract_mul` from the table.
 4. **Bot score.** Bots seem to earn little score in a campaign, because abstract

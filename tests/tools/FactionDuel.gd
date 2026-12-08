@@ -20,10 +20,9 @@ extends SceneTree
 #   --seed S         base seed (default 1)
 #
 # Bots play as they do in the campaign and a battle ends when a commander
-# carrier dies. Today the bot flies its carrier into the enemy carrier, so the
-# result mostly measures the carrier-vs-carrier race, not the hull mix (see
-# specs/factions.md §7.2a). A "fleet" mode that parks both carriers was tried
-# and dropped: wings only engage what they can see, so nothing fought.
+# carrier dies. The bot holds its carrier at a standoff behind its wings and
+# sends the wings at role-picked targets, so the wing fight decides most
+# battles (see TacticalBotController and specs/factions.md §7.10).
 #   --verbose        one line per battle
 #
 # Deterministic: the sim draws only from SimRandom, the seed picks the campaign

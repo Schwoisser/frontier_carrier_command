@@ -64,8 +64,30 @@ const STATE_HASH_INTERVAL: int = 30 # ticks between state-hash cross-checks
 const MAX_ADVANCES_PER_CALL: int = 8      # hard ceiling, budget permitting
 const CATCHUP_BUDGET_USEC: int = 8000     # ~8 ms of a 16.7 ms frame
 
+# Wall-clock pacing. A match runs at SIM_DT (30 ticks/s) of real time, not one
+# tick per rendered frame: drive() accumulates frame delta and only consumes a
+# confirmed tick per whole SIM_DT owed. Same step as SectorSimDriver.SIM_DT.
+# The owed time is capped at MAX_ADVANCES_PER_CALL ticks, so a long stall (a
+# peer hitch, a lost packet) does not turn into an unbounded fast-forward.
+const SIM_DT: float = 1.0 / 30.0
+const MAX_OWED_SEC: float = MAX_ADVANCES_PER_CALL * SIM_DT
+
+# Emitted once per confirmed tick, right after the sim stepped it (before the
+# state-hash exchange). Lets a harness act on an exact tick even when one frame
+# consumes several.
+signal tick_confirmed(tick: int)
+
 var active: bool = false
 var confirmed_tick: int = 0         # highest tick fully simulated
+
+# Pacing state (drive()). _accum is wall-clock time owed to the sim.
+# _marked_through is the highest exec_tick the local peer has reported ready
+# for; it never reaches confirmed_tick + INPUT_DELAY (see _mark_ahead).
+# _stalled is true when the last drive() owed a tick but the barrier was not
+# complete — the HUD's WAITING FOR PLAYERS signal.
+var _accum: float = 0.0
+var _marked_through: int = 0
+var _stalled: bool = false
 
 # Command buffer: exec_tick -> Array of command dicts queued for that tick. Stored
 # as plain dicts (CommandData.to_dict()) so local and remote commands are uniform;
@@ -129,6 +151,9 @@ func _on_peer_dropped(peer_id: int) -> void:
 
 
 func _reset_buffers() -> void:
+	_accum = 0.0
+	_marked_through = 0
+	_stalled = false
 	_cmd_buffer.clear()
 	_tick_ready.clear()
 	_peer_seq.clear()
@@ -213,31 +238,74 @@ func _tick_complete(exec_tick: int) -> bool:
 
 # ── Per-frame drive ──────────────────────────────────────────────────────────
 
-# Called once per render frame from TacticalView._process when a match is active.
-# Reports the local peer ready for the next-to-simulate tick (so the barrier can
-# complete even when the local player issued no command this frame), then advances
-# every fully-confirmed tick available. Commands issued this frame were already
-# enqueued + broadcast by submit(); the empty marker here only covers the silent
-# case. Sending an extra marker for a tick a command already filled is harmless
-# (the ready-set is idempotent), so there is no double-report hazard.
-func drive(view) -> int:
-	var next_tick: int = confirmed_tick + 1
-	var ready_set: Dictionary = _tick_ready.get(next_tick, {})
-	if not ready_set.has(_local_peer_id()):
-		send_empty_marker(next_tick)
-	return try_advance(view)
+# Called once per render frame from TacticalView._process when a match is active,
+# with the frame's delta. Two jobs:
+#
+# 1. Report the local peer ready (empty marker) for every tick up to
+#    confirmed_tick + INPUT_DELAY - 1 (_mark_ahead). Marking ahead lets remote
+#    peers run those ticks without waiting a network hop per tick, so
+#    INPUT_DELAY actually hides latency. Commands issued this frame were already
+#    enqueued + broadcast by submit(); an extra marker for a tick a command
+#    filled is harmless (the ready-set is idempotent).
+# 2. Advance one confirmed tick per whole SIM_DT of wall-clock time owed, up to
+#    MAX_ADVANCES_PER_CALL / CATCHUP_BUDGET_USEC per frame. Without this the
+#    match stepped one tick per frame, so game speed scaled with fps.
+#
+# Pacing is local and never decides WHICH commands a tick carries, so peers with
+# different frame rates stay in lockstep. `delta < 0` (tests, legacy callers)
+# owes exactly one tick. Returns the number of ticks advanced.
+func drive(view, delta: float = -1.0) -> int:
+	_mark_ahead()
+	if delta < 0.0:
+		_accum = maxf(_accum, SIM_DT)
+	else:
+		_accum = minf(_accum + delta, MAX_OWED_SEC)
+	var owed: int = int(_accum / SIM_DT)
+	if owed <= 0:
+		_stalled = false
+		return 0
+	var advanced: int = try_advance(view, owed)
+	_accum -= advanced * SIM_DT
+	# Stalled = owed a tick and the barrier was not complete. Running out of
+	# per-frame budget is not a stall; the remaining debt carries to next frame.
+	_stalled = advanced == 0 and not _tick_complete(confirmed_tick + 1)
+	return advanced
+
+
+# True when the last drive() owed a tick but a peer's input was missing.
+func is_stalled() -> bool:
+	return _stalled
+
+
+# Send an empty marker for every tick in (_marked_through,
+# confirmed_tick + INPUT_DELAY - 1]. The bound is STRICTLY below
+# confirmed_tick + INPUT_DELAY, the exec_tick a submit() made right now would
+# target. If the local peer had already reported that tick empty, a remote peer
+# could simulate it before the command arrived and desync. confirmed_tick only
+# grows, so every later submit() targets a tick above everything marked here.
+func _mark_ahead() -> void:
+	var limit: int = confirmed_tick + INPUT_DELAY - 1
+	var t: int = maxi(_marked_through + 1, confirmed_tick + 1)
+	while t <= limit:
+		var ready_set: Dictionary = _tick_ready.get(t, {})
+		if not ready_set.has(_local_peer_id()):
+			send_empty_marker(t)
+		t += 1
+	_marked_through = maxi(_marked_through, limit)
 
 
 # ── Tick advancement (the barrier) ───────────────────────────────────────────
 
-# Advance as many fully-confirmed ticks as are ready, up to MAX_ADVANCES_PER_CALL.
-# Stalls (returns) the moment the next tick is missing a peer's input — the local
-# player keeps sending its own commands/markers regardless. Returns the number of
-# ticks advanced this call (0 == stalled / waiting for players).
-func try_advance(view) -> int:
+# Advance as many fully-confirmed ticks as are ready, up to max_ticks (capped at
+# MAX_ADVANCES_PER_CALL). Stalls (returns) the moment the next tick is missing a
+# peer's input — the local player keeps sending its own commands/markers
+# regardless. Returns the number of ticks advanced this call (0 == stalled /
+# waiting for players).
+func try_advance(view, max_ticks: int = MAX_ADVANCES_PER_CALL) -> int:
 	var advanced: int = 0
+	var cap: int = mini(max_ticks, MAX_ADVANCES_PER_CALL)
 	var started_usec: int = Time.get_ticks_usec()
-	while advanced < MAX_ADVANCES_PER_CALL:
+	while advanced < cap:
 		# Spend at most CATCHUP_BUDGET_USEC per frame on catch-up. Always allow
 		# the FIRST tick through regardless — the sim must advance even when a
 		# single tick already blows the budget, or a heavy match would stop
@@ -261,6 +329,11 @@ func try_advance(view) -> int:
 		_cmd_buffer.erase(next_tick)
 		_tick_ready.erase(next_tick)
 		_peer_seq.erase(next_tick)
+		# confirmed_tick moved, so one more tick may be reported ahead. Doing it
+		# per tick (not once per frame) lets a catch-up burst run past
+		# INPUT_DELAY - 1 ticks instead of waiting a frame for every 3.
+		_mark_ahead()
+		tick_confirmed.emit(confirmed_tick)
 
 		# Periodic desync cross-check.
 		if confirmed_tick % STATE_HASH_INTERVAL == 0:

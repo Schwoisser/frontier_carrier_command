@@ -28,6 +28,9 @@ func run() -> void:
 	_test_deterministic_order_same_peer_by_seq()
 	_test_two_engines_identical_apply_order()
 	_test_state_hash_intervals_exchanged()
+	_test_drive_paces_to_sim_dt()
+	_test_drive_catches_up_owed_ticks()
+	_test_mark_ahead_stays_below_submit_tick()
 
 
 # Fake view: records the sequence of applied commands + step count. Stands in for
@@ -194,4 +197,66 @@ func _test_state_hash_intervals_exchanged() -> void:
 	eq("advanced through one full interval", e.confirmed_tick, interval)
 	eq("state hash exchanged once at interval boundary", view.hash_calls.size(), 1)
 	eq("hash fired at the interval tick", int(view.hash_calls[0]), interval)
+	e.free()
+
+
+# ---------------------------------------------------------------------------
+# Wall-clock pacing (drive)
+# ---------------------------------------------------------------------------
+# Peer 0 is the local peer when no NetManager is attached (_local_peer_id).
+func _test_drive_paces_to_sim_dt() -> void:
+	# At 60 fps a frame owes half a tick: the match must step every OTHER frame,
+	# not every frame (the old one-tick-per-frame bug ran it at 2x speed).
+	var e = _make_engine([0])
+	var view := FakeView.new()
+	var dt: float = LockstepEngineScript.SIM_DT
+	for i in 60:
+		e.drive(view, 1.0 / 60.0)
+	ok("60 frames at 60 fps step ~30 ticks (got %d)" % view.steps,
+		view.steps >= 29 and view.steps <= 30)
+	e.drive(view, dt * 0.25)
+	ok("a frame that owes no tick is not a stall", not e.is_stalled())
+	e.free()
+
+
+func _test_drive_catches_up_owed_ticks() -> void:
+	# A slow frame owes several ticks: drive() consumes them in one call (the
+	# catch-up path), capped at MAX_ADVANCES_PER_CALL.
+	var e = _make_engine([0])
+	var view := FakeView.new()
+	var dt: float = LockstepEngineScript.SIM_DT
+	var adv: int = e.drive(view, dt * 5.5)
+	eq("a 5.5-tick frame advances 5 in one call", adv, 5)
+	# Debt is capped: a 10 s hitch never turns into a 300-tick fast-forward.
+	e.drive(view, 10.0)
+	ok("owed time capped at MAX_ADVANCES_PER_CALL ticks",
+		e._accum <= LockstepEngineScript.MAX_OWED_SEC + 1e-9)
+	e.free()
+
+
+func _test_mark_ahead_stays_below_submit_tick() -> void:
+	# The local peer may report ticks empty ahead of time, but never the tick a
+	# submit() made now would target (confirmed + INPUT_DELAY): a remote peer
+	# could otherwise run that tick before the command arrives and desync.
+	var delay: int = LockstepEngineScript.INPUT_DELAY
+	var e = _make_engine([0, 7])  # peer 7 never reports: the barrier stalls
+	var view := FakeView.new()
+	var bad := false
+	for i in 10:
+		e.drive(view, 0.1)
+		if e._marked_through >= e.confirmed_tick + delay:
+			bad = true
+		if (e._tick_ready.get(e.confirmed_tick + delay, {}) as Dictionary).has(0):
+			bad = true
+	ok("markers never reach confirmed_tick + INPUT_DELAY", not bad)
+	eq("marked exactly up to confirmed + INPUT_DELAY - 1", e._marked_through, delay - 1)
+	ok("missing peer input is reported as a stall", e.is_stalled())
+	eq("no tick ran without peer 7", view.steps, 0)
+	# Peer 7 catches up through tick 2: two ticks run, and the local marks move
+	# up with confirmed_tick but still stop one short of the submit tick.
+	e._mark_ready(1, 7)
+	e._mark_ready(2, 7)
+	e.drive(view, 0.1)
+	eq("two ticks ran once peer 7 reported", e.confirmed_tick, 2)
+	eq("marks follow confirmed_tick", e._marked_through, 2 + delay - 1)
 	e.free()

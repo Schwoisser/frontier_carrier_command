@@ -484,7 +484,7 @@ func _draw_right_panel(font: Font) -> void:
 		[_tab_shop,    "SHOP",    _shop_mode,                            false],
 	]
 	if has_upgrade:
-		tabs.append([_tab_upgrade, "UPGRADE ★", _upgrade_mode, true])
+		tabs.append([_tab_upgrade, "UPGRADE *", _upgrade_mode, true])
 	for tab in tabs:
 		var rect: Rect2   = tab[0]
 		var label: String = tab[1]
@@ -576,7 +576,7 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 			var pilot_str := w.pilot.callsign if w.pilot else "???"
 			draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(z))
 			draw_string(font, Vector2(rx + 14, ry + 13),
-				"▶ %s" % w.type_label().to_upper(),
+				"> %s" % w.type_label().to_upper(),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
 			var ps_w: float = font.get_string_size("\"%s\"" % pilot_str,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
@@ -588,7 +588,7 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 			var w: WingData = GameManager.wings[i]
 			draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(z))
 			draw_string(font, Vector2(rx + 14, ry + 13),
-				"⚓ %s" % w.type_label().to_upper(),
+				"- %s" % w.type_label().to_upper(),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_WARN)
 			var rs_w: float = font.get_string_size("RESERVE",
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
@@ -741,7 +741,7 @@ func _draw_upgrade_delta_row(font: Font, x: float, y: float, zidx: int,
 	draw_string(font, Vector2(x + 4, y + 14), label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
 	# A → B centred; +Δ is the hero, right-aligned in C_ACCENT.
-	var ab := "%s → %s" % [cur_str, nxt_str]
+	var ab := "%s -> %s" % [cur_str, nxt_str]
 	var ab_w: float = font.get_string_size(ab, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 	draw_string(font, Vector2(x + (RIGHT_W - 16) * 0.5 - ab_w * 0.5, y + 14), ab,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_TEXT)
@@ -1061,7 +1061,7 @@ func _draw_bottom_bar(font: Font) -> void:
 	_btn_back = Rect2(24, by + 8, 160, 40)
 	draw_rect(_btn_back, C_BTN_HOV if _back_hover else C_BTN_IDLE)
 	draw_rect(_btn_back, C_BTN_BDR, false, 1.0)
-	draw_string(font, Vector2(54, by + 33), "◄ BACK",
+	draw_string(font, Vector2(54, by + 33), "< BACK",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_BTN_TXT)
 
 	# LAUNCH button (only active when ≥ 1 wing deployed)
@@ -1350,7 +1350,7 @@ func _build_refit_items() -> Array:
 		if w.craft_count < w.max_craft:
 			items.append({
 				"kind": CampaignCmds.REFIT_REFILL, "wing_idx": i,
-				"label": "[%s] Refill %d→%d craft" % [
+				"label": "[%s] Refill %d->%d craft" % [
 					w.type_label(), w.craft_count, w.max_craft],
 				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_REFILL),
 			})
@@ -1359,7 +1359,7 @@ func _build_refit_items() -> Array:
 			var to_lbl: String = "Current" if w.model_variant == 1 else "Outdated"
 			items.append({
 				"kind": CampaignCmds.REFIT_MODEL, "wing_idx": i,
-				"label": "[%s] Model: %s → %s" % [
+				"label": "[%s] Model: %s -> %s" % [
 					w.type_label(), w.model_label(), to_lbl],
 				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_MODEL),
 			})
@@ -1745,7 +1745,7 @@ func _draw_armory(font: Font) -> void:
 		if sel:
 			draw_string(font,
 				Vector2(slot_r.position.x + slot_r.size.x - 16, slot_r.position.y + 22),
-				"▸", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
+				">", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
 		_armory_slot_rects.append({"rect": slot_r, "slot_idx": i})
 		slot_y += SLOT_RH
 

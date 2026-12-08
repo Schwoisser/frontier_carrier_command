@@ -165,7 +165,7 @@ func _draw_left(font: Font, y: float) -> void:
 	var st: int = _data.get("supply_tier", 1)
 	var st_bef: int = _data.get("supply_tier_before", 1)
 	var st_col := C_ACCENT if st >= st_bef else C_DANGER
-	var st_str := "T%d" % st if st == st_bef else "T%d → T%d" % [st_bef, st]
+	var st_str := "T%d" % st if st == st_bef else "T%d -> T%d" % [st_bef, st]
 	var won: bool = str(_data.get("outcome", "")) == "success"
 	var primary: String = "DESTROYED" if won else "SURVIVED"
 	var primary_col := C_ACCENT if won else C_DANGER
@@ -313,7 +313,7 @@ func _draw_left(font: Font, y: float) -> void:
 			var from_x := arrow_x - 12.0 - from_w
 			_draw_pill(font, from_x, pill_y, from_w, pill_h, from_lbl, from_col)
 			draw_string(font, Vector2(arrow_x, wy + 15),
-				"▸", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
+				">", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
 			_draw_pill(font, to_x, pill_y, to_w, pill_h, to_lbl, to_col)
 			wy += row_h
 
@@ -345,7 +345,7 @@ func _draw_continue(font: Font) -> void:
 		"CARRIER HULL %.0f%% — %s" % [hull_pct * 100.0, hull_tag],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, hull_col)
 	draw_string(font, Vector2(20, fy + 40),
-		"▸ REPAIR AT DRYDOCK (FRIENDLY BASE) BEFORE THE NEXT STRIKE",
+		"> REPAIR AT DRYDOCK (FRIENDLY BASE) BEFORE THE NEXT STRIKE",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_INTEL)
 
 	# Continue / resume button — stays in the live sector (no scene swap).
