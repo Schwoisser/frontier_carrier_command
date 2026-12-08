@@ -3008,825 +3008,106 @@ func _gunship_protectee(gunship: TUnit) -> TUnit:
 # ---------------------------------------------------------------------------
 # Spawn
 # ---------------------------------------------------------------------------
+# Moved to scripts/ui/tactical/TacticalSpawner.gd. Kept here: state declarations
+# and forwarders for callers outside the helper (tests, other scripts).
+
+const TacticalSpawnerScript = preload("res://scripts/ui/tactical/TacticalSpawner.gd")
+const SectorLifecycleScript = preload("res://scripts/ui/tactical/SectorLifecycle.gd")
+const TacticalFactionsScript = preload("res://scripts/ui/tactical/TacticalFactions.gd")
+const WingFlightsScript = preload("res://scripts/ui/tactical/WingFlights.gd")
+const TacticalMissionSpawnsScript = preload("res://scripts/ui/tactical/TacticalMissionSpawns.gd")
+var _spawner: TacticalSpawnerScript = TacticalSpawnerScript.new(self)
+var _sector_lifecycle: SectorLifecycleScript = SectorLifecycleScript.new(self)
+var _factions: TacticalFactionsScript = TacticalFactionsScript.new(self)
+var _wing_flights: WingFlightsScript = WingFlightsScript.new(self)
+var _mission_spawns: TacticalMissionSpawnsScript = TacticalMissionSpawnsScript.new(self)
+
 
 func _spawn_all() -> void:
-	# Co-located campaign battle (M3): if the current sector holds another
-	# commander alongside the local human, the StrategicConductor hands back a
-	# BattleSpec. Must run before _resolve_local_team, which reads the roster.
-	# No-op in single-commander play and in a networked match.
-	_maybe_begin_co_located_battle()
-	# Resolve which SIDE the local player is on before anything spawns — fog,
-	# colours and the HUD all read it, and the local carrier's own team comes
-	# from it. Single-player (and any team-0 peer) stays 0. (Agent #5.)
-	_local_team = _resolve_local_team()
-	if _mp_skirmish():
-		# Multiplayer skirmish: spawn EVERY player's fleet in ROSTER ORDER — the same
-		# order on every client. This is load-bearing, not tidiness: unit ids are
-		# handed out by spawn order, and commands address units by id. Spawning
-		# "mine first, then the others" (the obvious shape) gives the host and the
-		# client different id assignments, so the state hash diverges on tick 0
-		# and every command lands on a different unit. Caught by the two-client
-		# smoke test (tests/tools/MpMatchTest.gd).
-		_spawn_match_fleets()
-	elif _battle_roster != null:
-		_spawn_battle_fleets()
-	else:
-		# Persistent entities — minted once on first boot; guarded against re-mint
-		# so a sector reload keeps the same carrier + wings.
-		_spawn_carrier()
-		_spawn_wings()
-	# Transient battlefield — rebuilt on every sector load.
-	_spawn_sector_contents()
+	_spawner._spawn_all()
 
 
-# The per-sector transient battlefield: jump points, hazards, starfield, and the
-# enemy / objective spawn. Called on first boot (via _spawn_all) and on every
-# sector reload (via _load_sector) — never spawns the persistent carrier / wings.
 func _spawn_sector_contents() -> void:
-	# Campaign-only furniture. A networked SKIRMISH is a single tactical battle
-	# on one map (spec §8): there is nowhere to travel to, no friendly base to
-	# dock at, and no ambient stealth encounter to seed, so the travel jump
-	# points must not exist in the first place. A networked CAMPAIGN match keeps
-	# all of it, exactly like single-player (§11.7 WP4).
-	if not _mp_skirmish():
-		_setup_jump_points()
-		_setup_travel_jps()
-		_spawn_friendly_base()
-	_spawn_hazards()
-	_generate_starfield()
-	_encounter_timer = 180.0
-
-	# Multiplayer skirmish: the match IS the battlefield (spec §8 — v1 networked
-	# play is a tactical skirmish, not a shared persistent campaign). The
-	# campaign's ambient war garrison is suppressed entirely; in co-op the AI
-	# fleet is built instead, and in PvP the only hulls on the map are the
-	# players'. (Agent #5 / #7.) A campaign match falls through to the ambient
-	# garrison + mission spawn below, like single-player.
-	if _mp_skirmish():
-		if NetManager.is_coop():
-			_spawn_coop_ai_fleet()
-		return
-
-	# Ambient war presence (Part 4): paint the live sector garrison from the
-	# sector's enemy_fleet / friendly_fleet dicts BEFORE the mission match.
-	# Mission types that mint their own complete composition return AMBIENT_NONE
-	# from _sector_spawn_policy, so nothing double-spawns.
-	var policy: int = _sector_spawn_policy(_current_sector_idx)
-	if policy != AMBIENT_NONE:
-		_spawn_sector_fleets(_current_sector_idx, policy)
-
-	# With no active mission, the ambient garrison IS the battlefield — there is
-	# no objective spawn to run. (The Part 1/Part 3 designation handoff sets
-	# _mission when the player arrives at a designated target.)
-	if _mission == null:
-		return
-
-	var fleet := _mission.enemy_fleet_snapshot
-	var mtype: MissionData.MissionType = _mission.mission_type
-
-	match mtype:
-		MissionData.MissionType.STRIKE, MissionData.MissionType.CARRIER_STRIKE:
-			_spawn_enemy_fleet(fleet)
-		MissionData.MissionType.INTERCEPT:
-			_spawn_intercept(fleet)
-		MissionData.MissionType.SWEEP:
-			_spawn_sweep(fleet)
-		MissionData.MissionType.DEFEND:
-			_spawn_defend()
-		MissionData.MissionType.RECON:
-			_spawn_recon(fleet)
-		MissionData.MissionType.ESCORT:
-			_spawn_escort(false)
-		MissionData.MissionType.ESCORT_RESUPPLY:
-			_spawn_escort(true)
-		MissionData.MissionType.BATTLE:
-			_spawn_battle()
-		MissionData.MissionType.RELIEVE:
-			_spawn_relieve()
-		MissionData.MissionType.LOGISTIC_STRIKE:
-			_spawn_logistic_strike(fleet)
-		_:
-			_spawn_enemy_fleet(fleet)
+	_spawner._spawn_sector_contents()
 
 
-# ---------------------------------------------------------------------------
-# Ambient war presence (Part 4)
-# ---------------------------------------------------------------------------
-
-# Decide how the carrier's current sector should paint its standing garrison.
-# Mission types that already mint a complete composition (BATTLE / RELIEVE /
-# SWEEP / INTERCEPT / LOGISTIC_STRIKE / RECON / DEFEND) return AMBIENT_NONE so
-# the ambient pass doesn't double-spawn on top of the scripted mission set.
-# Otherwise the policy keys off the sector's control state: contested sectors
-# show both garrisons (AMBIENT_FULL), enemy-held sectors show the enemy garrison,
-# friendly-held sectors show the allied garrison.
-func _sector_spawn_policy(sector_idx: int) -> int:
-	if sector_idx < 0 or sector_idx >= WarStateManager.sectors.size():
-		return AMBIENT_NONE
-	# A designated/active mission that builds its own fleet owns the spawn.
-	if _mission != null:
-		match _mission.mission_type:
-			MissionData.MissionType.BATTLE, \
-			MissionData.MissionType.RELIEVE, \
-			MissionData.MissionType.SWEEP, \
-			MissionData.MissionType.INTERCEPT, \
-			MissionData.MissionType.LOGISTIC_STRIKE, \
-			MissionData.MissionType.RECON, \
-			MissionData.MissionType.DEFEND:
-				return AMBIENT_NONE
-	var s: SectorData = WarStateManager.sectors[sector_idx]
-	match s.control:
-		SectorData.SectorControl.CONTESTED:
-			return AMBIENT_FULL
-		SectorData.SectorControl.ENEMY:
-			return AMBIENT_ENEMY_ONLY
-		SectorData.SectorControl.FRIENDLY:
-			return AMBIENT_FRIENDLY_ONLY
-		_:
-			return AMBIENT_NONE
-
-
-# Paint a sector's standing garrison onto the tactical map from its SectorData
-# fleet dicts. Reads enemy_fleet / friendly_fleet, caps each side at
-# SECTOR_FLEET_CAP, and lays them via the shared _lay_fleet_line primitive
-# (enemy on the right anchor, friendly NPC on the left). Aggression by control:
-#   FRIENDLY  — allied garrison quiet/defensive (patrol; enemies absent)
-#   CONTESTED — both sides aggressive (the front is live)
-#   ENEMY     — enemy garrison defensive (patrol; allies absent)
-# Ambient spawns set NO is_primary_target — there is no objective here, just the
-# living war. RNG is seeded from hash(sector_idx) for replay stability.
 func _spawn_sector_fleets(sector_idx: int, policy: int) -> void:
-	if sector_idx < 0 or sector_idx >= WarStateManager.sectors.size():
-		return
-	var s: SectorData = WarStateManager.sectors[sector_idx]
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(sector_idx)
-
-	# Enemy garrison — right anchor, same column geometry as _spawn_enemy_fleet.
-	if policy == AMBIENT_FULL or policy == AMBIENT_ENEMY_ONLY:
-		var efleet: Dictionary = _cap_sector_fleet(s.enemy_fleet)
-		var ex := WORLD_W - 1700.0
-		var ey := WORLD_H * 0.5
-		var enemies := _lay_fleet_line(efleet, "enemy", [
-			["carriers",         ex + 150.0, ey, 200.0],
-			["support_carriers", ex +  75.0, ey, 200.0],
-			["cruisers",         ex,         ey, 200.0],
-			["destroyers",       ex - 300.0, ey, 200.0],
-			["frigates",         ex - 550.0, ey, 200.0],
-		], rng)
-		# Contested = the enemy garrison presses; enemy-held = it patrols (the
-		# default ai_state from _new_enemy), defending the sector.
-		if policy == AMBIENT_FULL:
-			for u: TUnit in enemies:
-				_make_aggressive(u)
-
-	# Friendly NPC garrison — left anchor, mirror geometry of the BATTLE line.
-	if policy == AMBIENT_FULL or policy == AMBIENT_FRIENDLY_ONLY:
-		var ffleet: Dictionary = _cap_sector_fleet(s.friendly_fleet)
-		var fx := 5380.0
-		var fy := WORLD_H * 0.5
-		var allies := _lay_fleet_line(ffleet, "friendly", [
-			["carriers",         fx - 150.0, fy, 200.0],
-			["support_carriers", fx -  75.0, fy, 200.0],
-			["cruisers",         fx,         fy, 200.0],
-			["destroyers",       fx + 250.0, fy, 200.0],
-			["frigates",         fx + 500.0, fy, 200.0],
-		], rng)
-		# Friendly-held = the allied garrison holds quiet/defensive (patrol);
-		# contested = it engages. _new_npc_friendly defaults to advance/aggressive,
-		# so quiet down the friendly-only case explicitly.
-		if policy == AMBIENT_FRIENDLY_ONLY:
-			for u: TUnit in allies:
-				u.ai_state = "patrol"
-				u.is_aggressive = false
+	_spawner._spawn_sector_fleets(sector_idx, policy)
 
 
 # ---------------------------------------------------------------------------
 # Persistent-hub sector load / unload lifecycle (Part 1)
 # ---------------------------------------------------------------------------
+# Moved to scripts/ui/tactical/SectorLifecycle.gd. Kept here: state declarations
+# and forwarders for callers outside the helper (tests, other scripts).
 
-# Travel to an adjacent sector. Pauses the sim, settles + advances the war for
-# the sector being left, tears down the transient battlefield (keeping the
-# carrier + wings), loads the destination sector's contents, and repositions
-# the carrier at the arrival anchor. War repair is NOT performed here (drydock
-# only). The reciprocal-arrival geometry and jump FX are refined by Part 2/10.
-# `pid` is the travelling commander (-1 = the local one); the in-place swap is
-# taken for whichever commander is alone in the sector (§11.4), so position,
-# camera and selection follow that owner rather than "the local player".
+
 func _load_sector(dest_idx: int, pid: int = -1) -> void:
-	if dest_idx < 0 or dest_idx >= WarStateManager.sectors.size():
-		return
-	var tpid: int = GameManager.local_peer_id if pid < 0 else pid
-	var is_local: bool = tpid == GameManager.local_peer_id
-	var tcid: int = _commander_carrier_id(tpid)
-	if not (tcid in _units):
-		return
-	_paused = true
-
-	# Capture the origin sector before it's overwritten — the destination places
-	# the carrier at the jump point pointing back here (reciprocal arrival).
-	var origin_idx: int = _current_sector_idx
-
-	# Part 4 kill-boundary: kills now STREAM during play (_flush_pending_kills via
-	# _war_flush_timer in _sim_step), so the departing sector has already been decremented as
-	# capitals died. Flush any residual un-flushed deltas here, then advance the
-	# war with EMPTY kill dicts — re-passing the cumulative _enemy/_friendly_killed
-	# tallies would double-subtract already-streamed kills.
-	_flush_pending_kills()
-	if is_local:
-		GameManager.tick_war_for_jump(dest_idx, _current_sector_idx, {}, {})
-	else:
-		GameManager.player(tpid).current_sector_idx = dest_idx
-
-	_unload_sector()
-	_reset_kill_ledgers()
-
-	_current_sector_idx = dest_idx
-
-	# Arrival handoff (Part 3): if a commander here designated this sector,
-	# adopt that mission (per-commander rule, _adopt_designated_mission) and
-	# clear ITS OWNER's designation so it can't re-trigger on a future pass.
-	# Otherwise the destination has no objective — the ambient sector garrison
-	# (Part 4) is the battlefield.
-	_mission = null
-	_mission_owner = -1
-	if _adopt_designated_mission(dest_idx):
-		GameManager.clear_designation_for(_mission_owner)
-	# Mechanism A: a fresh sector starts "cold" — contact-gated schedules wait
-	# for the carrier/wings to reach the engagement.
-	_mission_engaged_time = -1.0
-	_relieve_relief_reached = false
-	_intercept_forward_kills = 0
-	_retreated = false   # jump-abandon may have set it; clear for the new sector
-	_ai_tuning = _enemy_ai_tuning(_enemy_tuning_tier())
-
-	_spawn_sector_contents()
-
-	# Arrive at the reciprocal jump point (see _reciprocal_arrival), then
-	# reposition the carrier + re-form its airborne wings around it.
-	var arrival: Array = _reciprocal_arrival(origin_idx)
-	_reset_commander_for_arrival(tpid, arrival[0], arrival[1])
-
-	var tcarrier: TUnit = _units.get(tcid) as TUnit
-	if is_local and tcarrier != null:
-		cam_pos = tcarrier.position
-	# Arrival FX — world-anchored hyperspace burst at the drop-in point. Replaces
-	# the legacy thin jump-in flash; the richer burst reads as a real jump.
-	if tcarrier != null:
-		spawn_jump_fx(tcarrier.position, "arrival")
-	_mission_state = "active"
-	_mission_time = 0.0
-	# The destination may already hold another commander's carrier.
-	_sync_co_located_battle()
-	# Re-select first airborne wing.
-	if is_local:
-		_selected_id = -1
-		for u: TUnit in _units.values():
-			if u.is_wing and _is_local_unit(u) and not u.docked:
-				_selected_id = u.id
-				break
-	_paused = false
-	queue_redraw()
+	_sector_lifecycle._load_sector(dest_idx, pid)
 
 
-# Arrival anchor for a carrier that jumped in from `origin_idx`: the reciprocal
-# jump point — this sector's travel JP whose neighbor_idx points back at the
-# sector just left — offset ~250 px inward so the carrier doesn't immediately
-# re-trigger _carrier_on_travel_jp, facing into the sector. Falls back to the
-# friendly-edge anchor when no reciprocal exists. Pure function of the sector
-# layout, so identical on every client. Returns [pos: Vector2, facing: float].
 func _reciprocal_arrival(origin_idx: int) -> Array:
-	var arrival := Vector2(1415.0, WORLD_H * 0.5)
-	var arrival_facing := 0.0
-	var center := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
-	for jp in _travel_jps:
-		if int(jp["neighbor_idx"]) == origin_idx:
-			var jp_pos: Vector2 = jp["pos"]
-			var inward: Vector2 = (center - jp_pos)
-			if inward.length() > 1.0:
-				inward = inward.normalized()
-			else:
-				inward = Vector2.RIGHT
-			arrival = jp_pos + inward * 250.0
-			# Face into the sector (away from the edge we arrived through).
-			arrival_facing = inward.angle()
-			break
-	return [arrival, arrival_facing]
+	return _sector_lifecycle._reciprocal_arrival(origin_idx)
 
 
-# Single tuning site for the jump fuel debit, charged to the travelling
-# commander: GameManager's flat fields for the local one (mirrored into the
-# registry when there is one), its PlayerState for anyone else.
-func _apply_jump_cost(pid: int = GameManager.local_peer_id) -> void:
-	var target: Object = CampaignCmds.commander(pid)
-	if target == GameManager:
-		GameManager.consume_resources(JUMP_FUEL_COST, 0.0, 0.0, 0.0)
-		CampaignCmds.sync_local(GameManager)
-	elif target != null:
-		target.fuel = maxf(0.0, float(target.fuel) - JUMP_FUEL_COST)
-
-
-# Inter-sector travel (Part 2), local entry point. Guards (valid neighbour,
-# carrier alive, no jump in flight, enough fuel) and submits a TRAVEL_JUMP
-# command; _apply_command re-validates it against synchronized state and the
-# sector driver runs the move (SectorSimDriver._travel, §11.4). In
-# single-player the command applies on the spot and the lone commander takes
-# the in-place swap below, so the jump lands on the click exactly as before.
 func _begin_jump(neighbor_idx: int) -> void:
-	if _jumping:
-		return
-	if neighbor_idx < 0 or neighbor_idx >= WarStateManager.sectors.size():
-		return
-	if not (_carrier_id in _units) or _units[_carrier_id].hull <= 0.0:
-		return
-	# Travel is allowed while the mission is active OR resolved (post-debrief
-	# navigation); the brief success/failure banner window blocks it.
-	if not _can_navigate():
-		return
-	if GameManager.fuel < JUMP_FUEL_COST:
-		return
-	submit_command(CommandDataScript.travel_jump(_carrier_id, neighbor_idx))
+	_sector_lifecycle._begin_jump(neighbor_idx)
 
 
-# TRAVEL_JUMP validation, on the tick the command executes and against
-# synchronized state only: a live commander carrier, an adjacent destination,
-# navigation allowed here, and the OWNER's fuel. The move itself is queued on
-# the driver, which runs it after every sector has stepped this tick.
 func _apply_travel_jump(carrier: TUnit, dest: int) -> void:
-	if not carrier.is_carrier or carrier.ai_controlled or carrier.hull <= 0.0:
-		return
-	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
-		return
-	var here: SectorData = WarStateManager.sectors[_current_sector_idx]
-	if not here.adjacent_indices.has(dest):
-		return
-	if not _can_navigate():
-		return
-	var pid: int = carrier.owner_peer_id
-	var cmdr: Object = CampaignCmds.commander(pid)
-	if cmdr == null or float(cmdr.fuel) < JUMP_FUEL_COST:
-		return
-	_get_driver().queue_travel(self, pid, dest)
+	_sector_lifecycle._apply_travel_jump(carrier, dest)
 
 
-# The in-place swap (the pre-§11.4 _begin_jump body): commander `pid` is the
-# only human in this sector and nobody is live at `neighbor_idx`, so this
-# instance unloads and reloads as the destination. Any bot commanders sharing
-# the sector are settled and dropped first — they stay behind on the strategic
-# layer. Called by SectorSimDriver._travel.
 func _travel_in_place(pid: int, neighbor_idx: int) -> void:
-	_abandon_mission_on_departure(pid)
-
-	_jumping = true
-	_apply_jump_cost(pid)
-	# Departure FX at the carrier's current position before the sector unloads.
-	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
-	if c != null:
-		spawn_jump_fx(c.position, "departure")
-	WarStateManager.pending_jump_from = _current_sector_idx
-	WarStateManager.pending_jump_to = neighbor_idx
-	_release_other_commanders(pid)
-	_load_sector(neighbor_idx, pid)
-	_jumping = false
+	_sector_lifecycle._travel_in_place(pid, neighbor_idx)
 
 
-# Tear down the transient battlefield: free every non-persistent unit (keeping
-# the player carrier + player wings), clear projectiles / fog / hazards, and
-# zero every objective tracker (all hold freed unit ids — a stale id would crash
-# _check_mission). The persistent carrier + wings stay in _units.
-func _unload_sector() -> void:
-	var keep: Dictionary = {}
-	for id in _units:
-		var u: TUnit = _units[id]
-		# Persistent entities = every HUMAN-commanded carrier / wing, on either
-		# side (Agent #5). Single-player: exactly the team-0 player fleet.
-		if not u.ai_controlled and (u.is_carrier or u.is_wing):
-			keep[id] = u
-	_units = keep
-	# Rebuild the wing index from survivors.
-	_wing_index.clear()
-	for u: TUnit in _units.values():
-		if u.is_wing:
-			_register_wing_craft(u)
-	# Transient visual / projectile lists — a shot must not cross sectors.
-	_projectiles.clear()
-	_proj_next_id = 0    # restart the deterministic projectile-id stream per sector
-	_tracers.clear()
-	_flashes.clear()
-	_explosions.clear()
-	_shield_seen.clear()
-	_shield_hit_at.clear()
-	_jump_flashes.clear()
-	_jump_fx.clear()          # hyperspace bursts — must not linger into the next sector
-	_pings.clear()
-	# War-tick feedback chips are mission-only; don't leak onto the next sector's HUD.
-	_wartick_chips.clear()
-	_wartick_pending_flips.clear()
-	# Fog of war is per-sector.
-	_last_known_by_team = {0: {}, 1: {}}
-	_visible_enemy_ids.clear()
-	_scout_seen_capitals.clear()
-	# Hazards are per-sector.
-	_hazards.clear()
-	_asteroid_hazards.clear()
-	# Objective trackers — all reference now-freed unit ids.
-	_station_id = -1
-	_escort_id = -1
-	_escort_dest = Vector2.ZERO
-	_wave_data.clear()
-	_wave_num = 0
-	_wave_timer = 0.0
-	_all_waves_spawned = false
-	_depot_ids.clear()
-	_depot_initial_count = 0
-	_command_target_id = -1
-	_logistic_transport_ids.clear()
-	_logistic_initial_count = 0
-	_logistic_escaped = 0
-	_logistic_jump_out = Vector2.ZERO
-	_resupply_transport_ids.clear()
-	_resupply_delivered = 0
-	_resupply_lost = 0
-	_intercept_initial = 0
-	_intercept_escaped = 0
-	_intercept_border_sector = -1
-	_intercept_outcome_tier = -1
-	_scan_nodes.clear()
-	_scan_done = false
-	_jump_points.clear()
-	_travel_jps.clear()
-	_carrier_strike_reinforce_idx = 0
-	_encounter_timer = 0.0
-	_primary_id = -1
-	_inspect_id = -1
-	_resupply_runs.clear()
-
-
-# Zero the per-mission kill ledgers for a fresh sector. Called after the jump
-# war tick has consumed the departing sector's tallies.
-func _reset_kill_ledgers() -> void:
-	for k in _enemy_killed_by_class:
-		_enemy_killed_by_class[k] = 0
-	for k in _friendly_killed_by_class:
-		_friendly_killed_by_class[k] = 0
-	# Drop any un-flushed streaming deltas too — the kills they represent were
-	# already settled at the jump boundary (see _load_sector).
-	_pending_war_kills.clear()
-	_pending_war_losses.clear()
-	_war_flush_timer = 0.0
-
-
-# Per-mission flip policy (Mechanism B). True for missions where letting the
-# actively-fought sector flip mid-fight makes the debrief banner disagree with
-# the persisted control state. For these, casualties still stream to the roster
-# but the flip eval is deferred to resolution / abandon (see _settle_occupied_flip).
-# SWEEP / INTERCEPT deliberately KEEP mid-fight flips (screen-clearing softens
-# the sector on-theme) and are surfaced via the war-tick chip stack.
 func _flip_suppressed_for_mission() -> bool:
-	if _mission == null or _mission_state != "active":
-		return false
-	match _mission.mission_type:
-		MissionData.MissionType.DEFEND, \
-		MissionData.MissionType.RELIEVE, \
-		MissionData.MissionType.BATTLE, \
-		MissionData.MissionType.STRIKE, \
-		MissionData.MissionType.CARRIER_STRIKE:
-			return true
-		_:
-			return false
+	return _sector_lifecycle._flip_suppressed_for_mission()
 
 
-# Settle the occupied sector's control once, after a flip-suppressed mission
-# resolves or is abandoned. Drains any pending ledger (loss-applying, no flip)
-# then runs a single flip eval from the final rosters, so abandonment correctly
-# surrenders the sector and a win correctly holds it.
 func _settle_occupied_flip() -> void:
-	if _current_sector_idx < 0:
-		return
-	if not _pending_war_kills.is_empty():
-		WarStateManager.apply_mission_kills(_current_sector_idx, _pending_war_kills, false)
-		_pending_war_kills.clear()
-	if not _pending_war_losses.is_empty():
-		WarStateManager.apply_friendly_losses(_current_sector_idx, _pending_war_losses, false)
-		_pending_war_losses.clear()
-	WarStateManager.evaluate_flip_now(_current_sector_idx)
+	_sector_lifecycle._settle_occupied_flip()
 
 
-# Flush the streaming war-feedback ledgers to the CURRENT sector (Part 4,
-# decision #2). Applies the un-flushed capital deaths to enemy_fleet /
-# friendly_fleet directly. For non-suppressed missions each call runs
-# WarStateManager._evaluate_flip, so the occupied sector can thin and flip
-# mid-fight (SWEEP / INTERCEPT / ambient). Flip-suppressed missions record the
-# roster change but defer the flip to _settle_occupied_flip. Clears pending after.
 func _flush_pending_kills() -> void:
-	if _current_sector_idx < 0:
-		_pending_war_kills.clear()
-		_pending_war_losses.clear()
-		return
-	var do_flip := not _flip_suppressed_for_mission()
-	if not _pending_war_kills.is_empty():
-		WarStateManager.apply_mission_kills(_current_sector_idx, _pending_war_kills, do_flip)
-		_pending_war_kills.clear()
-	if not _pending_war_losses.is_empty():
-		WarStateManager.apply_friendly_losses(_current_sector_idx, _pending_war_losses, do_flip)
-		_pending_war_losses.clear()
+	_sector_lifecycle._flush_pending_kills()
 
 
-# Reposition the persistent carrier at the arrival anchor and re-form airborne
-# wings around it. Docked wings stay docked (preserve dock_timer). Clears
-# combat momentum + AI engagement state so no stale enemy id is carried over.
 func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
-	_reset_commander_for_arrival(GameManager.local_peer_id, pos, facing)
-
-
-# _reset_carrier_for_arrival for any commander: keyed on the owner, never on
-# "local", so every client re-forms a travelling fleet identically.
-func _reset_commander_for_arrival(pid: int, pos: Vector2, facing: float) -> void:
-	var cid: int = _commander_carrier_id(pid)
-	if not (cid in _units):
-		return
-	var carrier: TUnit = _units[cid]
-	carrier.position = pos
-	carrier.facing = facing
-	carrier.velocity = Vector2.ZERO
-	carrier.waypoints.clear()
-	# Re-form airborne wings around the carrier; clear engagement state.
-	var slot := 0
-	for u: TUnit in _units.values():
-		if not (u.is_wing and not u.ai_controlled and u.owner_peer_id == pid):
-			continue
-		u.velocity = Vector2.ZERO
-		u.order = WingOrder.ESCORT
-		u.strike_target_id = -1
-		u.target_id = -1
-		u.ai_state = "patrol"
-		u.patrol_center = carrier.position
-		if u.docked:
-			continue  # stays in the bay; dock_timer preserved
-		var foff: Vector2 = _formation_offset(u.craft_idx)
-		var slot_y: float = (float(slot % 6) - 3.0) * 70.0
-		# Deterministic re-form scatter (Agent #5) — was a bare randf_range, so
-		# every client re-formed its fleet differently after a sector load.
-		var rf_j: float = SimRand.randf_range_key(
-			SimRand.mix([_SALT_SPAWN_SCATTER, _sector_seed(), u.id]), -80.0, -20.0)
-		var rf_behind: float = rf_j if carrier.team == 0 else -rf_j
-		u.position = carrier.position + Vector2(rf_behind + foff.x, slot_y + foff.y)
-		u.facing = carrier.facing
-		slot += 1
-
-
-# ---------------------------------------------------------------------------
-# Sector transitions (§11.4, work package 2)
-# ---------------------------------------------------------------------------
-# The per-instance half of SectorSimDriver._travel. Runs on every client on the
-# same tick and reads synchronized state only (owners, _carrier_ids, the
-# commander registry, sector layout) — never the local player, camera or
-# selection, except in focus_local_carrier, which is view-only.
-
-# Carrier id of commander `pid` on this map: its _carrier_ids entry, falling back
-# to _carrier_id for the local commander (a standalone run with no entry).
-func _commander_carrier_id(pid: int) -> int:
-	var fallback: int = _carrier_id if pid == GameManager.local_peer_id else -1
-	return int(_carrier_ids.get(pid, fallback))
-
-
-# Human commander? Plain single-player has no registry entry for its (human)
-# local player, so an unregistered owner counts as human.
-func _is_human_owner(pid: int) -> bool:
-	if GameManager.players.has(pid):
-		return not bool(GameManager.player(pid).is_bot)
-	return true
+	_sector_lifecycle._reset_carrier_for_arrival(pos, facing)
 
 
 func has_live_commander(pid: int) -> bool:
-	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
-	return c != null and c.hull > 0.0
+	return _sector_lifecycle.has_live_commander(pid)
 
 
-# Does a human other than `exclude_pid` hold a carrier here? A wrecked
-# commander carrier counts — it stays in the sector until the mission flow
-# moves it, and its sector must not be torn down under it.
 func has_other_human(exclude_pid: int) -> bool:
-	for oid: int in _carrier_ids:
-		if oid != exclude_pid and _is_human_owner(oid):
-			return true
-	return false
+	return _sector_lifecycle.has_other_human(exclude_pid)
 
 
 func has_human_commander() -> bool:
-	for oid: int in _carrier_ids:
-		if _is_human_owner(oid):
-			return true
-	return false
+	return _sector_lifecycle.has_human_commander()
 
 
-# Commander `pid` leaves this sector for `dest_idx` while the sector stays live
-# (another human holds it) or while the destination is already live. Pays the
-# jump, writes hull / wings / pilots back to its PlayerState, moves it on the
-# strategic map, and removes its carrier and wings. Its roster slot stays, so
-# the battle's own BattleResult skips it (_departed_owners) and a rejoin keeps
-# its wing offset.
 func depart_commander(pid: int, dest_idx: int) -> void:
-	_abandon_mission_on_departure(pid)
-	_apply_jump_cost(pid)
-	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
-	if c != null:
-		spawn_jump_fx(c.position, "departure")
-	_flush_pending_kills()
-	_write_back_commander(pid)
-	if pid == GameManager.local_peer_id:
-		GameManager.tick_war_for_jump(dest_idx, _current_sector_idx, {}, {})
-	else:
-		GameManager.player(pid).current_sector_idx = dest_idx
-	_remove_commander_units(pid)
-	if _battle_owner_ids().has(pid):
-		_departed_owners[pid] = true
+	_sector_lifecycle.depart_commander(pid, dest_idx)
 
 
-# Jumping out of a live designated-mission sector ABANDONS it, if `pid` owns
-# the mission. Shared by the in-place swap and the split path (depart_commander).
-func _abandon_mission_on_departure(pid: int) -> void:
-	# Jumping out of a live designated-mission sector ABANDONS it — the normal
-	# travel JP is the leave/withdraw affordance now (the dedicated exit jump node
-	# + RETREAT button were removed). Resolve inline, no debrief (jumping forfeits
-	# it); _load_sector resets _mission/_mission_state on arrival.
-	#   RECON  — bank whatever nodes were scanned (tiers 1/2/0; tier 3 auto-ended).
-	#   others — tactical withdrawal: 50%-kill consolation via the _retreated path.
-	# Only the mission OWNER's departure abandons it (§11.9); anyone else
-	# leaving just drops the objective with the sector unload.
-	if _mission != null and _mission_state == "active" and pid == _mission_owner_id():
-		# Capture flip-suppression before resolving (it keys off the live state),
-		# so we settle the occupied sector's deferred flip exactly as _end_mission
-		# would — the jump path bypasses _end_mission.
-		var was_flip_suppressed := _flip_suppressed_for_mission()
-		if _mission.mission_type == MissionData.MissionType.RECON:
-			_mission.outcome_tier = _nodes_done()
-			_resolve_mission_consequences()
-			_notif("RECON BANKED — %d/3 NODES" % _nodes_done(), 3.0)
-		else:
-			_retreated = true
-			_resolve_mission_consequences()
-			_notif("MISSION ABANDONED — TACTICAL WITHDRAWAL", 3.0)
-		if was_flip_suppressed:
-			_settle_occupied_flip()
-
-
-# Commander `pid` jumped in from `origin_idx` and this sector is already live:
-# join the running instance through the arrival path — roster merge (slots
-# never move), the battle starts only if both sides now field a live
-# commander, and the carrier drops in at the reciprocal jump point.
 func admit_traveler(pid: int, origin_idx: int) -> void:
-	if _carrier_ids.has(pid):
-		return
-	var spec = StrategicConductor.build_sector_spec(_current_sector_idx)
-	if spec == null:
-		return
-	var traveller = null
-	for cs in spec.commanders:
-		if int(cs.owner_id) == pid:
-			traveller = cs
-			break
-	if traveller == null:
-		return
-	_departed_owners.erase(pid)
-	var was_active: bool = _battle_active
-	_merge_battle_roster(spec, [traveller])
-	begin_battle(spec)
-	if not was_active and _battle_active:
-		# Same rule as _sync_co_located_battle: no new battle inside the brief
-		# success/failure banner window.
-		if _mission_state != "active" and _mission_state != "resolved":
-			_battle_active = false
-		else:
-			_mission_state = "active"
-			_local_carrier_lost = false
-	var arrival: Array = _reciprocal_arrival(origin_idx)
-	_spawn_battle_commander(traveller, arrival[0])
-	_reset_commander_for_arrival(pid, arrival[0], arrival[1])
-	spawn_jump_fx(arrival[0], "arrival")
-	_notif("%s JUMPED IN" % String(traveller.display_name), 4.0)
+	_sector_lifecycle.admit_traveler(pid, origin_idx)
 
 
-# The traveller in a freshly spawned instance (SectorSimDriver.spawn_instance
-# already minted every commander from the sector spec): move it to the
-# reciprocal jump point it came through.
 func place_traveler(pid: int, origin_idx: int) -> void:
-	var arrival: Array = _reciprocal_arrival(origin_idx)
-	_reset_commander_for_arrival(pid, arrival[0], arrival[1])
-	spawn_jump_fx(arrival[0], "arrival")
+	_sector_lifecycle.place_traveler(pid, origin_idx)
 
 
-# No human holds this sector any more: settle it once. Drains the streaming
-# kill ledger with one flip evaluation, writes ONE BattleResult for the
-# commanders still on the map (bots; the strategic layer takes their fight on
-# from here), and resets the battle state. The driver then frees the instance.
 func settle_and_release() -> void:
-	_settle_occupied_flip()
-	if _battle_roster != null:
-		_write_battle_result(-1)
-	_battle_roster = null
-	_battle_active = false
-	_departed_owners.clear()
+	_sector_lifecycle.settle_and_release()
 
 
-# The driver made this the visible instance (the local commander's carrier is
-# here now): point the local-carrier reads, camera and selection at it. View
-# state only.
 func focus_local_carrier() -> void:
-	var cid: int = int(_carrier_ids.get(GameManager.local_peer_id, -1))
-	if cid in _units:
-		_carrier_id = cid
-		cam_pos = (_units[cid] as TUnit).position
-	_selected_id = -1
-	for u: TUnit in _units.values():
-		if u.is_wing and _is_local_unit(u) and not u.docked:
-			_selected_id = u.id
-			break
-	queue_redraw()
-
-
-# In-place swap prelude: the traveller `pid` is the only human here, so every
-# other roster commander (bots) stays behind on the strategic layer. Settle them
-# with one BattleResult, drop their units, and reset the battle state; the
-# traveller's wings go back to roster slot 0 (no roster in the next sector until
-# a co-location sync builds one, which puts the on-map commander first).
-func _release_other_commanders(pid: int) -> void:
-	if _battle_roster == null:
-		return
-	_flush_pending_kills()
-	_departed_owners[pid] = true   # not part of this settlement — it travels on
-	_write_battle_result(-1)
-	for oid: int in _battle_owner_ids():
-		if oid != pid:
-			_remove_commander_units(oid)
-	_battle_roster = null
-	_battle_active = false
-	_departed_owners.clear()
-	for u: TUnit in _units.values():
-		if u.is_wing and not u.ai_controlled and u.owner_peer_id == pid:
-			u.wing_idx = u.roster_idx
-	_rebuild_wing_index()
-
-
-# Write commander `pid`'s live fleet back to its campaign state: carrier hull,
-# and per roster wing the craft lost, pilot KIA when every craft is down, and
-# kills / XP for the pilot. Local commander → GameManager's flat fields
-# (mirrored into the registry); anyone else → its PlayerState.
-func _write_back_commander(pid: int) -> void:
-	var target: Object = CampaignCmds.commander(pid)
-	if target == null:
-		return
-	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
-	if c != null:
-		target.carrier_hull_pct = c.hull
-	var by_wing: Dictionary = {}   # roster_idx -> [craft spawned, craft alive, kills]
-	for u: TUnit in _units.values():
-		if not u.is_wing or u.ai_controlled or u.owner_peer_id != pid or u.roster_idx < 0:
-			continue
-		var rec: Array = by_wing.get(u.roster_idx, [0, 0, 0])
-		rec[0] = int(rec[0]) + 1
-		if u.hull > 0.0:
-			rec[1] = int(rec[1]) + 1
-		rec[2] = int(rec[2]) + u.kills
-		by_wing[u.roster_idx] = rec
-	var roster: Array = target.wings
-	var ridxs: Array = by_wing.keys()
-	ridxs.sort()
-	for ridx: int in ridxs:
-		if ridx >= roster.size():
-			continue
-		var rec: Array = by_wing[ridx]
-		var spawned: int = int(rec[0])
-		var alive: int = int(rec[1])
-		var kills: int = int(rec[2])
-		# XP per kill matches _evaluate_wing_reports; no mission bonus on a jump.
-		GameManager.apply_wing_result_to(roster[ridx] as WingData, spawned - alive,
-			alive == 0, false, kills, kills * 12)
-	CampaignCmds.sync_local(target)
-
-
-# Remove commander `pid`'s carrier and wings from this map (dead hulls too).
-func _remove_commander_units(pid: int) -> void:
-	var gone: Array = []
-	for id: int in _units:
-		var u: TUnit = _units[id]
-		if u.owner_peer_id == pid and not u.ai_controlled and (u.is_carrier or u.is_wing):
-			gone.append(id)
-	for id: int in gone:
-		_units.erase(id)
-	_carrier_ids.erase(pid)
-	_rebuild_wing_index()
-	if gone.has(_selected_id):
-		_selected_id = -1
-	if gone.has(_inspect_id):
-		_inspect_id = -1
-
-
-func _rebuild_wing_index() -> void:
-	_wing_index.clear()
-	for u: TUnit in _units.values():
-		if u.is_wing:
-			_register_wing_craft(u)
+	_sector_lifecycle.focus_local_carrier()
 
 
 # ---------------------------------------------------------------------------
@@ -4108,851 +3389,87 @@ func _spawn_carrier() -> void:
 # ---------------------------------------------------------------------------
 # Multiplayer fleets (Agent #5)
 # ---------------------------------------------------------------------------
-
-# Which side is the local player on? NetManager's roster is authoritative; in
-# single-player (or before a match starts) this is 0 and nothing changes.
-func _resolve_local_team() -> int:
-	if _battle_roster != null and not _mp_skirmish():
-		for cs in _battle_roster.commanders:
-			if bool(cs.is_local_human):
-				return int(cs.team)
-		return 0
-	if not _mp_skirmish():
-		return 0
-	var t: int = NetManager.team_of(NetManager.local_peer_id)
-	return t if t >= 0 else 0
+# Moved to scripts/ui/tactical/TacticalSpawner.gd. Kept here: state declarations
+# and forwarders for callers outside the helper (tests, other scripts).
 
 
-# Is a networked match driving this view? Referenced through the autoload
-# GLOBAL rather than get_node("/root/NetManager") — the sim calls this from
-# _check_mission every tick, and the path form throws once the view is detached
-# from the tree (which the replay-determinism harness does deliberately).
 func _mp_active() -> bool:
-	return NetManager.is_active()
+	return _spawner._mp_active()
 
 
-# Networked CAMPAIGN match, root instance only (§11.2 / §11.7 WP4): every
-# client simulates every live sector, so at boot each OTHER sector holding a
-# human commander gets a hidden instance, in ascending sector order, seeded from
-# the same build_sector_spec the root booted from (_maybe_begin_co_located_battle).
-# Which sector is the root differs per client (it is the local commander's);
-# the set of live instances, and how each one booted, does not.
 func _boot_campaign_instances() -> void:
-	if _host_sector_idx >= 0 or not _mp_active() or _mp_skirmish():
-		return
-	var live: Array[int] = []
-	for ps in GameManager.commanders():
-		if bool(ps.is_bot):
-			continue
-		var sidx: int = int(ps.current_sector_idx)
-		if sidx < 0 or sidx == _current_sector_idx or live.has(sidx):
-			continue
-		live.append(sidx)
-	live.sort()
-	var drv = _get_driver()
-	for sidx: int in live:
-		drv.spawn_instance(sidx, StrategicConductor.build_sector_spec(sidx))
+	_spawner._boot_campaign_instances()
 
 
-# A networked SKIRMISH (spec §8): one map, NetManager's roster, no strategic
-# layer. Every campaign surface (travel, strategic clock, overlays, friendly
-# base, co-location, bot commanders, resupply) is gated on this, not on
-# _mp_active(), so a networked CAMPAIGN match (§11) runs them like
-# single-player. _mp_active() stays the gate for what any match must do
-# differently: non-pausing overlays, no Space pause, the MP HUD panel.
 func _mp_skirmish() -> bool:
-	return NetManager.is_active() and not NetManager.is_campaign()
+	return _spawner._mp_skirmish()
 
 
-# Peers on `team`, in roster order. Single-player returns the lone local peer so
-# the anchor maths below has one uniform code path.
-func _peers_on_team(team: int) -> Array:
-	if _battle_roster != null and not _mp_skirmish():
-		var mates: Array = []
-		for cs in _battle_roster.commanders:
-			if int(cs.team) == team:
-				mates.append(int(cs.owner_id))
-		return mates
-	if not _mp_skirmish():
-		return [GameManager.local_peer_id] if team == 0 else []
-	var out: Array = []
-	for p in NetManager.players:
-		if int(p["team"]) == team:
-			out.append(int(p["peer_id"]))
-	return out
-
-
-# Deployment anchor for one player's carrier. Team 0 deploys on the left edge
-# corridor (the single-player arrival lane, unchanged), team 1 mirrors it on the
-# right. Within a side, players are spread evenly down the Y axis so two
-# teammates don't materialise inside each other.
 func _carrier_spawn_anchor(team: int, peer_id: int) -> Vector2:
-	var ax: float = 1415.0 if team == 0 else WORLD_W - 1415.0
-	var mates: Array = _peers_on_team(team)
-	var slot: int = maxi(0, mates.find(peer_id))
-	var n: int = maxi(1, mates.size())
-	# Centre a single player exactly on the old anchor; spread a full side over
-	# the middle 60% of the map height.
-	var span: float = WORLD_H * 0.60
-	var frac: float = 0.5 if n == 1 else float(slot) / float(n - 1)
-	return Vector2(ax, WORLD_H * 0.5 + (frac - 0.5) * span)
-
-
-# Mint every player's carrier + wings, LOCAL INCLUDED, walking the roster in
-# order. One code path for all players (no "mine" special case) is what keeps
-# unit ids identical across clients — see the note in _spawn_all. Built from the
-# per-peer PlayerState rosters NetManager minted deterministically from the match
-# seed, so nothing crosses the wire. Guarded against re-mint so a sector reload
-# keeps the same hulls.
-func _spawn_match_fleets() -> void:
-	if not _mp_skirmish():
-		return
-	for p in NetManager.players:
-		var pid := int(p["peer_id"])
-		if _carrier_ids.has(pid) and _units.has(_carrier_ids[pid]) \
-				and (_units[_carrier_ids[pid]] as TUnit).hull > 0.0:
-			continue
-		var ps: PlayerState = GameManager.player(pid)
-		var carrier := _spawn_match_carrier(pid, int(p["team"]), ps)
-		_spawn_match_wings(pid, int(p["team"]), ps, carrier)
-		if pid == GameManager.local_peer_id:
-			_carrier_id = carrier.id
+	return _spawner._carrier_spawn_anchor(team, peer_id)
 
 
 func _spawn_match_carrier(pid: int, team: int, ps: PlayerState) -> TUnit:
-	var u := TUnit.new()
-	u.id = _next_id; _next_id += 1
-	u.team = team
-	_stamp_faction(u, int(ps.faction))
-	u.owner_peer_id = pid
-	u.ai_controlled = false
-	u.unit_type = "carrier"
-	u.is_carrier = true
-	u.position = _carrier_spawn_anchor(team, pid)
-	u.facing = 0.0 if team == 0 else PI
-	u.hull = ps.carrier_hull_pct
-	u.speed = 28.0
-	u.accel = 18.0
-	u.turn_rate = 0.32
-	var c_stats: Dictionary = GameManager.CARRIER_STATS[ps.carrier_class]
-	u.attack_power = float(c_stats.get("attack", 0.45))
-	u.defense = float(c_stats.get("defense", 0.10))
-	u.attack_range = 160.0
-	u.detect_range = 200.0
-	_apply_carrier_faction_stats(u)
-	u.initial_hull = u.hull
-	u.pd_bubble_charges = 1
-	_populate_weapons(u)
-	_units[u.id] = u
-	_faction_spawned(u)
-	_carrier_ids[pid] = u.id
-	return u
+	return _spawner._spawn_match_carrier(pid, team, ps)
 
 
-# Match wings reuse _spawn_player_craft verbatim — the only difference is which
-# roster they come from and which carrier/team/peer they are stamped with, so
-# every airframe stat, mod, perk and ordnance path stays shared with the
-# single-player fleet (no forked spawn logic to drift).
 func _spawn_match_wings(pid: int, team: int, ps: PlayerState, carrier: TUnit) -> void:
-	var deploy: Array = ps.deployed_wing_indices
-	var reserve: Array = ps.reserve_wing_indices
-	var all_indices: Array = []
-	for i: int in deploy:  all_indices.append([i, false])
-	for i: int in reserve: all_indices.append([i, true])
-	var slot := 0
-	for entry in all_indices:
-		var i: int = entry[0]
-		if i < 0 or i >= ps.wings.size():
-			continue
-		var wdata: WingData = ps.wings[i]
-		if not wdata.is_operational():
-			continue
-		var type_key: String = WingData.WingType.keys()[wdata.wing_type]
-		var stats: Array = _wing_stats(type_key, wdata.faction)
-		for ci in maxi(1, wdata.craft_count):
-			# _spawn_player_craft reads side / ownership straight off the parent
-			# carrier, so nothing needs stamping afterwards.
-			var u := _spawn_player_craft(wdata, i, type_key, stats, ci, slot,
-				all_indices.size(), carrier, bool(entry[1]))
-			_units[u.id] = u
-			_register_wing_craft(u)
-		slot += 1
+	_spawner._spawn_match_wings(pid, team, ps, carrier)
 
 
-# ---------------------------------------------------------------------------
-# Co-located campaign battle (multi-commander campaign — M2/M3)
-# ---------------------------------------------------------------------------
-
-# Owner ids of the active BattleSpec's commanders, in spec order. Spec order is
-# identical on every client (the conductor builds it from the synchronized
-# commander registry), so it doubles as the spawn order and wing-offset slot.
 func _battle_owner_ids() -> Array:
-	var out: Array = []
-	if _battle_roster == null:
-		return out
-	for cs in _battle_roster.commanders:
-		out.append(int(cs.owner_id))
-	return out
+	return _spawner._battle_owner_ids()
 
 
-# Mint one carrier + wing roster per commander, reusing the multiplayer spawn
-# primitives so airframe stats, ownership stamping and wing-idx offsets have a
-# single code path. Every commander is a PlayerState in GameManager.players;
-# the local human's flat GameManager fields are pushed into theirs first so the
-# carrier spawns with the live hull / class / loadout. Guarded against re-mint
-# so a sector reload keeps the same hulls.
-func _spawn_battle_fleets() -> void:
-	GameManager.push_local_to_state()
-	var local_set := false
-	for cs in _battle_roster.commanders:
-		var pid: int = int(cs.owner_id)
-		if _carrier_ids.has(pid) and _units.has(_carrier_ids[pid]) \
-				and (_units[_carrier_ids[pid]] as TUnit).hull > 0.0:
-			if bool(cs.is_local_human):
-				_carrier_id = int(_carrier_ids[pid])
-				local_set = true
-			continue
-		var carrier := _spawn_battle_commander(cs, _carrier_spawn_anchor(int(cs.team), pid))
-		if bool(cs.is_local_human) and not local_set:
-			_carrier_id = carrier.id
-			local_set = true
-	# No local human in the roster (bot-only preview) — anchor the HUD on the
-	# first friendly-side carrier so local-anchor reads don't break.
-	if not local_set:
-		for pid: int in _peers_on_team(0):
-			if _carrier_ids.has(pid):
-				_carrier_id = int(_carrier_ids[pid])
-				break
-
-
-# Mint one commander's carrier at `at` plus its wing roster. The carrier is placed
-# BEFORE the wings so they form up around it. Shared by the first-boot spawn and
-# the mid-session arrival path so both build an identical fleet.
-func _spawn_battle_commander(cs, at: Vector2) -> TUnit:
-	var pid: int = int(cs.owner_id)
-	var ps: PlayerState = GameManager.player(pid)
-	for wd_reset: WingData in ps.wings:
-		wd_reset.mission_iron_gut_used = false
-	var carrier := _spawn_match_carrier(pid, int(cs.team), ps)
-	carrier.position = at
-	_spawn_match_wings(pid, int(cs.team), ps, carrier)
-	return carrier
-
-
-# Strategic → tactical handoff (frozen contract, BattleSpec.gd). Stores the
-# roster so _spawn_all routes to _spawn_battle_fleets and arms the
-# side-elimination terminator. The caller loads the sector (or it is loading)
-# so _spawn_all paints the carriers. A second call just re-points the roster.
-#
-# The side-elimination terminator is armed only when the spec fields a live
-# commander on BOTH sides: a lone traveller's sector, or two allies, is a roster
-# (for spawning and wing offsets) but no battle — armed, it would end at once
-# in a one-sided "victory".
 func begin_battle(spec) -> void:
-	_battle_roster = spec
-	_battle_active = spec != null and _spec_side_live(spec, 0) and _spec_side_live(spec, 1)
-	if spec != null and int(spec.sector_idx) >= 0:
-		_current_sector_idx = int(spec.sector_idx)
+	_spawner.begin_battle(spec)
 
 
-# Owners who travelled out keep their roster slot but no longer field a side.
-func _spec_side_live(spec, team: int) -> bool:
-	for cs in spec.commanders:
-		if _departed_owners.has(int(cs.owner_id)):
-			continue
-		if int(cs.team) == team and float(cs.carrier_hull_pct) > 0.0:
-			return true
-	return false
-
-
-# Ask the StrategicConductor whether the current sector is a co-located battle
-# (>=2 commanders here, >=1 human). Inert in a skirmish (no strategic layer) and
-# whenever a roster is already set (explicit begin_battle).
-#
-# A networked CAMPAIGN match takes the sector spec instead (every commander here,
-# a lone human too): the instance this client looks at must boot exactly like
-# the same sector's hidden instance on every other client — those are spawned
-# from build_sector_spec — or their unit ids and state hashes diverge on tick 0.
-func _maybe_begin_co_located_battle() -> void:
-	if _battle_roster != null or _mp_skirmish():
-		return
-	if not StrategicConductor.has_method("build_battle_spec"):
-		return
-	var spec = StrategicConductor.build_sector_spec(_current_sector_idx) \
-		if _mp_active() else StrategicConductor.build_battle_spec(_current_sector_idx)
-	if spec != null:
-		begin_battle(spec)
-
-
-# Mid-session co-location (the first-boot path above only runs from _spawn_all).
-# Called after every strategic round (a bot commander may have moved into the
-# human's sector) and after the human's own travel jump (the destination may
-# already hold a commander). An ARRIVAL is a commander the conductor places here
-# whose carrier has never been on this map (no _carrier_ids entry) — so calling
-# this twice, or every round while the cluster persists, never double-spawns.
-# Arrivals join a running battle; with no battle running, a new one starts only
-# when both sides would field a live commander carrier (an ally passing through
-# alone does not trigger a one-sided instant "victory"). Pure function of the
-# synchronized commander registry + sim state. Inert in a skirmish.
 func _sync_co_located_battle() -> void:
-	if _mp_skirmish():
-		return
-	# This instance's OWN sector (not GameManager's, which is the local player's),
-	# so each live sector instance the driver syncs picks up its own arrivals.
-	var spec = StrategicConductor.build_battle_spec(_current_sector_idx)
-	if spec == null:
-		return
-	var arrivals: Array = []
-	for cs in spec.commanders:
-		if not _carrier_ids.has(int(cs.owner_id)) \
-				and GameManager.player(int(cs.owner_id)).carrier_hull_pct > 0.0:
-			arrivals.append(cs)
-	if arrivals.is_empty():
-		return
-	var starting: bool = not _battle_active
-	if starting:
-		# The battle terminator only runs while _mission_state is "active"; in the
-		# 2.8 s success/failure banner window, wait — the next round retries.
-		if _mission_state != "active" and _mission_state != "resolved":
-			return
-		if not (_battle_side_live(spec, 0, arrivals) and _battle_side_live(spec, 1, arrivals)):
-			return
-	_merge_battle_roster(spec, arrivals)
-	begin_battle(spec)
-	if starting:
-		_mission_state = "active"
-		_local_carrier_lost = false
-	for cs in arrivals:
-		var at: Vector2 = _arrival_spawn_pos(int(cs.team), int(cs.owner_id))
-		_spawn_battle_commander(cs, at)
-		spawn_jump_fx(at, "arrival")
-		_notif("%s JUMPED IN" % String(cs.display_name), 4.0)
+	_spawner._sync_co_located_battle()
 
 
-# Does `team` field a live commander carrier — one already on the map with hull,
-# or an arrival about to spawn (arrivals are pre-filtered to hull > 0)?
-func _battle_side_live(spec, team: int, arrivals: Array) -> bool:
-	for cs in spec.commanders:
-		if int(cs.team) != team:
-			continue
-		if arrivals.has(cs):
-			return true
-		var c: TUnit = _units.get(int(_carrier_ids.get(int(cs.owner_id), -1))) as TUnit
-		if c != null and c.hull > 0.0:
-			return true
-	return false
-
-
-# Rewrite spec.commanders so roster SLOTS never move: _peer_wing_offset is the
-# commander's index in the roster, and wings already on the map carry the offset
-# they were minted with. Existing roster entries keep their slot (refreshed from
-# the new spec when the commander is still here, so the at-entry resources the
-# writeback reports are current); with no roster yet, the commanders already on
-# the map (the local human, minted at slot 0) go first. Arrivals append last.
-func _merge_battle_roster(spec, arrivals: Array) -> void:
-	var fresh: Dictionary = {}   # owner_id -> CommanderSpec from the new spec
-	for cs in spec.commanders:
-		fresh[int(cs.owner_id)] = cs
-	var merged: Array = []
-	var seen: Dictionary = {}
-	if _battle_roster != null:
-		for old in _battle_roster.commanders:
-			var oid: int = int(old.owner_id)
-			merged.append(fresh.get(oid, old))
-			seen[oid] = true
-	else:
-		for cs in spec.commanders:
-			if _carrier_ids.has(int(cs.owner_id)):
-				merged.append(cs)
-				seen[int(cs.owner_id)] = true
-	for cs in arrivals:
-		if not seen.has(int(cs.owner_id)):
-			merged.append(cs)
-			seen[int(cs.owner_id)] = true
-	spec.commanders = merged
-
-
-# Where a mid-session arrival drops in: its side's deployment anchor (team 0 on
-# the left edge corridor, team 1 on the right, slot-spread down Y), walked along
-# the edge in ARRIVAL_CLEARANCE steps — 0, +1, -1, +2, -2 … — until no carrier
-# (commander or NPC) is within ARRIVAL_CLEARANCE. Pure function of unit
-# positions and the roster, so identical on every client; no RNG.
 func _arrival_spawn_pos(team: int, pid: int) -> Vector2:
-	var base: Vector2 = _carrier_spawn_anchor(team, pid)
-	var margin: float = WORLD_H * 0.1
-	for k in ARRIVAL_PROBE_STEPS:
-		var ring: int = ceili(float(k) / 2.0)
-		var dir: float = 1.0 if k % 2 == 1 else -1.0
-		var y: float = clampf(base.y + dir * float(ring) * ARRIVAL_CLEARANCE,
-			margin, WORLD_H - margin)
-		var cand := Vector2(base.x, y)
-		if _clear_of_carriers(cand, ARRIVAL_CLEARANCE):
-			return cand
-	return base
-
-
-func _clear_of_carriers(pos: Vector2, radius: float) -> bool:
-	for u: TUnit in _units.values():
-		if u.is_carrier and u.hull > 0.0 and u.position.distance_to(pos) < radius:
-			return false
-	return true
+	return _spawner._arrival_spawn_pos(team, pid)
 
 
 func _spawn_wings() -> void:
-	# Persistent: if player wings already exist (sector reload), keep them — they
-	# carry hull / ordnance / dock state across the jump. _reset_carrier_for_arrival
-	# re-forms airborne craft around the carrier.
-	for existing: TUnit in _units.values():
-		if existing.team == 0 and existing.is_wing:
-			return
-	var carrier: TUnit = _units[_carrier_id]
-	# Reset per-mission WingData flags. Iron Gut (rank-5 pilot perk) is one
-	# use per mission — not persisted, cleared on every mission spawn.
-	for wd_reset: WingData in GameManager.wings:
-		wd_reset.mission_iron_gut_used = false
-	var deploy  := GameManager.deployed_wing_indices
-	var reserve := GameManager.reserve_wing_indices
-	# Fall back to all operational wings if loadout was never set
-	if deploy.is_empty() and reserve.is_empty():
-		for i in GameManager.wings.size():
-			if (GameManager.wings[i] as WingData).is_operational():
-				deploy.append(i)
-	var all_indices: Array = []
-	for i: int in deploy:  all_indices.append([i, false])
-	for i: int in reserve: all_indices.append([i, true])
-	var slot := 0
-	for entry in all_indices:
-		var i: int      = entry[0]
-		var start_docked: bool = entry[1]
-		var wdata: WingData = GameManager.wings[i]
-		if not wdata.is_operational():
-			continue
-		var type_key: String = WingData.WingType.keys()[wdata.wing_type]
-		var stats: Array = _wing_stats(type_key, wdata.faction)
-
-		# Mint one TUnit per surviving craft on the wing roster (small-craft
-		# wings fly as flights of N; capitals are single hulls). Per-craft
-		# attack_power = stats[1] / max_craft preserves total wing DPS — a
-		# full 5-craft small wing matches today's damage; losses thin DPS
-		# linearly. Each craft has its own hull, ordnance, weapons[] copy
-		# and pilot perks — perks are wing-level so every craft inherits.
-		var craft_n: int = maxi(1, wdata.craft_count)
-		for ci in craft_n:
-			var u := _spawn_player_craft(wdata, i, type_key, stats, ci, slot,
-				all_indices.size(), carrier, start_docked)
-			_units[u.id] = u
-			_register_wing_craft(u)
-		slot += 1
+	_spawner._spawn_wings()
 
 
 func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 		stats: Array, craft_idx: int, slot: int, total_slots: int,
 		carrier: TUnit, start_docked: bool) -> TUnit:
-	var u := TUnit.new()
-	u.id = _next_id; _next_id += 1
-	# Side / ownership come from the parent carrier, so one spawn path serves the
-	# local fleet, a teammate's and a PvP opponent's identically (Agent #5).
-	u.team = carrier.team
-	# A wing flies its own faction's hull (stamped on WingData when it was built
-	# or bought) — the armory slots on the WingData index this hardpoint list.
-	_stamp_faction(u, wdata.faction)
-	u.owner_peer_id = carrier.owner_peer_id
-	u.ai_controlled = false
-	u.parent_id = carrier.id
-	u.unit_type = type_key
-	u.is_wing = true
-	u.roster_idx = wing_idx
-	u.wing_idx = wing_idx + _peer_wing_offset(u.owner_peer_id)
-	u.craft_idx = craft_idx
-	u.order = WingOrder.ESCORT
-	u.docked = start_docked
-	# Spread followers around the leader's spawn point so the formation
-	# starts coherent. Per-craft slot offset pulled from _FORMATION_V.
-	# Deterministic (Agent #5): the along-axis jitter used to be a bare
-	# randf_range, which gives every client a different starting formation and
-	# desyncs the match on tick 1. Keyed on the stable (peer, wing, craft) tuple
-	# rather than the sim tick, so it also survives a sector reload unchanged.
-	var slot_y: float = (float(slot) - float(total_slots) * 0.5) * 70.0
-	var foff: Vector2 = _formation_offset(craft_idx)
-	var jitter: float = SimRand.randf_range_key(
-		SimRand.mix([_SALT_SPAWN_SCATTER, u.owner_peer_id, u.wing_idx, craft_idx]),
-		-60.0, -20.0)
-	# Mirror the stand-off behind the carrier for a team-1 deployment, which
-	# faces the other way — otherwise the fleet spawns ahead of its own prow.
-	var behind: float = jitter if carrier.team == 0 else -jitter
-	u.position = carrier.position + Vector2(behind + foff.x, slot_y + foff.y)
-	u.facing = carrier.facing
-	u.hull = 1.0
-	u.initial_hull = 1.0
-	u.speed = stats[0]
-	# Per-craft attack_power = stats[1] / max_craft so a full small-craft
-	# wing of N delivers stats[1] in aggregate (matches the pre-refactor
-	# single-unit damage). Capitals (max_craft == 1) are unaffected.
-	u.attack_power = stats[1] / float(maxi(wdata.max_craft, 1))
-	u.defense = stats[2]
-	u.attack_range = stats[3]
-	u.accel = stats[4]
-	u.turn_rate = stats[5]
-	u.detect_range = stats[6]
-	# Ability charges live on the wing leader only — hotkey routing resolves
-	# through _selected_wing_leader so followers don't need their own counters.
-	# Without this restriction, leader-promotion on death would hand the new
-	# leader a fresh untouched charge and let the wing fire its signature
-	# ability twice per sortie. Followers init to 0; charges stay with the
-	# original leader (and are gone with it if it dies).
-	_init_ability_charges(u, type_key)
-	var ord: Array = FactionHulls.ordnance(u.faction, type_key)
-	u.missiles   = ord[0]; u.max_missiles   = ord[0]
-	u.ammo       = ord[1]; u.max_ammo       = ord[1]
-	u.torpedoes  = ord[2]; u.max_torpedoes  = ord[2]
-	_populate_weapons(u)
-	_apply_wing_mods(u)
-	if wdata.is_capital():
-		_apply_capital_perks(u, wdata)
-	else:
-		_apply_wing_perks(u)
-	_faction_spawned(u)
-	return u
+	return _spawner._spawn_player_craft(wdata, wing_idx, type_key, stats, craft_idx, slot, total_slots, carrier, start_docked)
 
 
-# Launch every ready player-commanded wing owned by commander `pid`. The
-# notification (and its cooldown) is local feedback for the local commander only.
 func _scramble_ready_wings(pid: int) -> void:
-	var launched := 0
-	for unit: TUnit in _units.values():
-		if unit.is_wing and not unit.ai_controlled and unit.owner_peer_id == pid \
-				and unit.docked and unit.hull > 0.0 and unit.dock_timer <= 0.0:
-			_launch_wing(unit)
-			launched += 1
-	if launched > 0 and pid == GameManager.local_peer_id and _scramble_cooldown <= 0.0:
-		_notif("CARRIER UNDER ATTACK — SCRAMBLE", 3.0)
-		_scramble_cooldown = 8.0
+	_spawner._scramble_ready_wings(pid)
 
 
 func _launch_wing(wing: TUnit) -> void:
-	if wing.dock_timer > 0.0:
-		return   # still rearming
-	# Multi-craft wings: every live craft must be back at the carrier and
-	# rearmed before the wing can relaunch as a flight.
-	if not _wing_all_ready_to_launch(wing.wing_idx, wing.team):
-		return
-	# Launch from the wing's OWN carrier (Agent #5) — in multiplayer a teammate's
-	# bomber must not relaunch off your deck. Single-player resolves to the one
-	# carrier, unchanged.
-	var carrier: TUnit = _carrier_for(wing)
-	if carrier == null or carrier.hull <= 0.0:
-		return
-	# Wings fly as flights of N — relaunch every live, docked craft of the
-	# wing simultaneously. Single-craft (capital) wings collapse to a one-
-	# iteration loop. Each craft re-acquires its formation slot relative to
-	# the leader; followers spawn at slot offsets so the flight launches as
-	# a coherent formation.
-	var craft: Array = []
-	for u: TUnit in _units.values():
-		if u.team == wing.team and u.is_wing and u.wing_idx == wing.wing_idx \
-				and u.hull > 0.0 and u.docked:
-			craft.append(u)
-	# Sort so leader (lowest craft_idx) launches first — simplifies later
-	# leader-promotion since craft_idx == 0 lives at index 0 of the array.
-	craft.sort_custom(func(a: TUnit, b: TUnit) -> bool: return a.craft_idx < b.craft_idx)
-	for c: TUnit in craft:
-		var foff: Vector2 = _formation_offset(c.craft_idx)
-		c.docked   = false
-		# Deterministic launch scatter (Agent #5) — keyed on the sim tick of the
-		# launch plus the craft id, both already synchronized.
-		var lk: int = SimRand.mix([_SALT_SPAWN_SCATTER, _sim_tick, c.id])
-		var lj: float = SimRand.randf_range_key(lk, -80.0, -20.0)
-		c.position = carrier.position + Vector2(
-			(lj if carrier.team == 0 else -lj) + foff.x,
-			SimRand.randf_range_key(SimRand.mix([lk, 1]), -50.0, 50.0) + foff.y
-		)
-		c.facing   = carrier.facing
-		c.velocity = Vector2.ZERO
-		c.order    = WingOrder.ESCORT
-		c.strike_target_id = -1
-		# Defensive: a docked craft should already be at full hull (reserves
-		# spawn at 1.0; RTB dock heals linearly to 1.0). Guarantee it
-		# explicitly so a float drift can't launch a damaged craft.
-		c.hull = 1.0
-		c.missiles  = c.max_missiles
-		c.ammo      = c.max_ammo
-		c.torpedoes = c.max_torpedoes
-		# Bomber bombing-run state — clear so the new sortie starts in APPROACH.
-		c.bomber_run_phase    = 0
-		c.bomber_egress_until = -1.0
-		c.bomber_egress_dir   = Vector2.ZERO
-		# HF Dive Strike state — clear extend / armed flags so the next sortie
-		# can commit its dive cleanly.
-		c.hf_dive_armed = false
-		c.extend_until  = -1.0
-		c.extend_dir    = Vector2.ZERO
-		# Fighter Split-S state — drop any active boost / lingering charge stamp
-		# from the previous sortie. turn_rate is restored from the WING_STATS
-		# baseline below (already happens implicitly because c.turn_rate is set
-		# to the type's stats earlier in the spawn path; this clears the latch).
-		if c.splits_until > 0.0:
-			c.splits_until = -1.0
-			c.speed_mul = 1.0
-			c.turn_rate = c.turn_rate / FIGHTER_SPLITS_TURN_MUL
-		c.fighter_tail_timer = 0.0
-		_reset_weapon_cooldowns(c)
-	print("[Tactical] Wing %s launched from hangar (%d craft)." % [wing.unit_type, craft.size()])
-
-
-func _spawn_enemy_fleet(fleet: Dictionary) -> void:
-	# STRIKE / CARRIER_STRIKE: enemy formation actively closes on the player
-	# instead of orbiting its spawn point. Carriers (speed 0) stay anchored
-	# because the speed-zero early-return in _move_enemy short-circuits the
-	# ai_state machine — only their escort screen advances. Sets the same
-	# is_aggressive flag BATTLE / RELIEVE use, so units re-engage after each
-	# kill instead of falling back to patrol.
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 42))
-	# Anchor (Hybrid pull-left rework). CARRIER_STRIKE keeps the deep far-edge
-	# anchor (the carrier is the prize, it's a push into enemy depth). STRIKE pulls
-	# left so (a) the approach cruise is ~10.9k px not ~16.7k, and (b) there's real
-	# room between the spawn and the far-edge escape line for a catchable chase —
-	# WITHDRAWING starts mid-map (it's already breaking contact), ADVANCE/REPAIRING
-	# anchor a bit deeper. Without this, the escape line sat ~1.4k px from spawn and
-	# any runner cleared it before the player (16.7k px away) could intercept.
-	var cx := WORLD_W - 1700.0
-	if _mission and _mission.mission_type == MissionData.MissionType.STRIKE:
-		cx = WORLD_W * 0.50 if _mission.archetype == 2 else WORLD_W * 0.62
-	var cy := WORLD_H * 0.5
-	var primary_set := false
-
-	# Legacy column layout: every class spread at a constant 200 px (the old loop
-	# ignored its 4th column). _lay_fleet_line takes the spread per entry, so all
-	# five rows pass 200 — preserving the original silhouette exactly.
-	var spawned := _lay_fleet_line(fleet, "enemy", [
-		["carriers",         cx + 150.0, cy, 200.0],
-		["support_carriers", cx +  75.0, cy, 200.0],
-		["cruisers",         cx,         cy, 200.0],
-		["destroyers",       cx - 300.0, cy, 200.0],
-		["frigates",         cx - 550.0, cy, 200.0],
-	], rng)
-	for u: TUnit in spawned:
-		_make_aggressive(u)
-		if not primary_set:
-			u.is_primary_target = true
-			_primary_id = u.id
-			primary_set = true
-
-	# Guaranteed primary target fallback
-	if not primary_set:
-		var u := _new_enemy("cruiser", Vector2(cx, cy), rng)
-		_make_aggressive(u)
-		u.is_primary_target = true
-		_primary_id = u.id
-
-	# STRIKE-only posture pass — applies the MissionData.archetype roll to the
-	# primary target. Gated by mission_type so CARRIER_STRIKE (which shares this
-	# spawn helper) is unaffected. Posture state is stamped on the primary TUnit
-	# and read by _move_enemy / _capital_ai_step. See docs/mission-types.md
-	# § Mission Types #5.
-	if _mission and _mission.mission_type == MissionData.MissionType.STRIKE \
-			and _primary_id in _units:
-		_apply_strike_posture(_units[_primary_id])
+	_spawner._launch_wing(wing)
 
 
 func _apply_strike_posture(primary: TUnit) -> void:
-	# Far-edge jump-out point for WITHDRAWING / escape-threshold runners.
-	primary.strike_jump_out = Vector2(WORLD_W - STRIKE_JUMP_OUT_X, primary.position.y)
-	primary.strike_posture  = _mission.archetype
-	match _mission.archetype:
-		1:
-			# REPAIRING — primary anchored at spawn (speed=0 → _capital_ai_step's
-			# speed-zero branch keeps it stationary while still facing threats).
-			# Self-repair is DEFERRED to first contact (strike_repair_armed): on the
-			# 8x map the long approach would otherwise heal it to full before you
-			# arrive, inverting the "strike before repairs complete" fiction. Escorts
-			# orbit close because they spawn close to the anchored primary.
-			primary.speed = 0.0
-			primary.strike_repair_armed = true
-		2:
-			# WITHDRAWING — armed but holding. It does NOT bolt at spawn (that made
-			# it an auto-escape on the 8x map). It waits until a player unit closes
-			# within STRIKE_CONTACT_RADIUS, then latches the run (see _check_mission).
-			primary.strike_armed_runner = true
-		_:
-			# ADVANCE — default; _make_aggressive already set ai_state to
-			# "advance". Nothing extra to do.
-			pass
+	_spawner._apply_strike_posture(primary)
 
 
 func _make_aggressive(u: TUnit) -> void:
-	# Flip a freshly-spawned enemy into close-the-distance mode. Units in
-	# "advance" steer toward the nearest team-0 unit (no range cap) and
-	# re-enter "advance" after losing a target instead of falling back to
-	# patrol — keeps the enemy formation pressing across the whole mission.
-	u.ai_state = "advance"
-	u.is_aggressive = true
+	_spawner._make_aggressive(u)
 
 
 func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
-	var side_f: int = _side_faction(1)
-	var stats: Array = _npc_stats(type, side_f)
-	var u := TUnit.new()
-	u.id = _next_id; _next_id += 1
-	u.team = 1
-	_stamp_faction(u, side_f)
-	u.unit_type = type
-	u.position = pos
-	u.facing = PI
-	u.hull = 1.0
-	u.speed = stats[0]
-	u.attack_power = stats[1]
-	u.defense = stats[2]
-	u.attack_range = stats[3]
-	u.detect_range = stats[4]
-	u.patrol_center = pos
-	u.patrol_radius = stats[5]
-	u.accel = stats[6]
-	u.turn_rate = stats[7]
-	u.patrol_angle = rng.randf() * TAU
-	u.ai_state = "patrol"
-	_populate_weapons(u)
-	# Capital ships fight at their longest-weapon envelope, not at the single
-	# average-gun scalar in ENEMY_STATS — without this, cruisers/destroyers
-	# brawl at average gun range and waste their long-gun reach. Cap at the
-	# best-ranged hardpoint; small craft enemies (none today, but future-proof)
-	# leave the ENEMY_STATS scalar alone.
-	var longest_weapon_range: float = _max_weapon_range(u)
-	if longest_weapon_range > u.attack_range:
-		u.attack_range = longest_weapon_range
-	_units[u.id] = u
-	_faction_spawned(u)
-	# Carrier-class enemies populate their hangar with docked small-craft wings.
-	if ENEMY_HANGAR_COMPOSITION.has(type):
-		_spawn_enemy_hangar(u, rng)
-	return u
+	return _spawner._new_enemy(type, pos, rng)
 
 
-# Returns the longest range across all hardpoints, or 0 if the unit has none.
-# Used to keep capital AI's attack_range honest (longest gun, not average).
 func _max_weapon_range(u: TUnit) -> float:
-	var r: float = 0.0
-	for w in u.weapons:
-		r = maxf(r, float(w.get("range", 0.0)))
-	return r
+	return _spawner._max_weapon_range(u)
 
 
-# Populate the parent's hangar with docked wings, mirroring the player loadout
-# spawn shape: TUnit per wing, team=1, is_wing=true, parent_id=parent.id.
-# Stats / weapons / ordnance pull from the same WING_STATS / Weapons.WEAPONS_TABLE /
-# Weapons.WING_ORDNANCE used by player wings — enemies just fly the same airframes
-# in danger-red.
-func _spawn_enemy_hangar(parent: TUnit, rng: RandomNumberGenerator) -> void:
-	var roster: Array = ENEMY_HANGAR_COMPOSITION.get(parent.unit_type, [])
-	var slot := 0
-	for entry in roster:
-		# A faction that lacks the airframe launches its substitute, or nothing
-		# (FactionHulls.SUBSTITUTES). A skipped entry mints no wing and draws no rng.
-		var type_key: String = FactionHulls.substitute_role(parent.faction, String(entry[0]))
-		if type_key == "":
-			continue
-		var count: int       = int(entry[1])
-		for _i in count:
-			# Each roster entry mints one wing — a flight of 5 small craft
-			# sharing wing_idx, parent_id, and dock cadence.
-			var leader := _new_enemy_wing(type_key, parent, slot, rng)
-			leader.dock_timer = float(slot) * 0.4
-			slot += 1
-
-
-# Mint a 5-craft enemy wing (small-craft only — there are no enemy capital
-# "wings"; capital ships are minted directly by _spawn_enemy_fleet). Returns
-# the leader (craft_idx == 0). Followers spawn at formation slots and share
-# wing_idx, parent_id, and tier-scaled perks.
 func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
 		rng: RandomNumberGenerator) -> TUnit:
-	var stats: Array = _wing_stats(type_key, parent.faction)
-	var craft_n: int = 5   # all enemy small-craft wings fly as flights of 5
-	var ord: Array = FactionHulls.ordnance(parent.faction, type_key)
-	var max_craft_f: float = float(maxi(craft_n, 1))
-	var formation_id: int = _enemy_next_wing_idx
-	_enemy_next_wing_idx -= 1
-	# Roll perks once per wing so all craft of the wing share the same perk
-	# loadout (mirrors the player wing model, where perks come from the pilot).
-	# The template needs is_wing/team/unit_type/weapons set for the perk fn's
-	# eligibility checks (has_missile pool gate, airframe filter).
-	var perk_template := TUnit.new()
-	perk_template.is_wing   = true
-	perk_template.team      = 1
-	perk_template.unit_type = type_key
-	_stamp_faction(perk_template, parent.faction)
-	_populate_weapons(perk_template)
-	_apply_enemy_wing_perks(perk_template, rng)
-
-	var leader: TUnit = null
-	for ci in craft_n:
-		var u := TUnit.new()
-		u.id = _next_id; _next_id += 1
-		u.team = 1
-		_stamp_faction(u, parent.faction)
-		u.unit_type = type_key
-		u.is_wing = true
-		u.wing_idx = formation_id
-		u.craft_idx = ci
-		u.parent_id = parent.id
-		u.docked = true
-		var foff: Vector2 = _formation_offset(ci)
-		u.position = parent.position + Vector2(
-			rng.randf_range(-30.0, 30.0) + foff.x,
-			(float(slot) - 2.5) * 18.0 + foff.y
-		)
-		u.facing = parent.facing
-		u.hull = 1.0
-		u.initial_hull = 1.0
-		u.speed = stats[0]
-		# Per-craft attack_power preserves total wing DPS — five craft × 1/5
-		# match the existing single-blip damage budget. ENEMY_WING_ATK_MUL is
-		# the parity knockdown vs same-airframe player wings.
-		u.attack_power = stats[1] * ENEMY_WING_ATK_MUL / max_craft_f
-		u.defense = stats[2] * ENEMY_WING_DEF_MUL
-		u.attack_range = stats[3]
-		u.accel = stats[4]
-		u.turn_rate = stats[5]
-		u.detect_range = stats[6]
-		# Leader-only charge init (see _init_ability_charges). Followers carry 0
-		# so a death-driven leader promotion can't mint a second ability use.
-		# HF still needs the speed_mul / dive_until reset on every craft so the
-		# Dive Boost effect fans out cleanly via _move_follower.
-		if type_key == "HEAVY_FIGHTER":
-			u.speed_mul = 1.0
-			u.dive_until = -1.0
-		elif type_key == "RECON":
-			u.cloak_until   = -1.0
-		_init_ability_charges(u, type_key)
-		u.missiles  = ord[0]; u.max_missiles  = ord[0]
-		u.ammo      = ord[1]; u.max_ammo      = ord[1]
-		u.torpedoes = ord[2]; u.max_torpedoes = ord[2]
-		_populate_weapons(u)
-		# Copy the rolled perk flags from the template — every craft of the
-		# wing carries the same passive perks at spawn.
-		u.perk_ace_pilot     = perk_template.perk_ace_pilot
-		u.perk_dead_eye      = perk_template.perk_dead_eye
-		u.perk_turn_fighter  = perk_template.perk_turn_fighter
-		u.perk_hunter        = perk_template.perk_hunter
-		u.perk_veteran       = perk_template.perk_veteran
-		u.cannon_hit_bonus   = perk_template.cannon_hit_bonus
-		# Override the default reactive-ability charges with the tier-scaled
-		# grant on the template. Enemy wings don't get the player baseline of
-		# "1 charge per sortie"; charges only exist when supply tier rolls
-		# them in `_apply_enemy_wing_perks`. Leader-only — followers inherit 0.
-		if ci == 0:
-			u.splits_charges = perk_template.splits_charges
-			u.dive_charges   = perk_template.dive_charges
-		# Re-apply turn_fighter's airframe bonus (perks bake stat tweaks per
-		# unit; copying the flag isn't enough for the +25% turn_rate).
-		if u.perk_turn_fighter:
-			u.turn_rate *= 1.25
-		_units[u.id] = u
-		_register_wing_craft(u)
-		_faction_spawned(u)
-		if ci == 0:
-			leader = u
-	return leader
+	return _spawner._new_enemy_wing(type_key, parent, slot, rng)
 
 
 # ---------------------------------------------------------------------------
@@ -7833,294 +6350,56 @@ func _jump_in(pos: Vector2) -> void:
 # ---------------------------------------------------------------------------
 # Factions (specs/factions.md §4 "As built")
 # ---------------------------------------------------------------------------
+# Moved to scripts/ui/tactical/TacticalFactions.gd. Kept here: state declarations
+# and forwarders for callers outside the helper (tests, other scripts).
 
-# Stamp a unit's faction and its hook handler. Call it before _populate_weapons:
-# the hardpoint list is resolved by (faction, hull).
-# Props (transports, depots, the station) set `faction` alone: they carry their
-# side's faction for looks and the state hash, but no trait hook runs for them.
+
 func _stamp_faction(u: TUnit, faction: int) -> void:
-	u.faction = faction
-	u.traits = FactionHulls.traits(faction)
+	_factions._stamp_faction(u, faction)
 
 
-# The faction an NPC unit of `team` flies — its side's, from the war state.
 func _side_faction(team: int) -> int:
-	return WarStateManager.side_faction(team)
+	return _factions._side_faction(team)
 
 
-# Federation WING_STATS line of a wing type, scaled for the faction.
 func _wing_stats(type_key: String, faction: int) -> Array:
-	return FactionHulls.wing_stats(faction, type_key,
-		WING_STATS.get(type_key, WING_STATS["FIGHTER"]))
+	return _factions._wing_stats(type_key, faction)
 
 
-# Federation ENEMY_STATS line of an NPC hull, scaled for the faction.
 func _npc_stats(unit_type: String, faction: int, fallback: String = "frigate") -> Array:
-	return FactionHulls.npc_stats(faction, unit_type,
-		ENEMY_STATS.get(unit_type, ENEMY_STATS[fallback]))
+	return _factions._npc_stats(unit_type, faction, fallback)
 
 
-# A commander carrier's stats are Federation scalars set at the spawn site;
-# scale them for its faction.
 func _apply_carrier_faction_stats(u: TUnit) -> void:
-	if u.traits == null:
-		return
-	var f: int = u.faction
-	u.speed = FactionHulls.stat(f, "CARRIER", "speed", u.speed)
-	u.accel = FactionHulls.stat(f, "CARRIER", "accel", u.accel)
-	u.turn_rate = FactionHulls.stat(f, "CARRIER", "turn_rate", u.turn_rate)
-	u.attack_power = FactionHulls.stat(f, "CARRIER", "attack_power", u.attack_power)
-	u.defense = FactionHulls.stat(f, "CARRIER", "defense", u.defense)
-	u.attack_range = FactionHulls.stat(f, "CARRIER", "attack_range", u.attack_range)
-	u.detect_range = FactionHulls.stat(f, "CARRIER", "detect_range", u.detect_range)
+	_factions._apply_carrier_faction_stats(u)
 
 
-# HOOK on_spawn. Finish a faction unit's spawn — hull points and cloak-reveal
-# range from its hull definition, then the faction's on_spawn. Call it once the
-# unit is fully set up. A Federation unit (traits == null) returns at once.
 func _faction_spawned(u: TUnit) -> void:
-	if u.traits == null:
-		return
-	var role: String = FactionHulls.role_of(u.unit_type)
-	u.hull_damage_mul /= FactionHulls.hull_mul(u.faction, role)
-	u.cloak_reveal_range = FactionHulls.cloak_reveal_range(u.faction, role)
-	if u.cloak_reveal_range > 0.0:
-		_cloak_revealers += 1
-	if not _active_factions.has(u.faction):
-		_active_factions.append(u.faction)
-		_active_factions.sort()
-	u.traits.on_spawn(self, u)
+	_factions._faction_spawned(u)
 
 
-# HOOK dock_time. Seconds a craft stays docked to rearm and repair `damage`
-# (0..1 of hull). Its faction may change the time, and is told it docked.
 func _dock_time(u: TUnit, damage: float) -> float:
-	var seconds: float = REARM_TIME + damage * REPAIR_TIME_SCALE
-	if u.traits != null:
-		seconds = u.traits.dock_time(self, u, seconds)
-	return seconds
+	return _factions._dock_time(u, damage)
 
 
-# The hull's type name for a notification or the inspect panel. Federation
-# hulls keep the role key they always showed; other factions show their name.
 func _hull_label(u: TUnit) -> String:
-	if u.traits == null:
-		return u.unit_type.to_upper()
-	var role: String = FactionHulls.role_of(u.unit_type)
-	if role == "":
-		return u.unit_type.to_upper()
-	return Factions.hull_name(u.faction, role).to_upper()
+	return _factions._hull_label(u)
 
 
-# Build a fresh weapons array from Weapons.WEAPONS_TABLE — duplicates the templates
-# so each unit gets its own cooldown state.
 func _make_weapons_for(table_key: String, faction: int = 0) -> Array:
-	var entries: Array = FactionHulls.weapons(faction, table_key)
-	var result: Array = []
-	for e: Dictionary in entries:
-		var w := e.duplicate()
-		w["cd"] = 0.0
-		if not w.has("damage_mul"):   w["damage_mul"]   = 1.0
-		if not w.has("bias_capital"): w["bias_capital"] = 1.0
-		if not w.has("bias_fighter"): w["bias_fighter"] = 1.0
-		if not w.has("hp_x"):         w["hp_x"]         = 0.0
-		if not w.has("hp_y"):         w["hp_y"]         = 0.0
-		if not w.has("torpedo_turn_mul"): w["torpedo_turn_mul"] = 1.0
-		result.append(w)
-	return result
+	return _factions._make_weapons_for(table_key, faction)
 
 
 func _populate_weapons(u: TUnit) -> void:
-	# A human-commanded carrier gets the player carrier loadout whichever SIDE it
-	# is on (a PvP opponent flies the same hull as you), so this keys off control
-	# rather than team. (Agent #5.)
-	var key: String = "PLAYER_CARRIER" if (u.is_carrier and not u.ai_controlled) \
-		else u.unit_type
-	u.weapons = _make_weapons_for(key, u.faction)
-	# Apply armory variant overrides for player wings only. Enemy wings use
-	# the same airframes but always fly the stock loadout.
-	var wv: WingData = _wing_data_for(u)
-	if wv != null:
-		_apply_weapon_variants(u, wv)
-	if u.traits != null:
-		u.traits.on_weapons(self, u)
+	_factions._populate_weapons(u)
 
 
-# Overlay variant multipliers on each hardpoint. weapon_choices[i] is the
-# variant id chosen for hardpoint i; falls back to the stock variant when
-# the slot is empty / the id no longer exists.
-func _apply_weapon_variants(u: TUnit, wd: WingData) -> void:
-	var slot_classes: Array = FactionHulls.slot_classes(u.faction, u.unit_type)
-	if slot_classes.is_empty():
-		return
-	var choices: Array = wd.weapon_choices
-	for i in u.weapons.size():
-		if i >= slot_classes.size():
-			break
-		var slot_class: String = slot_classes[i]
-		var variants: Array = Weapons.WEAPON_VARIANTS.get(slot_class, [])
-		if variants.is_empty():
-			continue
-		var chosen_id: String = ""
-		if i < choices.size():
-			chosen_id = String(choices[i])
-		var v: Dictionary = _find_variant(variants, chosen_id)
-		if v.is_empty():
-			continue
-		var w: Dictionary = u.weapons[i]
-		w["range"]      = float(w["range"])      * float(v.get("range_mul",  1.0))
-		w["cd_max"]     = float(w["cd_max"])     * float(v.get("cd_mul",     1.0))
-		w["damage_mul"] = float(w["damage_mul"]) * float(v.get("damage_mul", 1.0))
-		w["bias_capital"] = float(w["bias_capital"]) * float(v.get("bias_capital_mul", 1.0))
-		w["bias_fighter"] = float(w["bias_fighter"]) * float(v.get("bias_fighter_mul", 1.0))
-		w["torpedo_turn_mul"] = float(w.get("torpedo_turn_mul", 1.0)) * float(v.get("torpedo_turn_mul", 1.0))
-		w["variant_id"] = String(v["id"])
-		w["slot_class"] = slot_class
-
-
-func _find_variant(variants: Array, vid: String) -> Dictionary:
-	if vid == "":
-		return variants[0]   # stock
-	for v: Dictionary in variants:
-		if String(v["id"]) == vid:
-			return v
-	return variants[0]
-
-
-# Apply frame mods (defense/speed/turn_rate/sensor/ammo/cooldowns). Called
-# right after _populate_weapons in _spawn_wings so weapon cd_mul and ammo
-# maxes layer cleanly on top of variant + base values.
 func _apply_wing_mods(u: TUnit) -> void:
-	var wd: WingData = _wing_data_for(u)
-	if wd == null:
-		return
-	for mod_id in wd.mods:
-		match String(mod_id):
-			"ARMOR_PLATING":
-				u.defense *= 1.25
-				u.speed   *= 0.90
-			"AVIONICS":
-				u.turn_rate    *= 1.20
-				u.detect_range *= 1.15
-			"AMMO_STORE":
-				u.max_missiles  = int(round(u.max_missiles  * 1.30))
-				u.max_ammo      = int(round(u.max_ammo      * 1.30))
-				u.max_torpedoes = int(round(u.max_torpedoes * 1.30))
-				u.missiles  = u.max_missiles
-				u.ammo      = u.max_ammo
-				u.torpedoes = u.max_torpedoes
-			"AUTOLOADER":
-				for w: Dictionary in u.weapons:
-					w["cd_max"] = float(w["cd_max"]) * 0.75
-			"TARGETING_AI":
-				for w: Dictionary in u.weapons:
-					w["bias_fighter"] = float(w["bias_fighter"]) * 1.20
-			"ECM_SUITE":
-				u.defense *= 1.15
-			"THRUSTERS":
-				u.speed   *= 1.20
-				u.defense *= 0.90
+	_factions._apply_wing_mods(u)
 
 
-# Bake pilot perks onto the TUnit so combat resolves can branch without
-# touching GameManager every frame. Called after _apply_wing_mods.
-func _apply_wing_perks(u: TUnit) -> void:
-	var wd: WingData = _wing_data_for(u)
-	if wd == null or wd.pilot == null:
-		return
-	for perk_id in wd.pilot.perks:
-		match String(perk_id):
-			"ACE_PILOT":    u.perk_ace_pilot    = true
-			"DEAD_EYE":     u.perk_dead_eye     = true
-			"TURN_FIGHTER":
-				u.perk_turn_fighter = true
-				u.turn_rate *= 1.25
-			"HUNTER":       u.perk_hunter       = true
-			"IRON_GUT":     u.perk_iron_gut     = true
-			"VETERAN":
-				u.perk_veteran      = true
-				u.cannon_hit_bonus += 0.15
-
-
-# Tier-scaled perks for enemy carrier-launched small craft. supply_tier is
-# the *player's* logistical strength (1–4); we invert it so a struggling
-# player faces seasoned enemy wings, while a winning player faces conscripts.
-#
-#   tier 4 → no perks (stock)
-#   tier 3 → 30% chance of 1 perk
-#   tier 2 → 100% of 1 perk
-#   tier 1 → 100% of 1 perk + 50% chance of a 2nd perk
-#
-# Eligible perks are passive combat hooks only — IRON_GUT (player-side wing-
-# loss survival) and any once-per-mission player survivability are skipped.
-# Airframe filtering: HUNTER goes preferentially to BOMBER / HEAVY_FIGHTER
-# (the wings that actually attack capitals); DEAD_EYE is skipped on BOMBER
-# (no missile rack); the rest apply to any small craft.
 func _apply_enemy_wing_perks(u: TUnit, rng: RandomNumberGenerator) -> void:
-	if not u.is_wing or u.team != 1:
-		return
-	# Pull tier-driven knobs from the cached tuning dict (built once in _ready
-	# from WarStateManager.supply_tier). Same ladder as before; centralising
-	# the numbers means a future balance pass tweaks _enemy_ai_tuning() alone.
-	var n_charges: int = _roll_tier_count(_ai_tuning.get("charge_grants", []), rng)
-	for _i in n_charges:
-		match u.unit_type:
-			"FIGHTER":        u.splits_charges += 1
-			"HEAVY_FIGHTER":  u.dive_charges   += 1
-	var n_perks: int = _roll_tier_count(_ai_tuning.get("perk_grants", []), rng)
-	if n_perks <= 0:
-		return
-	# Build the airframe-eligible perk pool. Capital-killer perks (HUNTER) are
-	# only meaningful on wings that engage capitals; DEAD_EYE only on wings
-	# with a missile rack.
-	var has_missile := false
-	for w: Dictionary in u.weapons:
-		if String(w.get("kind", "")) == "missile":
-			has_missile = true
-			break
-	var pool: Array[String] = ["ACE_PILOT", "TURN_FIGHTER", "VETERAN"]
-	if has_missile:
-		pool.append("DEAD_EYE")
-	if u.unit_type == "BOMBER" or u.unit_type == "HEAVY_FIGHTER":
-		pool.append("HUNTER")
-	# Sample without replacement. pool is the working set we drain from.
-	# Bake — mirror _apply_wing_perks so combat hooks treat enemy and player
-	# wings uniformly. Same flag fields, same stat tweaks.
-	for _i in n_perks:
-		if pool.is_empty():
-			break
-		var idx := rng.randi_range(0, pool.size() - 1)
-		var perk_id: String = pool[idx]
-		pool.remove_at(idx)
-		match perk_id:
-			"ACE_PILOT":    u.perk_ace_pilot    = true
-			"DEAD_EYE":     u.perk_dead_eye     = true
-			"TURN_FIGHTER":
-				u.perk_turn_fighter = true
-				u.turn_rate *= 1.25
-			"HUNTER":       u.perk_hunter       = true
-			"VETERAN":
-				u.perk_veteran      = true
-				u.cannon_hit_bonus += 0.15
-
-
-# Tier→tuning. Centralises every numeric knob that varies with the player's
-# supply_tier so a balance pass dials a single function. Today only the
-# charge-grant and perk-grant ladders are tier-driven; other tier-invariant
-# numbers (Split-S cooldown, RTB thresholds, focus cadence) stay as named
-# global consts. Each tier-varying entry is encoded as a length-3 array:
-#   [base_count, bonus_chance, bonus_count]
-# Total granted = base_count + (1 if randf() < bonus_chance else 0) * bonus_count.
-# This collapses the prior 4-arm `match` into data + one roll helper.
-# ---------------------------------------------------------------------------
-# Co-op AI opponent (Agent #7)
-# ---------------------------------------------------------------------------
-# In co-op the humans share team 0 and an AI commands team 1. There is no
-# "AI player" sending commands over the wire: every enemy decision is already a
-# pure function of sim state (the determinism sweep removed the last global RNG
-# from the enemy paths), so each client computes the identical AI locally and the
-# lockstep barrier only ever carries HUMAN input. That is the whole reason the
-# enemy AI had to be made deterministic first.
+	_factions._apply_enemy_wing_perks(u, rng)
 
 # Difficulty 0 Recruit / 1 Veteran / 2 Elite. The existing supply-tier ladder
 # already expresses "how good are the enemy crews" (tier 4 conscripts … tier 1
@@ -8140,139 +6419,27 @@ const COOP_SECOND_CARRIER_AT: int = 3
 
 
 func _coop_difficulty() -> int:
-	return clampi(NetManager.coop_difficulty, 0, COOP_DIFFICULTY_TIER.size() - 1)
+	return _factions._coop_difficulty()
 
 
-# Which enemy-crew tier drives _ai_tuning. Co-op reads the lobby difficulty;
-# single-player and PvP keep the campaign's supply-tier ladder.
 func _enemy_tuning_tier() -> int:
-	if NetManager.is_coop():
-		return COOP_DIFFICULTY_TIER[_coop_difficulty()]
-	return WarStateManager.supply_tier
+	return _factions._enemy_tuning_tier()
 
 
-# Build the AI's opposing fleet for a co-op match. Mirrors the human deployment:
-# the AI stages on the team-1 side (right corridor) with its capitals spread down
-# the same Y band the players occupy on the left, so both sides see a line
-# forming across the map rather than a scatter.
 func _spawn_coop_ai_fleet() -> void:
-	var humans: int = maxi(1, _peers_on_team(0).size())
-	var size_mul: float = COOP_DIFFICULTY_SIZE[_coop_difficulty()]
-	var rng := _sector_rng(31)
-
-	# Carriers first — they anchor the line and own the hangars.
-	var carriers: int = 2 if humans >= COOP_SECOND_CARRIER_AT else 1
-	var ax: float = WORLD_W - 1415.0
-	var span: float = WORLD_H * 0.60
-	var placed: int = 0
-	var total: int = carriers
-	for cls: String in COOP_FLEET_PER_HUMAN:
-		total += int(round(float(COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
-
-	var primary_set := false
-	for i in carriers:
-		var frac: float = 0.5 if carriers == 1 else float(i) / float(carriers - 1)
-		var pos := Vector2(ax, WORLD_H * 0.5 + (frac - 0.5) * span * 0.5)
-		var u := _new_enemy("carrier", pos, rng)
-		_make_aggressive(u)
-		if not primary_set:
-			u.is_primary_target = true
-			_primary_id = u.id
-			primary_set = true
-		placed += 1
-
-	# Escorts — laid out on a shallow arc behind the carrier line so the AI
-	# advances as a formation instead of a column.
-	for cls: String in COOP_FLEET_PER_HUMAN:
-		var n: int = int(round(float(COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
-		for i in n:
-			var frac: float = float(placed) / float(maxi(1, total - 1))
-			var pos := Vector2(
-				ax + rng.randf_range(300.0, 1400.0),
-				WORLD_H * 0.5 + (frac - 0.5) * span)
-			var u := _new_enemy(cls, _clamp_world(pos), rng)
-			_make_aggressive(u)
-			placed += 1
-
-	_coop_ai_deployed = placed > 0
-	_notif("HOSTILE FLEET DETECTED — %d CONTACTS" % placed, 4.0)
+	_factions._spawn_coop_ai_fleet()
 
 
-# Any AI-commanded capital still flying on the hostile side? Small craft don't
-# count — a hangar full of fighters outliving its carrier is a mop-up, not a
-# reason to keep the match running.
 func _any_ai_capital_alive() -> bool:
-	for u: TUnit in _units.values():
-		if not u.ai_controlled or u.team == 0 or u.hull <= 0.0:
-			continue
-		if u.is_wing:
-			continue
-		if _is_capital(u) or u.is_carrier:
-			return true
-	return false
+	return _factions._any_ai_capital_alive()
 
 
 func _enemy_ai_tuning(tier: int) -> Dictionary:
-	# supply_tier 4 (player winning) → conscripts; tier 1 (player losing) →
-	# seasoned veterans. tier defaults to 2 if WarStateManager returns 0/garbage.
-	var t: int = clampi(tier, 1, 4)
-	# (base, bonus_chance, bonus_count): tier 4 stock; tier 3 30% chance of 1;
-	# tier 2 always 1; tier 1 always 1 plus 50% chance of a 2nd.
-	var grants_ladder: Dictionary = {
-		4: [0, 0.0, 0],
-		3: [0, 0.30, 1],
-		2: [1, 0.0, 0],
-		1: [1, 0.50, 1],
-	}
-	return {
-		"tier":          t,
-		"charge_grants": grants_ladder[t],
-		"perk_grants":   grants_ladder[t],
-	}
+	return _factions._enemy_ai_tuning(tier)
 
 
-# Resolve a (base, bonus_chance, bonus_count) tuple from _enemy_ai_tuning into
-# a final integer count for this wing. Returns 0 for an empty / malformed tuple.
-func _roll_tier_count(t: Array, rng: RandomNumberGenerator) -> int:
-	if t.size() < 3:
-		return 0
-	var n: int = int(t[0])
-	if rng.randf() < float(t[1]):
-		n += int(t[2])
-	return n
-
-
-# Capital captain perks. Applied at spawn for capital wings (FRIGATE/DESTROYER/
-# CRUISER) when the wing's pilot has is_captain=true. Routes through
-# Weapons.CAPITAL_PERK_DEFS instead of PERK_DEFS.
-func _apply_capital_perks(u: TUnit, wd: WingData) -> void:
-	if wd.pilot == null:
-		return
-	for perk_id in wd.pilot.perks:
-		match String(perk_id):
-			"DAMAGE_CONTROL":  u.perk_damage_control = true
-			"GUNNERY_OFFICER":
-				for w: Dictionary in u.weapons:
-					if String(w.get("kind", "")) == "cannon":
-						w["damage_mul"] = float(w["damage_mul"]) * 1.10
-			"SENSOR_OFFICER":  u.detect_range *= 1.25
-			"CRASH_RELOAD":
-				# +1 charge to the airframe's signature ability:
-				# Frigate → Surge, Destroyer → Long Lance Salvo, Cruiser → Siege.
-				match u.unit_type:
-					"FRIGATE":   u.surge_charges += 1
-					"DESTROYER": u.salvo_charges += 1
-					"CRUISER":   u.siege_charges += 1
-			"VETERAN_CREW":    u.perk_veteran_crew = true
-			"STEADY_HAND":
-				for w: Dictionary in u.weapons:
-					w["range"] = float(w["range"]) * 1.20
-
-
-# Reset every weapon's cooldown to 0 (called on wing relaunch).
 func _reset_weapon_cooldowns(u: TUnit) -> void:
-	for w: Dictionary in u.weapons:
-		w["cd"] = 0.0
+	_factions._reset_weapon_cooldowns(u)
 
 
 func _wing_is_dry(wing: TUnit) -> bool:
@@ -10001,13 +8168,22 @@ func _draw_chip(font: Font, top_center: Vector2, msg: String, col: Color,
 
 # ---------------------------------------------------------------------------
 # Wing-as-flight helpers — small-craft wings spawn as N craft per WingData
-# (FIXED_CRAFT). craft_idx 0 = leader (runs the order machine), >0 = follower
-# (formation flight + opportunistic engage). Capitals stay single-craft.
 # ---------------------------------------------------------------------------
+# Moved to scripts/ui/tactical/WingFlights.gd. Kept here: state declarations
+# and forwarders for callers outside the helper (tests, other scripts).
+# _formation_offset, _wing_craft, _wing_leader, _resolve_to_leader,
+# _is_capital and _compute_is_capital stay here: combat and movement call them
+# per craft per tick, and a forwarder would double the call cost.
+
+
 func _formation_offset(craft_idx: int) -> Vector2:
 	if craft_idx < 0 or craft_idx >= _FORMATION_V.size():
 		return Vector2.ZERO
 	return _FORMATION_V[craft_idx]
+
+
+func _register_wing_craft(u: TUnit) -> void:
+	_wing_flights._register_wing_craft(u)
 
 
 # Live craft of a wing on the given team. For player wings pass team=0 +
@@ -10015,20 +8191,6 @@ func _formation_offset(craft_idx: int) -> Vector2:
 # is unique per spawn — wing_idx is set to the parent_id so this lookup
 # stays a single key. Returns leader-then-followers in unspecified order;
 # callers should pull the leader explicitly via _wing_leader().
-# Register a freshly-spawned wing craft (or capital) into _wing_index so the
-# O(1) lookup in _wing_craft / _wing_leader can find it. Called from the two
-# spawn sites that mint wing TUnits: _spawn_player_craft and _new_enemy_wing.
-# Player wings use wing_idx >= 0; enemy wings use unique negative wing_idx
-# (assigned in _new_enemy_wing). Capitals share the same path.
-func _register_wing_craft(u: TUnit) -> void:
-	if not u.is_wing:
-		return
-	var key := Vector2i(u.team, u.wing_idx)
-	var arr: Array = _wing_index.get(key, [])
-	arr.append(u)
-	_wing_index[key] = arr
-
-
 func _wing_craft(wing_idx: int, team: int) -> Array:
 	var out: Array = []
 	# Enemy wings use wing_idx < 0 (unique per spawn); player wings use >= 0.
@@ -10070,83 +8232,24 @@ func _resolve_to_leader(u: TUnit) -> TUnit:
 	return lead if lead != null else u
 
 
-# Mean hull across all live craft of the wing. 0.0 if the wing is wiped.
 func _wing_mean_hull(wing_idx: int, team: int) -> float:
-	var craft: Array = _wing_craft(wing_idx, team)
-	if craft.is_empty():
-		return 0.0
-	var sum := 0.0
-	for c: TUnit in craft:
-		sum += c.hull
-	return sum / float(craft.size())
+	return _wing_flights._wing_mean_hull(wing_idx, team)
 
 
-# Initialise per-airframe signature-ability charge counters. Charges live on
-# the wing leader (craft_idx == 0) only; followers stay at 0. Hotkey routing
-# resolves through _selected_wing_leader, and leader promotion on death does
-# NOT copy charges — so the originally-loaded leader is the sole carrier of
-# the wing's once-per-sortie ability.
-func _init_ability_charges(u: TUnit, type_key: String) -> void:
-	if u.craft_idx != 0:
-		return
-	match type_key:
-		"SCOUT":          u.ping_charges  = 1
-		"FIGHTER":        u.splits_charges = 1
-		"HEAVY_FIGHTER":  u.dive_charges  = 1
-		"BOMBER":         u.salvo_charges = 1
-		"GUNSHIP":        u.flak_charges  = 1
-		"RECON":          u.cloak_charges = 1
-		"FRIGATE":        u.surge_charges = 1
-		"DESTROYER":      u.salvo_charges = 1
-		"CRUISER":        u.siege_charges = 1
-
-
-# Max dock_timer across docked craft of the wing — used as the rearm progress
-# anchor when the panel needs to show "wing not yet ready". 0.0 if no docked
-# craft remain.
 func _wing_max_dock_timer(wing_idx: int, team: int) -> float:
-	var craft: Array = _wing_craft(wing_idx, team)
-	var hi := 0.0
-	for c: TUnit in craft:
-		if c.docked and c.dock_timer > hi:
-			hi = c.dock_timer
-	return hi
+	return _wing_flights._wing_max_dock_timer(wing_idx, team)
 
 
-# Max dock_total across docked craft of the wing — paired with
-# _wing_max_dock_timer to drive the rearm progress bar with the correct
-# divisor (a damaged wing's dock cycle is longer than REARM_TIME).
 func _wing_max_dock_total(wing_idx: int, team: int) -> float:
-	var craft: Array = _wing_craft(wing_idx, team)
-	var hi := 0.0
-	for c: TUnit in craft:
-		if c.docked and c.dock_total > hi:
-			hi = c.dock_total
-	return hi
+	return _wing_flights._wing_max_dock_total(wing_idx, team)
 
 
-# True iff every live craft of the wing is docked AND finished its dock cycle.
-# Used by the LAUNCH button gate so a partial-RTB wing can't relaunch piecemeal.
 func _wing_all_ready_to_launch(wing_idx: int, team: int) -> bool:
-	var craft: Array = _wing_craft(wing_idx, team)
-	if craft.is_empty():
-		return false
-	for c: TUnit in craft:
-		if not c.docked or c.dock_timer > 0.0:
-			return false
-	return true
+	return _wing_flights._wing_all_ready_to_launch(wing_idx, team)
 
 
-# True iff every live craft of the wing is dry (no weapon can fire). Used by
-# the WINCHESTER auto-RTB.
 func _wing_all_dry(wing_idx: int, team: int) -> bool:
-	var craft: Array = _wing_craft(wing_idx, team)
-	if craft.is_empty():
-		return false
-	for c: TUnit in craft:
-		if not _wing_is_dry(c):
-			return false
-	return true
+	return _wing_flights._wing_all_dry(wing_idx, team)
 
 
 func _is_capital(u: TUnit) -> bool:
@@ -10171,136 +8274,16 @@ func _compute_is_capital(u: TUnit) -> bool:
 	return false
 
 
-func _spawn_intercept(fleet: Dictionary) -> void:
-	# Pure-frigate probe. Every frigate spawns at the right edge with ai_state
-	# "probe" and a left-edge waypoint biased toward the friendly border sector
-	# they're heading for. Probes only flip aggressive once a friendly enters
-	# detect_range; reaching the waypoint counts as an escape (intel leaked).
-	var rng := RandomNumberGenerator.new()
-	# Deterministic (Agent #5): was rng.randomize(). A sector-load builder must
-	# lay the identical battlefield on every lockstep peer, so the seed comes
-	# from the sector + match seed instead of wall-clock entropy.
-	rng.seed = SimRand.mix([_sector_seed(), 13])
-	var frigates: int = maxi(int(fleet.get("frigates", 0)), 3)
-
-	# Border sector — the friendly-controlled neighbour the probe is reporting
-	# back to. Used both for biasing the waypoint y and (on escape) leaking
-	# friendly losses into that sector's fleet.
-	_intercept_border_sector = _resolve_intercept_border_sector()
-	var waypoint_y: float = WORLD_H * 0.5
-	if _intercept_border_sector >= 0:
-		var hq_idx: int = _find_hq_sector()
-		var bsec: SectorData = WarStateManager.sectors[_intercept_border_sector]
-		# Bias the probe's left-edge waypoint y toward the friendly border
-		# sector relative to HQ. We don't have a world-space mapping for sector
-		# positions, so map the sector's y vs HQ.y to a fraction of WORLD_H.
-		if hq_idx >= 0:
-			var hq: SectorData = WarStateManager.sectors[hq_idx]
-			# Normalise around HQ.y so the probe heads above/below the map
-			# centre based on the border sector's offset from HQ. Magnitude is
-			# capped so the waypoint stays inside the playable arena.
-			var dy: float = bsec.position.y - hq.position.y
-			waypoint_y = clampf(WORLD_H * 0.5 + dy, 200.0, WORLD_H - 200.0)
-	var waypoint := Vector2(200.0, waypoint_y)
-
-	_intercept_initial = frigates
-	_intercept_escaped = 0
-	_intercept_outcome_tier = -1
-
-	# Stagger probes into 2–3 loose waves at progressively deeper X (each wave
-	# ~2500 px further back) and widen the Y spread into a front, so the player
-	# can't clear the whole threat in one pass at the goal line — catching the
-	# early wave forward means committing wings, not camping (Hybrid: lean into
-	# the border-defence geometry that already fits the 8x map).
-	var wave_count: int = 2 if frigates <= 4 else 3
-	for i in frigates:
-		var wave: int = i % wave_count
-		var spread := (float(i) - float(frigates - 1) * 0.5) * 520.0
-		var pos := Vector2(
-			WORLD_W - 570.0 - float(wave) * 2500.0 + rng.randf_range(-200, 0),
-			waypoint_y + spread + rng.randf_range(-60, 60)
-		)
-		pos = pos.clamp(Vector2(WORLD_W - 8000.0, 285.0),
-				Vector2(WORLD_W - 285.0, WORLD_H - 285.0))
-		var u := _new_enemy("frigate", pos, rng)
-		# Probe AI: steer toward destination, ignore the player until detected.
-		# is_aggressive stays false so a probe that loses sight after engaging
-		# falls back to "patrol" rather than "advance" (it isn't a hunter).
-		u.ai_state = "probe"
-		u.is_aggressive = false
-		u.destination = waypoint
-		# Face the waypoint immediately so the probe doesn't waste its first
-		# seconds turning around — frigates spawn already pointed home.
-		u.facing = (waypoint - pos).angle()
-		if _primary_id == -1:
-			u.is_primary_target = true
-			_primary_id = u.id
-
-	if _primary_id == -1:
-		var u := _new_enemy("frigate", Vector2(WORLD_W - 300.0, waypoint_y), rng)
-		u.ai_state = "probe"
-		u.is_aggressive = false
-		u.destination = waypoint
-		u.facing = (waypoint - u.position).angle()
-		u.is_primary_target = true
-		_primary_id = u.id
-		_intercept_initial = maxi(_intercept_initial, 1)
+# ---------------------------------------------------------------------------
+# Mission spawn layouts (intercept, sweep, defend, recon, battle, relieve,
+# escort, logistic strike)
+# ---------------------------------------------------------------------------
+# Moved to scripts/ui/tactical/TacticalMissionSpawns.gd. Kept here: state declarations
+# and forwarders for callers outside the helper (tests, other scripts).
 
 
-# Resolve the friendly-controlled border sector this probe is heading toward —
-# the friendly neighbour of the target sector that lies closest to HQ. Returns
-# -1 when no such neighbour exists (defensive — generator already required a
-# friendly-adjacent target, but mission state can drift between scheduling and
-# execution).
-func _resolve_intercept_border_sector() -> int:
-	if _mission == null:
-		return -1
-	var sectors: Array = WarStateManager.sectors
-	var target_idx: int = _mission.target_sector_idx
-	if target_idx < 0 or target_idx >= sectors.size():
-		return -1
-	var target: SectorData = sectors[target_idx]
-	var hq_idx: int = _find_hq_sector()
-	var hq_pos: Vector2 = sectors[hq_idx].position if hq_idx >= 0 else Vector2.ZERO
-	var best: int = -1
-	var best_dist: float = INF
-	for nb_idx in target.adjacent_indices:
-		var nb: SectorData = sectors[nb_idx]
-		if nb.control != SectorData.SectorControl.FRIENDLY:
-			continue
-		var d: float = nb.position.distance_to(hq_pos) if hq_idx >= 0 else 0.0
-		if d < best_dist:
-			best_dist = d
-			best = nb_idx
-	return best
-
-
-func _find_hq_sector() -> int:
-	var sectors: Array = WarStateManager.sectors
-	for i in sectors.size():
-		if (sectors[i] as SectorData).is_hq:
-			return i
-	return -1
-
-
-# Despawn a probe frigate that reached its escape waypoint. Counts toward the
-# INTERCEPT escape penalty (war-state leak applied at _finish, mirroring the
-# LOGISTIC_STRIKE production-debit pattern).
 func _intercept_frigate_escape(unit: TUnit) -> void:
-	_jump_in(unit.position)
-	_intercept_escaped += 1
-	# Hand the primary-target ring to another live probe, if any.
-	if unit.is_primary_target:
-		unit.is_primary_target = false
-		for u: TUnit in _units.values():
-			if u.team == 1 and u.unit_type == "frigate" and u.hull > 0.0 \
-					and u.id != unit.id and u.ai_state == "probe":
-				u.is_primary_target = true
-				_primary_id = u.id
-				break
-	_units.erase(unit.id)
-	_notif("PROBE FRIGATE JUMPED OUT", 2.5)
-
+	_mission_spawns._intercept_frigate_escape(unit)
 
 # SWEEP ambush acquisition floor — the in-cloud destroyer springs when a
 # friendly closes within this range (or its own detect_range, whichever is
@@ -10308,349 +8291,8 @@ func _intercept_frigate_escape(unit: TUnit) -> void:
 const SWEEP_AMBUSH_ACQUIRE := 600.0
 
 
-# Spring the whole nebula nest at once: flip every ambusher sharing the
-# triggering unit's nebula anchor to pursue the spotted target in the same
-# frame, so the ambush reads as one beat rather than a staggered trickle.
 func _wake_co_nebula_ambushers(trigger: TUnit, target_id: int) -> void:
-	var nc: Vector2 = trigger.patrol_center
-	for u: TUnit in _units.values():
-		if u.team == trigger.team and u.ai_state == "ambush" \
-				and u.patrol_center.distance_squared_to(nc) < 1.0:
-			_make_aggressive(u)
-			u.ai_state = "pursue"
-			u.target_id = target_id
-
-
-func _spawn_sweep(fleet: Dictionary) -> void:
-	# Deterministic ambush roll seeded from the target sector — the same sector
-	# always rolls the same ambush variant, so the player can recognise a
-	# "this one likes to hide" picket if they re-attack it.
-	var ambush_rng := RandomNumberGenerator.new()
-	ambush_rng.seed = hash(_mission.target_sector_idx if _mission else 0)
-	var ambush_nebula: Dictionary = {}
-	if ambush_rng.randf() < 0.5:
-		ambush_nebula = _pick_approach_nebula()
-
-	var rng := RandomNumberGenerator.new()
-	# Deterministic (Agent #5): was rng.randomize(). A sector-load builder must
-	# lay the identical battlefield on every lockstep peer, so the seed comes
-	# from the sector + match seed instead of wall-clock entropy.
-	rng.seed = SimRand.mix([_sector_seed(), 14])
-	# Pack pulled left onto the approach axis (Hybrid): was 0.65·W (~12.9k px from
-	# the x≈1415 arrival), now 0.52·W so contact comes in a shorter cruise.
-	var cx := WORLD_W * 0.52
-	var cy := WORLD_H * 0.5
-	var destroyers: int = maxi(int(fleet.get("destroyers", 0)), 2)
-	var frigates: int = int(fleet.get("frigates", 0))
-	for i in destroyers:
-		var u: TUnit
-		if not ambush_nebula.is_empty():
-			# Place the destroyer somewhere inside the nebula. Sample within the
-			# blob silhouette; fall back to the centre if no inside sample lands
-			# (shouldn't happen with the budget below, but keeps the spawn safe).
-			var pos := _sample_inside_nebula(ambush_nebula, rng)
-			u = _new_enemy("destroyer", pos, rng)
-			# Override the standard "advance" assignment with ambush state and
-			# re-anchor patrol_center to the nebula so the destroyer orbits its
-			# hiding spot until acquired.
-			u.ai_state = "ambush"
-			u.is_aggressive = true
-			var nc: Vector2 = ambush_nebula["center"]
-			var nr: float   = ambush_nebula["radius"]
-			u.patrol_center = nc
-			# Orbit nearer the cloud edge (was 0.45/120/320) so the ambusher
-			# acquires an approaching wing at a felt range on the 8x map instead
-			# of only at knife distance.
-			u.patrol_radius = clampf(nr * 0.55, 320.0, 700.0)
-			u.patrol_angle = rng.randf() * TAU
-		else:
-			var spread := (float(i) - float(destroyers - 1) * 0.5) * 200.0
-			var pos := Vector2(cx + rng.randf_range(-250, 250), cy + spread + rng.randf_range(-30, 30))
-			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
-			u = _new_enemy("destroyer", pos, rng)
-			_make_aggressive(u)
-		if _primary_id == -1:
-			u.is_primary_target = true
-			_primary_id = u.id
-	# Frigate outriders stay outside the nebula — they're the visible tell. When
-	# an ambush nebula is chosen, anchor them around IT (not the pack centre) so
-	# they point the player at the right cloud; otherwise hold the pack line.
-	var frig_cx: float = float(ambush_nebula["center"].x) if not ambush_nebula.is_empty() else cx
-	var frig_cy: float = float(ambush_nebula["center"].y) if not ambush_nebula.is_empty() else cy
-	for i in frigates:
-		var spread := (float(i) - float(frigates - 1) * 0.5) * 160.0
-		var pos := Vector2(frig_cx + rng.randf_range(-300, 300), frig_cy + spread + rng.randf_range(-30, 30))
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		var f := _new_enemy("frigate", pos, rng)
-		_make_aggressive(f)
-	if _primary_id == -1:
-		var u := _new_enemy("destroyer", Vector2(cx, cy), rng)
-		_make_aggressive(u)
-		u.is_primary_target = true
-		_primary_id = u.id
-
-
-# Pick the nebula nearest the carrier's APPROACH corridor — a point on the
-# advance axis between arrival and the pack, biased so the ambush actually sits
-# where the player will pass. Off-band clouds (far from the centre y-band) are
-# rejected so the trap can't end up off to one side of the 8x map. Returns {}
-# if no on-band nebula exists. Used by the SWEEP ambush variant.
-func _pick_approach_nebula() -> Dictionary:
-	var ref := Vector2(WORLD_W * 0.45, WORLD_H * 0.5)
-	var y_band := WORLD_H * 0.18
-	var best: Dictionary = {}
-	var best_d := INF
-	for h in _hazards:
-		if String(h["kind"]) != "nebula":
-			continue
-		var hc: Vector2 = h["center"]
-		if absf(hc.y - WORLD_H * 0.5) > y_band:
-			continue   # off the advance band — player would never pass it
-		var d: float = (hc - ref).length_squared()
-		if d < best_d:
-			best_d = d
-			best = h
-	return best
-
-
-# Sample a position inside the nebula silhouette by rolling within the radius
-# and confirming via _in_nebula. Caps attempts so this never spins forever;
-# returns the nebula centre on exhaustion.
-func _sample_inside_nebula(neb: Dictionary, rng: RandomNumberGenerator) -> Vector2:
-	var c: Vector2 = neb["center"]
-	var r: float   = neb["radius"]
-	for _attempt in 24:
-		var ang := rng.randf() * TAU
-		var dist: float = sqrt(rng.randf()) * r * 0.8
-		var p := c + Vector2(cos(ang), sin(ang)) * dist
-		if _in_nebula(p):
-			return p
-	return c
-
-
-func _spawn_defend() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
-	# Bastion anchored left-of-centre (Hybrid pull-left): the carrier arrives at
-	# x≈1415 and the station was pinned at world-centre (x≈9900) — ~8.5k px away,
-	# so waves battered it before the player could arrive. DEFEND_BASTION_AX brings
-	# the stand within a short cruise while leaving a "push in to relieve it" beat.
-	var center := Vector2(WORLD_W * DEFEND_BASTION_AX, WORLD_H * 0.5)
-	# Critical-DEFEND (HQ-adjacent under heavy push) is a fortified, four-wave
-	# stand. Standard-DEFEND (any friendly sector losing ground) is the
-	# baseline three-wave fight with thinner garrison.
-	var is_critical: bool = _mission != null and _mission.is_critical
-
-	# Stationary space station at sector centre. Critical-DEFEND adds 30%
-	# to the station's effective hull pool — HQ approach is a fortified
-	# bastion, not just a depot cluster.
-	var st := TUnit.new()
-	st.id = _next_id; _next_id += 1
-	st.team = 0
-	st.faction = _side_faction(0)
-	st.unit_type = "station"
-	st.is_station = true
-	st.position = center
-	st.hull = 1.0
-	st.initial_hull = 1.0
-	if is_critical:
-		# Effective +30% hull. Hull is capped at 1.0 in repair logic, so we
-		# scale incoming damage instead of raising the ceiling.
-		st.hull_damage_mul = 1.0 / 1.3
-	st.speed = 0.0
-	st.accel = 0.0
-	st.turn_rate = 0.0
-	st.attack_power = 0.55
-	st.defense = 0.04   # evasion — huge stationary fortress, very easy to hit
-	st.attack_range = 180.0
-	st.detect_range = 200.0
-	_populate_weapons(st)
-	_units[st.id] = st
-	_station_id = st.id
-
-	# Supply depots scattered around the station. Worth defending: more than
-	# half lost = mission fail. Critical-DEFEND uses a tighter 2-depot ring
-	# (HQ approach is fortified, not sprawling); standard uses 2-3.
-	_depot_ids.clear()
-	var depot_count: int = 2 if is_critical else rng.randi_range(2, 3)
-	_depot_initial_count = depot_count
-	for i in depot_count:
-		var theta: float = rng.randf_range(0.0, TAU) + float(i) * TAU / float(depot_count)
-		# Ring scaled up for 8x-map legibility (was 420–560 on the small map).
-		var dist: float = rng.randf_range(1400.0, 1900.0)
-		var dpos := center + Vector2(cos(theta), sin(theta)) * dist
-		var d := TUnit.new()
-		d.id = _next_id; _next_id += 1
-		d.team = 0
-		d.faction = _side_faction(0)
-		d.unit_type = "transport"
-		d.is_escort_target = true
-		d.position = dpos
-		d.destination = dpos
-		d.hull = 1.0
-		d.initial_hull = 1.0
-		d.speed = 0.0
-		d.accel = 0.0
-		d.turn_rate = 0.0
-		d.attack_power = 0.0
-		d.defense = 0.10   # evasion — parked depot, sitting target
-		d.attack_range = 0.0
-		d.detect_range = 200.0
-		_units[d.id] = d
-		_depot_ids.append(d.id)
-
-	# NPC garrison — sector's friendly fleet stages around the station.
-	# Standard-DEFEND thins garrison ~30% (sector is being lost — fewer
-	# survivors are still able to fight). Critical-DEFEND keeps full strength.
-	var ffleet := _mission.friendly_fleet_snapshot if _mission else {}
-	var garrison_thin: float = 1.0 if is_critical else 0.7
-	var garrison_idx := 0
-	for entry in [["cruisers", "cruiser"], ["destroyers", "destroyer"], ["frigates", "frigate"]]:
-		var key: String = entry[0]
-		var ftype: String = entry[1]
-		var raw: int = int(ffleet.get(key, 0))
-		var count: int = raw if is_critical else roundi(float(raw) * garrison_thin)
-		for i in count:
-			var theta: float = float(garrison_idx) * 0.9 + rng.randf_range(-0.2, 0.2)
-			# Garrison ring scaled up for 8x-map legibility (was 220–360).
-			var dist: float = rng.randf_range(750.0, 1100.0)
-			var pos := center + Vector2(cos(theta), sin(theta)) * dist
-			pos = pos.clamp(Vector2(200, 200), Vector2(WORLD_W - 200, WORLD_H - 200))
-			_new_npc_friendly(ftype, pos, rng)
-			garrison_idx += 1
-
-	# Wave composition — derived from the sector's enemy fleet snapshot.
-	# Critical-DEFEND distributes the same enemy count across 4 waves with a
-	# heavier boss (cruiser + previous content); standard-DEFEND uses 3.
-	_wave_data = _build_defend_waves(rng, is_critical)
-	_wave_num = 0
-	_wave_timer = 6.0   # First wave after 6 s
-	_command_target_id = -1
-
-
-func _build_defend_waves(_rng: RandomNumberGenerator, is_critical: bool = false) -> Array:
-	# Pulls totals from the mission's enemy_fleet_snapshot, then distributes
-	# them across waves. The final wave inherits any remainder so the climax
-	# is always the heaviest. If the sector has no cruisers, a boss cruiser
-	# is still spawned in the final wave as the command target (sector intel
-	# guesses wrong — the enemy concentrated capitals for this assault).
-	# Critical-DEFEND uses 4 waves (probe / push / pincer / boss) and bumps
-	# the boss wave with an extra cruiser; standard-DEFEND uses 3.
-	var efleet := _mission.enemy_fleet_snapshot if _mission else {}
-	var f_total: int = maxi(int(efleet.get("frigates", 0)), 4)
-	var d_total: int = maxi(int(efleet.get("destroyers", 0)), 2)
-	var c_total: int = int(efleet.get("cruisers", 0))
-
-	var waves: Array = []
-	if is_critical:
-		# 4-wave critical: probe / push / pincer / boss. Frigate split
-		# 25/25/25/25, destroyers 0/0/50/50, cruisers all in boss + extra.
-		waves = [
-			{"frigates": 0, "destroyers": 0, "cruisers": 0},
-			{"frigates": 0, "destroyers": 0, "cruisers": 0},
-			{"frigates": 0, "destroyers": 0, "cruisers": 0},
-			{"frigates": 0, "destroyers": 0, "cruisers": 0, "command": true},
-		]
-		var f0: int = maxi(f_total / 4, 1)
-		var f1: int = maxi(f_total / 4, 1)
-		var f2: int = maxi(f_total / 4, 1)
-		waves[0]["frigates"] = f0
-		waves[1]["frigates"] = f1
-		waves[2]["frigates"] = f2
-		waves[3]["frigates"] = maxi(f_total - f0 - f1 - f2, 1)
-		var d2: int = maxi(d_total / 2, 1)
-		waves[2]["destroyers"] = d2
-		waves[3]["destroyers"] = maxi(d_total - d2, 1)
-		# Boss wave: previous content + 1 extra cruiser (Phase-2 spec).
-		waves[3]["cruisers"] = maxi(c_total, 1) + 1
-		return waves
-
-	# Standard 3-wave path (legacy behaviour preserved).
-	waves = [
-		{"frigates": 0, "destroyers": 0, "cruisers": 0},
-		{"frigates": 0, "destroyers": 0, "cruisers": 0},
-		{"frigates": 0, "destroyers": 0, "cruisers": 0, "command": true},
-	]
-	# Frigates: 30 / 30 / 40
-	waves[0]["frigates"] = maxi(f_total / 3, 1)
-	waves[1]["frigates"] = maxi(f_total / 3, 1)
-	waves[2]["frigates"] = f_total - int(waves[0]["frigates"]) - int(waves[1]["frigates"])
-	# Destroyers: 0 / 50 / 50
-	waves[1]["destroyers"] = maxi(d_total / 2, 1)
-	waves[2]["destroyers"] = maxi(d_total - int(waves[1]["destroyers"]), 1)
-	# Cruisers: all in wave 3, plus the guaranteed command cruiser
-	waves[2]["cruisers"] = maxi(c_total, 1)
-	return waves
-
-
-func _spawn_recon(fleet: Dictionary) -> void:
-	var rng := RandomNumberGenerator.new()
-	# Deterministic (Agent #5): was rng.randomize(). A sector-load builder must
-	# lay the identical battlefield on every lockstep peer, so the seed comes
-	# from the sector + match seed instead of wall-clock entropy.
-	rng.seed = SimRand.mix([_sector_seed(), 15])
-
-	# Three scan nodes in an equilateral triangle, recentred left-of-centre
-	# (Hybrid pull-left): was 0.60·W (~10.5k px from the x≈1415 arrival, so the
-	# hidden-node reveal game only began after a long empty crawl). Ring widened
-	# to ~2400 px so the three nodes are a deliberate patrol, not a clump.
-	var center := Vector2(WORLD_W * 0.32, WORLD_H * 0.5)
-	var ring_r := 2400.0
-	var rotation := rng.randf_range(0.0, TAU)
-	for i in 3:
-		var theta: float = rotation + float(i) * TAU / 3.0
-		var pos := center + Vector2(cos(theta), sin(theta)) * ring_r
-		pos = pos.clamp(Vector2(1130, 1130), Vector2(WORLD_W - 1700, WORLD_H - 1130))
-		_scan_nodes.append({
-			"center": pos,
-			"radius": SCAN_NODE_RADIUS,
-			"progress": 0.0,
-			"done": false,
-			# Hidden by default — players must surface nodes by Scout/Stealth
-			# Fighter detect sweep or Active Ping. Closest-to-carrier seed is
-			# revealed below so the player has a starting handle.
-			"revealed": false,
-		})
-
-	# Reveal the node closest to the player carrier so the mission has a
-	# starting beacon. Other two stay hidden until detected or pinged.
-	if _scan_nodes.size() > 0:
-		var seed_pos := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
-		var seed_carrier: TUnit = _mission_owner_carrier()
-		if seed_carrier != null:
-			seed_pos = seed_carrier.position
-		var nearest_idx := 0
-		var nearest_d2: float = INF
-		for i in _scan_nodes.size():
-			var npos: Vector2 = _scan_nodes[i]["center"]
-			var d2: float = seed_pos.distance_squared_to(npos)
-			if d2 < nearest_d2:
-				nearest_d2 = d2
-				nearest_idx = i
-		_scan_nodes[nearest_idx]["revealed"] = true
-
-	# Hunters spawn in an arc on the cluster's FAR (deep-map) side so they read as
-	# the sector closing on the scan from the interior — denser than the old
-	# whole-map scatter (counts ×1.4), staggered via search_repath_timer into
-	# loose waves the player threads rather than a wall. ai_state = "hunt".
-	var hunt_x0: float = center.x
-	var hunt_x1: float = WORLD_W * 0.75
-	var hunt_y0: float = center.y - WORLD_H * 0.25
-	var hunt_y1: float = center.y + WORLD_H * 0.25
-	var frigates: int = maxi(roundi(float(maxi(int(fleet.get("frigates", 0)), 1)) * 1.4), 2)
-	for i in frigates:
-		var pos := Vector2(rng.randf_range(hunt_x0, hunt_x1), rng.randf_range(hunt_y0, hunt_y1))
-		var u := _new_enemy("frigate", _clamp_world(pos), rng)
-		u.is_stealth = true
-		u.ai_state = "hunt"
-		u.search_repath_timer = rng.randf_range(0.0, 4.0)  # phase-stagger
-	var destroyers: int = roundi(float(int(fleet.get("destroyers", 0))) * 1.4)
-	for i in destroyers:
-		var pos := Vector2(rng.randf_range(hunt_x0, hunt_x1), rng.randf_range(hunt_y0, hunt_y1))
-		var u := _new_enemy("destroyer", _clamp_world(pos), rng)
-		u.ai_state = "hunt"
-		u.search_repath_timer = rng.randf_range(0.0, 4.0)
-
+	_mission_spawns._wake_co_nebula_ambushers(trigger, target_id)
 
 # BATTLE archetype values (mirror MissionGenerator._try_battle classification):
 #   BATTLE_MIXED_SCRAP (0) — fallback layout, mid-arena clash
@@ -10664,147 +8306,9 @@ const BATTLE_MIXED_SCRAP := 0
 const BATTLE_CARRIER_DUEL := 1
 const BATTLE_CRUISER_LINE := 2
 
+
 func _spawn_battle() -> void:
-	# Fleet-on-fleet engagement. Enemies anchor on the right side (their usual
-	# spawn corridor); friendly NPC capitals from the sector's friendly_fleet
-	# stage in a forward line ahead of the carrier. The carrier and player
-	# wings fly in from the left as normal. Archetype tweaks the layout —
-	# CARRIER_DUEL widens the gap so carriers can launch first; CRUISER_LINE
-	# stacks capitals abreast for a broadside engagement.
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 7))
-
-	var archetype: int = _mission.archetype if _mission else BATTLE_MIXED_SCRAP
-
-	# Enemy side — same layout as _spawn_enemy_fleet, primary = first capital.
-	var efleet := _cap_sector_fleet(_mission.enemy_fleet_snapshot if _mission \
-		else {"cruisers": 1, "destroyers": 2, "frigates": 2})
-
-	# Per-archetype anchor x (Hybrid pull-left). The lines used to anchor ~12.7–
-	# 13.9k px apart (enemy at WORLD_W-1700 / 0.85·W, friendly at 5380 / 0.15·W),
-	# so two capital lines crawled toward each other for ~200 s and the carrier
-	# (far left) never joined. Now both stage in the left third near arrival:
-	# MIXED/CRUISER ~2.8k px apart (legible "two walls collide"); CARRIER_DUEL
-	# keeps a bounded ~4.1k px gap so force-launched wings actually arrive.
-	var ex: float
-	match archetype:
-		BATTLE_CARRIER_DUEL:
-			ex = 6500.0
-		_:
-			ex = 5200.0
-	var ey := WORLD_H * 0.5
-	var primary_set := false
-	# Layout entries: [class_key, anchor_x, anchor_y, row_spread_y]
-	# CRUISER_LINE flips to a broadside formation — capitals abreast on a
-	# perpendicular line at the anchor x, frigates pushed 400 px forward as
-	# outriders. Other archetypes use the legacy column layout (capitals near
-	# the anchor, frigates trailing rear). row_spread_y controls the
-	# perpendicular gap between same-class siblings.
-	var enemy_layout: Array
-	if archetype == BATTLE_CRUISER_LINE:
-		enemy_layout = [
-			["carriers",         ex,         ey, 360.0],
-			["support_carriers", ex,         ey, 360.0],
-			["cruisers",         ex,         ey, 360.0],
-			["destroyers",       ex - 200.0, ey, 360.0],
-			["frigates",         ex - 400.0, ey, 420.0],   # outriders ahead of the line
-		]
-	else:
-		# Legacy MIXED_SCRAP / CARRIER_DUEL column layout. row_spread_y is 200
-		# everywhere here (matches the pre-archetype hard-coded value).
-		enemy_layout = [
-			["carriers",         ex + 150.0, ey, 200.0],
-			["support_carriers", ex +  75.0, ey, 200.0],
-			["cruisers",         ex,         ey, 200.0],
-			["destroyers",       ex - 300.0, ey, 200.0],
-			["frigates",         ex - 550.0, ey, 200.0],
-		]
-	# Track every enemy carrier we mint so we can force-launch their hangars
-	# in CARRIER_DUEL — we override the normal trigger-range gate so wings are
-	# in the air at t=0 instead of waiting for the player line to close.
-	var enemy_carriers: Array = []   # Array[TUnit] — plain Array because TUnit is an inner class
-	# CARRIER_DUEL forces the carrier itself to be the primary target —
-	# overrides the default "first capital spawned wins primary" pick.
-	var force_primary_carrier := (archetype == BATTLE_CARRIER_DUEL)
-	for u: TUnit in _lay_fleet_line(efleet, "enemy", enemy_layout, rng):
-		_make_aggressive(u)   # close the gap and engage the friendly line
-		if u.unit_type == "carrier":
-			enemy_carriers.append(u)
-		# Default primary pick: first capital. CARRIER_DUEL skips this so
-		# the carrier itself can claim the slot below.
-		if not primary_set and not force_primary_carrier:
-			u.is_primary_target = true
-			_primary_id = u.id
-			primary_set = true
-	# CARRIER_DUEL: promote the (first) enemy carrier to primary target.
-	if force_primary_carrier and not enemy_carriers.is_empty():
-		var carrier: TUnit = enemy_carriers[0]
-		carrier.is_primary_target = true
-		_primary_id = carrier.id
-		primary_set = true
-	if not primary_set:
-		var u := _new_enemy("cruiser", Vector2(ex, ey), rng)
-		u.ai_state = "advance"
-		u.is_aggressive = true
-		u.is_primary_target = true
-		_primary_id = u.id
-
-	# Friendly NPC line — staged just ahead of the carrier arrival (x≈1415) so
-	# the carrier and its air wing are in support range of the clash (Hybrid
-	# pull-left). Same anchor for all archetypes; the enemy ex sets the gap.
-	var ffleet: Dictionary = _cap_sector_fleet(
-		_mission.friendly_fleet_snapshot if _mission else {})
-	var fx := 2400.0
-	var fy := WORLD_H * 0.5
-	var friendly_layout: Array
-	if archetype == BATTLE_CRUISER_LINE:
-		friendly_layout = [
-			["carriers",         fx,         fy, 360.0],
-			["support_carriers", fx,         fy, 360.0],
-			["cruisers",         fx,         fy, 360.0],
-			["destroyers",       fx + 200.0, fy, 360.0],
-			["frigates",         fx + 400.0, fy, 420.0],   # outriders ahead of the line
-		]
-	else:
-		# Legacy MIXED_SCRAP / CARRIER_DUEL column layout. row_spread_y = 200
-		# matches the pre-archetype hard-coded value.
-		friendly_layout = [
-			["carriers",         fx - 150.0, fy, 200.0],
-			["support_carriers", fx -  75.0, fy, 200.0],
-			["cruisers",         fx,         fy, 200.0],
-			["destroyers",       fx + 250.0, fy, 200.0],
-			["frigates",         fx + 500.0, fy, 200.0],
-		]
-	_lay_fleet_line(ffleet, "friendly", friendly_layout, rng)
-
-	# CARRIER_DUEL: force every enemy carrier to launch its full hangar at
-	# t=0 instead of waiting for the standard trigger-range gate. The player
-	# carrier (NPC carrier on the friendly side, if any) is left alone — its
-	# hangar runs on its own schedule.
-	if archetype == BATTLE_CARRIER_DUEL:
-		for carrier: TUnit in enemy_carriers:
-			_force_launch_enemy_hangar(carrier)
-
-
-# Force-launch every docked wing on an enemy carrier immediately. Used by
-# BATTLE_CARRIER_DUEL so both fleets meet with their hangars in the air.
-func _force_launch_enemy_hangar(parent: TUnit) -> void:
-	if parent.hull <= 0.0:
-		return
-	# Walk every wing leader (craft_idx == 0) parented to this carrier and
-	# launch the whole flight via the existing launch path.
-	var leaders: Array = []   # Array[TUnit] — plain Array because TUnit is an inner class
-	for u: TUnit in _units.values():
-		if u.team == 1 and u.is_wing and u.craft_idx == 0 \
-				and u.parent_id == parent.id \
-				and u.docked and u.hull > 0.0 and u.dock_timer <= 0.0:
-			leaders.append(u)
-	for wing: TUnit in leaders:
-		_launch_enemy_wing(wing)
-	# Subsequent launches (if hangar is somehow refilled) follow the normal
-	# cadence; reset cooldown so the next natural launch isn't double-gated.
-	parent.launch_cooldown = ENEMY_LAUNCH_INTERVAL
-
+	_mission_spawns._spawn_battle()
 
 # Per-side ship cap on populated sector maps (BATTLE missions and ambient
 # sector garrisons alike). Sector fleets can climb past 40 in a long campaign;
@@ -10815,555 +8319,9 @@ func _force_launch_enemy_hangar(parent: TUnit) -> void:
 # bookkeeping is unaffected.
 const SECTOR_FLEET_CAP := 40
 
-func _cap_sector_fleet(fleet: Dictionary) -> Dictionary:
-	var total: int = 0
-	for k in fleet:
-		total += int(fleet.get(k, 0))
-	if total <= SECTOR_FLEET_CAP:
-		return fleet
-	var capped := {
-		"carriers": 0, "support_carriers": 0, "cruisers": 0,
-		"destroyers": 0, "frigates": 0,
-	}
-	var remaining: int = SECTOR_FLEET_CAP
-	for k in ["carriers", "support_carriers", "cruisers", "destroyers", "frigates"]:
-		var have: int = int(fleet.get(k, 0))
-		var take: int = mini(have, remaining)
-		capped[k] = take
-		remaining -= take
-		if remaining <= 0:
-			break
-	return capped
-
-
-# Lay a fleet's capital line into the arena from a per-class layout table and
-# mint one TUnit per ship. Extracted from the (previously triplicated) class→
-# position loop in _spawn_enemy_fleet / _spawn_battle so ambient sector spawns
-# (Part 4) reuse the exact same geometry.
-#
-#   fleet  — class-key → count dict (frigates / destroyers / cruisers /
-#            support_carriers / carriers)
-#   side   — "enemy" mints team-1 capitals via _new_enemy; "friendly" mints
-#            team-0 is_npc_capital mirrors via _new_npc_friendly
-#   layout — Array of [class_key, anchor_x, anchor_y, row_spread_y] entries; the
-#            caller controls ordering (heaviest-first sets the primary pick) and
-#            per-class anchors / spreads, preserving each call site's formation.
-#   rng    — seeded generator shared with the caller for replay-stable jitter.
-#
-# Returns the spawned units in layout order (the caller decides primary /
-# aggression / posture). Position jitter and the world-edge clamp match the
-# legacy loop exactly so existing mission silhouettes are unchanged.
-func _lay_fleet_line(fleet: Dictionary, side: String, layout: Array,
-		rng: RandomNumberGenerator) -> Array:
-	var spawned: Array = []   # Array[TUnit] — plain Array because TUnit is inner
-	for entry in layout:
-		var count: int = fleet.get(entry[0], 0)
-		for i in count:
-			var spread := float(i) - float(count - 1) * 0.5
-			var pos := Vector2(
-				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * float(entry[3]) + rng.randf_range(-40, 40)
-			)
-			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
-			var key: String = entry[0]
-			var type: String
-			if key == "support_carriers":
-				type = "support_carrier"
-			else:
-				type = key.rstrip("s")
-			var u: TUnit
-			if side == "friendly":
-				u = _new_npc_friendly(type, pos, rng)
-			else:
-				u = _new_enemy(type, pos, rng)
-			spawned.append(u)
-	return spawned
-
-
-func _spawn_relieve() -> void:
-	# RELIEVE: an allied fleet is already engaged and outnumbered. Friendlies
-	# stage in mid-arena (closer to the player than BATTLE so the player can
-	# reach them quickly); enemies are pushed forward right on top of the
-	# friendly line, already inside detect range — combat is live the second
-	# the carrier jumps in. Win = all enemies dead. Fail = all NPC friendlies
-	# dead. Carrier-destroyed loss is universal (handled in _tick_mission).
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
-
-	# Wounded-start triage RNG — seeded from the sector index alone so replays of
-	# the same sector show consistent triage state but different sectors feel
-	# fresh. Kept separate from `rng` (which seeds positions) so adding/removing
-	# wounding logic doesn't shift formation jitter.
-	var triage_rng := RandomNumberGenerator.new()
-	triage_rng.seed = hash(_mission.target_sector_idx if _mission else 11)
-
-	# Friendly NPC line — anchored just ahead of the carrier's arrival (Hybrid
-	# pull-left). Was mid-arena (0.55·W ≈ 10.9k px) while the carrier arrives at
-	# x≈1415, so the 25%-hull critical ally died long before the player could
-	# reach it. Now the relief is a short cruise; the enemy line still spawns on
-	# the deep-map side (fx + 700) pursuing toward the carrier.
-	var ffleet: Dictionary = _mission.friendly_fleet_snapshot if _mission else {}
-	var fx := 1415.0 + RELIEVE_ALLY_STANDOFF
-	var fy := WORLD_H * 0.5
-	var allies: Array = []
-	for entry in [
-		["carriers",         fx - 150.0, fy, 120.0],
-		["support_carriers", fx -  75.0, fy, 150.0],
-		["cruisers",         fx,         fy, 180.0],
-		["destroyers",       fx + 200.0, fy, 240.0],
-		["frigates",         fx + 400.0, fy, 320.0],
-	]:
-		var count: int = ffleet.get(entry[0], 0)
-		for i in count:
-			var spread := float(i) - float(count - 1) * 0.5
-			var pos := Vector2(
-				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
-			)
-			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
-			var fkey: String = entry[0]
-			var ftype: String
-			if fkey == "support_carriers":
-				ftype = "support_carrier"
-			else:
-				ftype = fkey.rstrip("s")
-			allies.append(_new_npc_friendly(ftype, pos, rng))
-
-	# Wounded-start state — allies are already engaged and bloodied. Most spawn
-	# at 40–85% hull; one designated "critical" ally spawns at 25%. Critical pick
-	# = highest-class ally (carrier > support_carrier > cruiser > destroyer >
-	# frigate); ties broken by spawn order (first spawned wins).
-	var critical_idx: int = -1
-	var critical_rank: int = -1
-	for i in allies.size():
-		var rank: int = int(_RELIEVE_CRITICAL_RANK.get(allies[i].unit_type, 0))
-		if rank > critical_rank:
-			critical_rank = rank
-			critical_idx = i
-	for i in allies.size():
-		var u: TUnit = allies[i]
-		if i == critical_idx:
-			u.hull = 0.25
-			u.is_critical_ally = true
-		else:
-			u.hull = triage_rng.randf_range(0.4, 0.85)
-
-	# Enemy line — pushed forward into the friendly formation. Already in
-	# detect range, so they spawn straight into pursue/attack. Primary target
-	# = first enemy capital so the briefing arrow has something to point at.
-	var efleet := _mission.enemy_fleet_snapshot if _mission \
-		else {"cruisers": 2, "destroyers": 4, "frigates": 4}
-	var ex := fx + 700.0
-	var ey := fy
-	var primary_set := false
-	for entry in [
-		["carriers",         ex + 150.0, ey, 120.0],
-		["support_carriers", ex +  75.0, ey, 150.0],
-		["cruisers",         ex,         ey, 180.0],
-		["destroyers",       ex - 250.0, ey, 280.0],
-		["frigates",         ex - 450.0, ey, 400.0],
-	]:
-		var count: int = efleet.get(entry[0], 0)
-		for i in count:
-			var spread := float(i) - float(count - 1) * 0.5
-			var pos := Vector2(
-				float(entry[1]) + rng.randf_range(-60, 60),
-				float(entry[2]) + spread * 200.0 + rng.randf_range(-40, 40)
-			)
-			pos = pos.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
-			var ekey: String = entry[0]
-			var etype: String
-			if ekey == "support_carriers":
-				etype = "support_carrier"
-			else:
-				etype = ekey.rstrip("s")
-			var u := _new_enemy(etype, pos, rng)
-			u.ai_state = "advance"
-			u.is_aggressive = true
-			if not primary_set:
-				u.is_primary_target = true
-				_primary_id = u.id
-				primary_set = true
-	if not primary_set:
-		var u := _new_enemy("cruiser", Vector2(ex, ey), rng)
-		u.ai_state = "advance"
-		u.is_aggressive = true
-		u.is_primary_target = true
-		_primary_id = u.id
-
 
 func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
-	# Mirrors _new_enemy but team 0 with is_npc_capital = true. Same stat table
-	# (ENEMY_STATS) — capital ships of either side share the same tuning.
-	var side_f: int = _side_faction(0)
-	var stats: Array = _npc_stats(type, side_f)
-	var u := TUnit.new()
-	u.id = _next_id; _next_id += 1
-	u.team = 0
-	_stamp_faction(u, side_f)
-	u.unit_type = type
-	u.is_npc_capital = true
-	u.position = pos
-	u.facing = 0.0   # face the enemy line
-	u.hull = 1.0
-	u.initial_hull = 1.0
-	u.speed = stats[0]
-	u.attack_power = stats[1]
-	u.defense = stats[2]
-	u.attack_range = stats[3]
-	u.detect_range = stats[4]
-	u.patrol_center = pos
-	u.patrol_radius = stats[5]
-	u.accel = stats[6]
-	u.turn_rate = stats[7]
-	u.patrol_angle = rng.randf() * TAU
-	u.ai_state = "advance"   # active battle — close on the enemy line
-	u.is_aggressive = true
-	_populate_weapons(u)
-	# Match _new_enemy: NPC capitals fight at their longest-weapon envelope.
-	var longest_weapon_range: float = _max_weapon_range(u)
-	if longest_weapon_range > u.attack_range:
-		u.attack_range = longest_weapon_range
-	_units[u.id] = u
-	_faction_spawned(u)
-	return u
-
-
-func _spawn_escort(is_resupply: bool) -> void:
-	if is_resupply:
-		_spawn_escort_resupply()
-		return
-
-	var rng := RandomNumberGenerator.new()
-	# Deterministic (Agent #5): was rng.randomize(). A sector-load builder must
-	# lay the identical battlefield on every lockstep peer, so the seed comes
-	# from the sector + match seed instead of wall-clock entropy.
-	rng.seed = SimRand.mix([_sector_seed(), 16])
-	# Lane shortened to the left third (Hybrid): RESUPPLY_LANE_END_FRAC·W instead
-	# of crossing the whole 19k-px map (a ~3-minute crawl that implicitly required
-	# time-accel). Fictionally correct too — supply is pushed INTO the contested
-	# sector, not across the entire enemy hemisphere.
-	var start_pos := Vector2(620.0, WORLD_H * 0.5 + rng.randf_range(-100, 100))
-	var dest_pos  := Vector2(WORLD_W * RESUPPLY_LANE_END_FRAC, WORLD_H * 0.5 + rng.randf_range(-80, 80))
-	_escort_dest = dest_pos
-
-	var et := TUnit.new()
-	et.id = _next_id; _next_id += 1
-	et.team = 0
-	et.faction = _side_faction(0)
-	et.unit_type = "transport"
-	et.is_escort_target = true
-	et.position = start_pos
-	et.destination = dest_pos
-	et.hull = 1.0
-	et.initial_hull = 1.0
-	et.speed = 130.0
-	et.accel = 60.0
-	et.turn_rate = 0.8
-	et.attack_power = 0.0
-	et.defense = 0.25   # evasion — moving freighter, modest jink under fire
-	et.attack_range = 0.0
-	et.detect_range = 200.0
-	_units[et.id] = et
-	_escort_id = et.id
-
-	# Blocking enemy along the route (single block for ESCORT non-resupply)
-	for i in 2:
-		var t := float(i + 1) / 3.0
-		var ex: float = lerp(start_pos.x, dest_pos.x, t)
-		var pos := Vector2(ex, WORLD_H * 0.5 + rng.randf_range(-220, 220))
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		_new_enemy("destroyer" if i == 0 else "frigate", pos, rng)
-	# Intercept frigates near destination. Deterministic count (Agent #5) — the
-	# surrounding positions already draw from the sector-seeded `rng`; only the
-	# count was a bare randi_range.
-	for _i in SimRand.randi_range_key(SimRand.mix([_sector_seed(), 17]), 2, 3):
-		var pos := Vector2(
-			dest_pos.x + rng.randf_range(-400, -80),
-			dest_pos.y + rng.randf_range(-300, 300)
-		)
-		pos = pos.clamp(Vector2(100, 100), Vector2(WORLD_W - 100, WORLD_H - 100))
-		_new_enemy("frigate", pos, rng)
-
-
-# ESCORT_RESUPPLY — 3-transport friendly convoy from the player corridor toward
-# a destination jump point on the enemy side of the sector. Spawns enemies on a
-# seeded ambush schedule keyed on the target sector index: half of the sector's
-# nebulas hide a frigate at the edge nearest the route, plus a destroyer
-# anchor block at the route midpoint and 2-3 frigates near the destination.
-# When the map has no nebulas (rare; _spawn_hazards always tries) we fall back
-# to the static block layout the legacy path used.
-func _spawn_escort_resupply() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 17))
-
-	# Lane shortened to the left third (Hybrid) — see _spawn_escort. ~7.7k px at
-	# ~130 px/s ≈ 60 s: a tense gauntlet, not a cross-map commute.
-	var start_pos := Vector2(620.0, WORLD_H * 0.5 + rng.randf_range(-100, 100))
-	var dest_pos  := Vector2(WORLD_W * RESUPPLY_LANE_END_FRAC, WORLD_H * 0.5 + rng.randf_range(-80, 80))
-	_escort_dest = dest_pos
-
-	# Spawn 3 transports in column, 220 px apart, all bound for the destination.
-	# craft_idx == 0 is the lead — flagged is_escort_target so the existing
-	# top-bar / minimap / inspect code targets the convoy as one entity.
-	var dir := (dest_pos - start_pos).normalized()
-	_resupply_transport_ids.clear()
-	_resupply_delivered = 0
-	_resupply_lost = 0
-	for i in RESUPPLY_CONVOY_SIZE:
-		var pos := start_pos - dir * float(i) * 220.0
-		var t := TUnit.new()
-		t.id = _next_id; _next_id += 1
-		t.team = 0
-		t.faction = _side_faction(0)
-		t.unit_type = "transport"
-		t.is_escort_target = true
-		t.position = pos
-		t.destination = dest_pos
-		t.facing = dir.angle()
-		t.hull = 1.0
-		t.initial_hull = 1.0
-		t.speed = 130.0   # outruns the carrier → forward-screen vs trail-guard choice
-		t.accel = 60.0
-		t.turn_rate = 0.8
-		t.attack_power = 0.0
-		t.defense = 0.25
-		t.attack_range = 0.0
-		t.detect_range = 200.0
-		_units[t.id] = t
-		_resupply_transport_ids.append(t.id)
-	# Lead transport carries the legacy escort id so HUD primary-target tracking
-	# (top bar, escort marker) keeps pointing at the convoy spearhead.
-	_escort_id = _resupply_transport_ids[0]
-
-	# Hazard-driven ambush schedule. Seeded RNG (above) so the same sector
-	# always yields the same ambush layout; lets a player who failed once
-	# learn the trap on a retry.
-	var nebula_centers: Array[Vector2] = []
-	var nebula_radii: Array[float] = []
-	for h in _hazards:
-		if String(h["kind"]) == "nebula":
-			nebula_centers.append(h["center"] as Vector2)
-			nebula_radii.append(float(h["radius"]))
-
-	var any_nebula_ambush := false
-	if not nebula_centers.is_empty():
-		# For each nebula on the map, 50% chance to plant a frigate inside, at
-		# the blob edge nearest the convoy route. The frigate detect range is
-		# halved (mirrors the NEBULA_SENSOR_MULT obscuration the player gets)
-		# so the convoy can slip past unless it strays close. ai_state stays
-		# "patrol" with patrol_center inside the cloud — the existing capital
-		# AI flips to pursue once detect_range catches a target, giving the
-		# ambush the desired "lurk then pounce" feel without a new state.
-		var nebula_ambush_count := 0
-		for i in nebula_centers.size():
-			if nebula_ambush_count >= 2:
-				break   # cap nebula ambushers so difficulty-3 stays difficulty-3
-			if rng.randf() >= 0.5:
-				continue
-			var nc: Vector2 = nebula_centers[i]
-			var nr: float = nebula_radii[i]
-			# Project the nebula centre onto the route line (start → dest).
-			var route_pt := _closest_point_on_segment(start_pos, dest_pos, nc)
-			# Lane-band guard: on the shortened lane most of the 8x map's nebulas
-			# are nowhere near the route, so only ambush from clouds the convoy
-			# actually passes through.
-			if route_pt.distance_to(nc) > nr + 400.0:
-				continue
-			# Pick the edge point nearest the route. Clamp to a reduced radius so
-			# the spawn lands solidly inside the cloud, not hugging the rim.
-			var to_route := route_pt - nc
-			var inset_r: float = maxf(0.0, nr - 80.0)
-			var spawn_pos := nc
-			if to_route.length() > 0.01:
-				spawn_pos = nc + to_route.normalized() * inset_r
-			spawn_pos = spawn_pos.clamp(Vector2(100, 100),
-				Vector2(WORLD_W - 100, WORLD_H - 100))
-			var f := _new_enemy("frigate", spawn_pos, rng)
-			f.detect_range *= NEBULA_SENSOR_MULT
-			f.patrol_center = spawn_pos
-			f.patrol_radius = minf(f.patrol_radius, maxf(60.0, inset_r * 0.5))
-			f.ai_state = "patrol"
-			any_nebula_ambush = true
-			nebula_ambush_count += 1
-
-	if any_nebula_ambush:
-		# Three staged pressure beats along the (now short) lane so the gauntlet
-		# stays live between the nebula ambushes instead of one mid-route block:
-		#   t≈0.30 — frigate pair (first contact)
-		#   t≈0.55 — destroyer (the "punch through or screen" decision)
-		#   t≈0.85 — 2-3 frigates as the final block at the destination
-		for _i in 2:
-			var b1 := start_pos.lerp(dest_pos, 0.30) \
-				+ Vector2(rng.randf_range(-160.0, 160.0), rng.randf_range(-260.0, 260.0))
-			_new_enemy("frigate", _clamp_world(b1), rng)
-		var mid := start_pos.lerp(dest_pos, 0.55)
-		mid.y += rng.randf_range(-220.0, 220.0)
-		_new_enemy("destroyer", _clamp_world(mid), rng)
-		var final_block := rng.randi_range(2, 3)
-		for _i in final_block:
-			var pos := dest_pos + Vector2(
-				rng.randf_range(-400.0, -80.0),
-				rng.randf_range(-300.0, 300.0)
-			)
-			_new_enemy("frigate", _clamp_world(pos), rng)
-	else:
-		# No nebulas on the map — fall back to the static block layout the
-		# legacy escort path used so the mission still has bite.
-		for i in 3:
-			var t: float = float(i + 1) / 4.0
-			var ex: float = lerp(start_pos.x, dest_pos.x, t)
-			var pos := Vector2(ex, WORLD_H * 0.5 + rng.randf_range(-220.0, 220.0))
-			pos = pos.clamp(Vector2(100, 100),
-				Vector2(WORLD_W - 100, WORLD_H - 100))
-			_new_enemy("destroyer" if i == 0 else "frigate", pos, rng)
-		for _i in rng.randi_range(2, 3):
-			var pos := Vector2(
-				dest_pos.x + rng.randf_range(-400.0, -80.0),
-				dest_pos.y + rng.randf_range(-300.0, 300.0)
-			)
-			pos = pos.clamp(Vector2(100, 100),
-				Vector2(WORLD_W - 100, WORLD_H - 100))
-			_new_enemy("frigate", pos, rng)
-
-
-# Closest point on segment AB to P. Used by _spawn_escort_resupply to find the
-# nebula-edge spawn point nearest the convoy route.
-func _closest_point_on_segment(a: Vector2, b: Vector2, p: Vector2) -> Vector2:
-	var ab := b - a
-	var len2 := ab.length_squared()
-	if len2 <= 0.0001:
-		return a
-	var t := clampf((p - a).dot(ab) / len2, 0.0, 1.0)
-	return a + ab * t
-
-
-# LOGISTIC_STRIKE — enemy supply convoy crossing the sector. The transports
-# (team 1) move in column from a jump-in point on the right side toward a
-# jump-out point further along the same enemy edge, escorted by a destroyer
-# and a pair of frigates.
-#
-# Tiered outcome (see docs/mission-types.md #7):
-# the mission ends as soon as every transport is gone (destroyed or escaped);
-# the count of destroyed non-decoy transports drives outcome_tier 0–3 and the
-# scaled production debit applied to the sector.
-#
-# Convoy composition is driven by `_mission.archetype`:
-#   0 — 3× PLAIN
-#   1 — 1× HEAVY  +  1× PLAIN +  1× FAST
-#   2 — 1× HEAVY  +  1× ARMED +  1× DECOY
-func _spawn_logistic_strike(_fleet: Dictionary) -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 13))
-
-	# Convoy lane CROSSES the player's front-left arc (Hybrid rework): the old
-	# lane lived entirely in the right half and ran diagonally AWAY toward the
-	# far corner, so intercepting it from the x≈1415 arrival was an unwinnable
-	# stern-chase. Now it enters upper-left-of-centre and exits mid-right, cutting
-	# across the carrier's launch arc — the decision becomes "cut the line off"
-	# (perpendicular intercept), not "tail-chase". Lane ≈11.8k px at ~90 px/s
-	# ≈ 130 s, ample to launch wings onto a crossing vector.
-	var entry := Vector2(WORLD_W * 0.30, WORLD_H * 0.12)
-	var exit  := Vector2(WORLD_W * 0.78, WORLD_H * 0.62)
-	_logistic_jump_out = exit
-
-	_logistic_transport_ids.clear()
-	_logistic_escaped = 0
-
-	var archetype: int = _mission.archetype if _mission else 0
-	var variants: Array[String] = []
-	match archetype:
-		1:
-			variants.assign(["HEAVY", "PLAIN", "FAST"])
-		2:
-			variants.assign(["HEAVY", "ARMED", "DECOY"])
-		_:
-			variants.assign(["PLAIN", "PLAIN", "PLAIN"])
-	_logistic_initial_count = variants.size()
-
-	var dir := (exit - entry).normalized()
-	for i in variants.size():
-		var v: String = variants[i]
-		# Column stagger — first transport at the front, others trail behind.
-		var t: float = float(i) * 220.0
-		var pos := entry - dir * t
-		var u := TUnit.new()
-		u.id = _next_id; _next_id += 1
-		u.team = 1
-		u.faction = _side_faction(1)
-		u.unit_type = "transport"
-		u.position = pos
-		u.destination = exit
-		u.facing = dir.angle()
-		u.hull = 1.0
-		u.initial_hull = 1.0
-		u.speed = 90.0     # base; HEAVY/FAST scale off this below
-		u.accel = 40.0
-		u.turn_rate = 0.7
-		u.attack_power = 0.0
-		u.defense = 0.20   # evasion — convoy transport, light jink
-		u.attack_range = 0.0
-		u.detect_range = 0.0
-		u.variant = v
-		# Per-variant stat tweaks. ARMED also mounts a single rear-arc L_CANNON
-		# below; DECOY flags itself out of the kill tally.
-		match v:
-			"HEAVY":
-				u.hull = 2.0
-				u.initial_hull = 2.0
-				u.speed = 63.0    # 0.7× base
-			"FAST":
-				u.speed = 126.0   # 1.4× base
-			"ARMED":
-				# Rear cannon so the transport bites if a wing chases it on the
-				# tail. Mirrors the wing rear-turret pattern from WEAPONS_TABLE
-				# (see HEAVY_FIGHTER / BOMBER rear cannons). ordnance "none" —
-				# the transport doesn't drain carrier stores. attack_power must
-				# be > 0 for damage rolls to register.
-				u.attack_power = 0.5
-				u.attack_range = 240.0
-				u.detect_range = 500.0
-				u.weapons = [{
-					"kind":         "cannon",
-					"ordnance":     "none",
-					"arc_center":   PI,
-					"arc_half":     1.57080,   # ARC_REAR (180° total)
-					"range":        240.0,
-					"cd_max":       0.9,
-					"cd":           0.0,
-					"damage_mul":   0.5,
-					"bias_capital": 1.0,
-					"bias_fighter": 1.3,
-					"hp_x":         0.0,
-					"hp_y":         5.0,
-					"torpedo_turn_mul": 1.0,
-				}]
-			"DECOY":
-				u.is_decoy = true
-		_units[u.id] = u
-		_logistic_transport_ids.append(u.id)
-
-	# Tag the lead transport as the primary mission marker so the HUD points
-	# the player at the convoy.
-	if not _logistic_transport_ids.is_empty():
-		var lead: TUnit = _units[_logistic_transport_ids[0]]
-		lead.is_primary_target = true
-		_primary_id = lead.id
-
-	# Escorts — one destroyer flying alongside the column plus two frigates
-	# on flank. They patrol-aggro the player's wings as soon as they enter
-	# detect range. Numbers are deliberately modest: the convoy is the prize,
-	# not a fleet engagement.
-	var escort_anchor := entry + (exit - entry) * 0.25
-	var d := _new_enemy("destroyer", escort_anchor + Vector2(120.0, 0.0), rng)
-	_make_aggressive(d)
-	for j in 2:
-		var fpos := escort_anchor + Vector2(
-			rng.randf_range(-180.0, 180.0),
-			rng.randf_range(-260.0, 260.0)
-		)
-		var f := _new_enemy("frigate", fpos, rng)
-		_make_aggressive(f)
+	return _mission_spawns._new_npc_friendly(type, pos, rng)
 
 
 # ---------------------------------------------------------------------------
