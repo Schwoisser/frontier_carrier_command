@@ -240,3 +240,21 @@ Painted region backdrops are in (`specs/backgrounds.md`, `docs/rendering.md`
 - Player ATTACK ignores enemy-player capitals (case-sensitive type check); treat them like NPC capitals (decided 2026-12-08). Check `_wing_ready_to_launch` (team vs owner) for 2v2.
 - `docs/combat-units.md` does not yet describe the new bot standoff / wing targeting.
 - Perf leftovers: minimap redraw throttle not done; `_on_screen` hardcodes a 1280x720 viewport; PD carrier walk via `_carrier_ids` skipped (insertion-order tie-breaks).
+
+## TacticalView split leftovers (2026-12-08)
+
+TacticalView.gd was split 16.2k → 5.7k lines into `scripts/ui/tactical/` helpers
+(commits aea7d47, a2aaf7e, 1495985, fabe633). Pure move + forwarders; what stayed:
+
+- [ ] **Abilities / passives** (`_stance_on` … `_gunship_protectee`, ~600 lines) still on
+      the view, between the old Input and Spawn sections. Sim logic, wants its own helper.
+- [ ] **Overlay manager, base services, loadout overlay, jump FX, war-tick chips** sit
+      after `TacticalHazards`' old range; not combat, never moved.
+- [ ] **Bot-controller interface** (`_bot_*`, `_run_bot_controllers`) left in place on
+      purpose (bound via `Callable(self, ...)`, tests call it). Revisit with the bot AI work.
+- [ ] **Forwarder pruning:** ~120 one-line forwarders remain. Many exist only for tests;
+      moving those tests onto the helpers would let them go.
+- [ ] **Exit leak** "3 ObjectDB instances leaked / 1 resources still in use" at the end of
+      the test suite. Pre-existing (3c83e78 prints it too); not investigated.
+- [ ] **`mp_match_test.sh 2v2 4` is flaky:** one run on the merged tree had a client
+      confirm 0 ticks inside the 90 s timeout (0 desyncs); reruns on both trees passed.
