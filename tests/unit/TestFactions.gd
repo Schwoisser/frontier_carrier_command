@@ -566,7 +566,7 @@ func _test_stamping_single_player() -> void:
 			hangar += 1
 			eq("a hangar wing flies its carrier's faction", int(u.faction), LIT)
 	ok("the enemy carrier has hangar wings", hangar > 0)
-	var ally = v._new_npc_friendly("cruiser", Vector2(2000.0, 3000.0), _rng())
+	var ally = v._mission_spawns._new_npc_friendly("cruiser", Vector2(2000.0, 3000.0), _rng())
 	eq("an allied NPC capital flies the friendly side's faction", int(ally.faction), CAT)
 
 	# Looks follow the faction; the Federation keeps the role key it always showed.
@@ -657,11 +657,11 @@ func _test_stamping_match_fleet() -> void:
 	for entry in [[1, 0, CAT], [2, 1, FED]]:
 		var pid: int = entry[0]
 		var ps: PlayerState = GameManager.player(pid)
-		var carrier = v._spawn_match_carrier(pid, int(entry[1]), ps)
+		var carrier = v._spawner._spawn_match_carrier(pid, int(entry[1]), ps)
 		eq("match carrier of peer %d flies its faction" % pid, int(carrier.faction), int(entry[2]))
 		eq("…on its own side", int(carrier.team), int(entry[1]))
 		var before: Dictionary = v._units.duplicate()
-		v._spawn_match_wings(pid, int(entry[1]), ps, carrier)
+		v._spawner._spawn_match_wings(pid, int(entry[1]), ps, carrier)
 		var craft := 0
 		for id: int in v._units:
 			if not before.has(id):
@@ -840,25 +840,25 @@ func _test_hooks() -> void:
 
 	# outgoing_damage — the return value is the damage dealt.
 	var key: int = SimRand.mix([1, 2, 3])
-	var base_dmg: float = v._roll_damage(fighter, cannon, foe, key)
+	var base_dmg: float = v._tc_combat._roll_damage(fighter, cannon, foe, key)
 	h.out_mul = 3.0
-	approx("outgoing_damage scales the roll", v._roll_damage(fighter, cannon, foe, key),
+	approx("outgoing_damage scales the roll", v._tc_combat._roll_damage(fighter, cannon, foe, key),
 		base_dmg * 3.0, 0.0001)
 	h.out_mul = 1.0
 	var calls: int = h.n("outgoing_damage")
-	v._roll_damage(foe, _cannon_of(foe), fighter, key)
+	v._tc_combat._roll_damage(foe, _cannon_of(foe), fighter, key)
 	eq("a Federation attacker never reaches the hook", h.n("outgoing_damage"), calls)
 
 	# incoming_damage — after the hull multiplier, with the weapon kind.
 	fighter.hull = 1.0
-	v._apply_damage(foe, fighter, 0.2)
+	v._tc_combat._apply_damage(foe, fighter, 0.2)
 	approx("a hit lands through hull_mul", fighter.hull, 0.9, 0.0001)
 	eq("a default hit is a cannon hit", h.last_kind, "cannon")
-	v._apply_damage(foe, fighter, 0.2, "torpedo")
+	v._tc_combat._apply_damage(foe, fighter, 0.2, "torpedo")
 	eq("the weapon kind reaches the hook", h.last_kind, "torpedo")
 	h.absorb = true
 	var hull_before: float = fighter.hull
-	v._apply_damage(foe, fighter, 0.2)
+	v._tc_combat._apply_damage(foe, fighter, 0.2)
 	approx("an absorbed hit does no damage", fighter.hull, hull_before, 0.0001)
 	h.absorb = false
 
@@ -942,12 +942,12 @@ func _test_hooks() -> void:
 	# on_kill / on_death.
 	var kills: int = h.n("on_kill")
 	foe.hull = 0.01
-	v._apply_damage(fighter, foe, 5.0)
+	v._tc_combat._apply_damage(fighter, foe, 5.0)
 	eq("on_kill runs for the killer's faction", h.n("on_kill"), kills + 1)
 	eq("on_death is not called for a Federation victim", h.n("on_death"), 0)
 	var foe2 = v._new_enemy("cruiser", fighter.position + Vector2(60.0, 0.0), _rng())
 	fighter.hull = 0.01
-	v._apply_damage(foe2, fighter, 5.0)
+	v._tc_combat._apply_damage(foe2, fighter, 5.0)
 	eq("on_death runs for the victim's faction", h.n("on_death"), 1)
 	eq("on_kill is not called for a Federation killer", h.n("on_kill"), kills + 1)
 

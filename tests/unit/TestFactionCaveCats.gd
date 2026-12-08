@@ -401,7 +401,7 @@ func _test_spawned_fleet() -> void:
 		float(Weapons.WEAPONS_TABLE["FIGHTER"][0]["range"]) * 0.75)
 	var foe = v._new_enemy("cruiser", fighter.position + Vector2(80.0, 0.0), _rng())
 	fighter.hull = 1.0
-	v._apply_damage(foe, fighter, 0.2)
+	v._tc_combat._apply_damage(foe, fighter, 0.2)
 	approx("a 0.20 hit costs a thin hull 0.25", fighter.hull, 0.75, 0.0001)
 
 	var ravager = _craft(v, "DESTROYER")
@@ -411,7 +411,7 @@ func _test_spawned_fleet() -> void:
 	var maul = _craft(v, "BOMBER")
 	eq("a Maul carries rockets in its torpedo pool", int(maul.max_torpedoes), 12)
 	eq("a Maul keeps its bombing-run charge", int(maul.salvo_charges), 1)
-	approx("a Maul commits its salvo from rocket range", v._bomber_torpedo_range(maul),
+	approx("a Maul commits its salvo from rocket range", v._tc_combat._bomber_torpedo_range(maul),
 		CaveCats.ROCKET_RANGE)
 
 	# NPC hulls of a Cave Cats side.
@@ -425,14 +425,14 @@ func _test_spawned_fleet() -> void:
 	var npc_cv = v._new_enemy("carrier", fighter.position + Vector2(0.0, -900.0), _rng())
 	eq("an NPC Den Ship has no PD curtain", int(npc_cv.pd_bubble_charges), 0)
 	# The flights an NPC Den Ship launches are Cave Cats craft with the same traits.
-	var npc_wing = v._new_enemy_wing("FIGHTER", npc_cv, 0, _rng())
+	var npc_wing = v._spawner._new_enemy_wing("FIGHTER", npc_cv, 0, _rng())
 	eq("an NPC flight is a Cave Cats flight", int(npc_wing.faction), CAT)
 	approx("…with thin hulls", npc_wing.hull_damage_mul, 1.25)
 	for w: Dictionary in npc_wing.weapons:
 		eq("…and no missiles", String(w["kind"]), "cannon")
 	npc_wing.position = fighter.position + Vector2(650.0, 0.0)
 	npc_wing.docked = false
-	v._engage_target(npc_wing, fighter, DT)
+	v._tc_combat._engage_target(npc_wing, fighter, DT)
 	ok("an NPC Cave Cats craft pounces too", npc_wing.fstate.has(CaveCats.K_POUNCE))
 	_unmount(v)
 
@@ -492,8 +492,8 @@ func _test_pounce() -> void:
 	# Damage ×1.5 for the duration.
 	var gun: Dictionary = _cannon_of(lead)
 	var key: int = SimRand.mix([7, 8, 9])
-	var boosted: float = v._roll_damage(lead, gun, foe, key)
-	var plain: float = v._roll_damage(near, _cannon_of(near), foe, key)
+	var boosted: float = v._tc_combat._roll_damage(lead, gun, foe, key)
+	var plain: float = v._tc_combat._roll_damage(near, _cannon_of(near), foe, key)
 	ok("the roll does damage", plain > 0.0)
 	approx("damage ×1.5 while pouncing", boosted, plain * 1.5, 0.00001)
 
@@ -509,7 +509,7 @@ func _test_pounce() -> void:
 	_tick(v, 6)
 	ok("the pounce ends after 2.5 s", not lead.fstate.has(CaveCats.K_POUNCE))
 	approx("the craft has its own speed back", lead.speed, speed0, 0.0001)
-	approx("damage is back to normal", v._roll_damage(lead, gun, foe, key), plain, 0.00001)
+	approx("damage is back to normal", v._tc_combat._roll_damage(lead, gun, foe, key), plain, 0.00001)
 	approx("the cooldown counts from the start of the pounce",
 		float(lead.fstate[CaveCats.K_POUNCE_CD]), 12.0 - 76.0 * DT, 0.01)
 	h.on_engage(v, lead, foe)
@@ -547,13 +547,13 @@ func _test_pounce() -> void:
 	# Wired into the sim: _engage_target asks, _sim_step counts down.
 	var maul = _craft(v, "BOMBER")
 	_stage_wing(v, maul, foe.position - Vector2(650.0, 0.0))
-	v._engage_target(maul, foe, DT)
+	v._tc_combat._engage_target(maul, foe, DT)
 	ok("the sim starts a pounce when a craft engages (even on a bombing run)",
 		maul.fstate.has(CaveCats.K_POUNCE))
-	var fed_wing = v._new_enemy_wing("FIGHTER", foe, 0, _rng())
+	var fed_wing = v._spawner._new_enemy_wing("FIGHTER", foe, 0, _rng())
 	var cat_scout = _craft(v, "SCOUT")
 	fed_wing.position = cat_scout.position + Vector2(650.0, 0.0)
-	v._engage_target(fed_wing, cat_scout, DT)
+	v._tc_combat._engage_target(fed_wing, cat_scout, DT)
 	ok("a Federation craft never pounces", fed_wing.fstate.is_empty())
 	_stage_wing(v, maul, at)
 	maul.fstate[CaveCats.K_POUNCE_CD] = 5.0
@@ -576,38 +576,38 @@ func _test_blood_scent() -> void:
 	var foe = v._new_enemy("cruiser", at + Vector2(150.0, 0.0), _rng())
 	var gun: Dictionary = _cannon_of(lead)
 	var key: int = SimRand.mix([4, 5, 6])
-	var plain: float = v._roll_damage(lead, gun, foe, key)
+	var plain: float = v._tc_combat._roll_damage(lead, gun, foe, key)
 	ok("the roll does damage", plain > 0.0)
 
 	# One kill by one craft is +8 % for every flying craft of the wing.
 	craft[4].docked = true
 	var prey = v._new_enemy("frigate", at + Vector2(100.0, 0.0), _rng())
 	prey.hull = 0.001
-	v._apply_damage(craft[1], prey, 5.0)
+	v._tc_combat._apply_damage(craft[1], prey, 5.0)
 	ok("the prey died", prey.hull <= 0.0)
 	for i in 4:
 		eq("craft %d of the wing has the scent" % i,
 			int(craft[i].fstate.get(CaveCats.K_SCENT, 0)), 1)
 	ok("a docked craft missed it", not craft[4].fstate.has(CaveCats.K_SCENT))
 	ok("another wing gets nothing", other.fstate.is_empty())
-	approx("one kill is +8 % attack", v._roll_damage(lead, gun, foe, key), plain * 1.08, 0.00001)
+	approx("one kill is +8 % attack", v._tc_combat._roll_damage(lead, gun, foe, key), plain * 1.08, 0.00001)
 
 	# Five kills cap it at +40 %.
 	for n in range(2, 6):
 		h.on_kill(v, lead, prey)
 		eq("kill %d is banked" % n, int(lead.fstate[CaveCats.K_SCENT]), n)
-		approx("kill %d is +%d %%" % [n, n * 8], v._roll_damage(lead, gun, foe, key),
+		approx("kill %d is +%d %%" % [n, n * 8], v._tc_combat._roll_damage(lead, gun, foe, key),
 			plain * (1.0 + 0.08 * float(n)), 0.00001)
 	for _n in 6:
 		h.on_kill(v, lead, prey)
 	eq("the scent stops at five kills", int(lead.fstate[CaveCats.K_SCENT]), 5)
-	approx("…which is +40 % and no more", v._roll_damage(lead, gun, foe, key),
+	approx("…which is +40 % and no more", v._tc_combat._roll_damage(lead, gun, foe, key),
 		plain * 1.40, 0.00001)
 	approx("the bonus of a count is capped too", h.scent_bonus(99), 0.40)
 
 	# It stacks with a pounce.
 	lead.fstate[CaveCats.K_POUNCE] = 1.0
-	approx("pounce and scent multiply", v._roll_damage(lead, gun, foe, key),
+	approx("pounce and scent multiply", v._tc_combat._roll_damage(lead, gun, foe, key),
 		plain * 1.40 * 1.5, 0.00001)
 	lead.fstate.erase(CaveCats.K_POUNCE)
 
@@ -620,7 +620,7 @@ func _test_blood_scent() -> void:
 	eq("its wingmen keep theirs", int(lead.fstate[CaveCats.K_SCENT]), 5)
 	ok("blood scent is desync-checked", v.compute_state_hash() != hash0)
 	approx("a washed craft is back to plain damage",
-		v._roll_damage(craft[1], _cannon_of(craft[1]), foe, key), plain, 0.00001)
+		v._tc_combat._roll_damage(craft[1], _cannon_of(craft[1]), foe, key), plain, 0.00001)
 
 	# Only wings pick up a scent.
 	var carrier = v._units[v._carrier_id]
@@ -795,7 +795,7 @@ func _test_rockets() -> void:
 	v._projectiles.clear()
 
 	# Rockets only go for capitals, like the torpedoes they replace.
-	var fed_wing = v._new_enemy_wing("FIGHTER", foe, 0, _rng())
+	var fed_wing = v._spawner._new_enemy_wing("FIGHTER", foe, 0, _rng())
 	fed_wing.position = at + Vector2(200.0, 0.0)
 	fed_wing.docked = false
 	foe.position = at + Vector2(0.0, 5000.0)
@@ -862,7 +862,7 @@ func _test_postures() -> void:
 	_stage_wing(v, whisker, at)
 	whisker.facing = 0.0
 	for _i in 30:
-		v._engage_target(whisker, foe, DT)
+		v._tc_combat._engage_target(whisker, foe, DT)
 		h.on_tick(v, DT)
 	ok("a Whisker closes on its target",
 		whisker.position.distance_to(foe.position) < 560.0)
@@ -872,7 +872,7 @@ func _test_postures() -> void:
 	pride.facing = 0.0
 	pride.docked = false
 	for _i in 120:
-		v._engage_target(pride, foe, DT)
+		v._tc_combat._engage_target(pride, foe, DT)
 	ok("a Pride Ship closes to its own ring",
 		pride.position.distance_to(foe.position) < 690.0)
 	_unmount(v)

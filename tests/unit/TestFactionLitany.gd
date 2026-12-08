@@ -387,8 +387,8 @@ func _test_shield() -> void:
 	# Litany capitals of the local side, far from everything else, and a
 	# Federation-built gun to hit them with.
 	var far: Vector2 = carrier.position + Vector2(6000.0, 0.0)
-	var basilica = v._new_npc_friendly("cruiser", far, _rng())
-	var verger = v._new_npc_friendly("frigate", far + Vector2(0.0, 300.0), _rng())
+	var basilica = v._mission_spawns._new_npc_friendly("cruiser", far, _rng())
+	var verger = v._mission_spawns._new_npc_friendly("frigate", far + Vector2(0.0, 300.0), _rng())
 	var foe = v._new_enemy("destroyer", far + Vector2(300.0, 0.0), _rng())
 	ok("an NPC cruiser of the side is Litany", basilica.traits == h and verger.traits == h)
 	for u in [carrier, basilica, verger, foe]:
@@ -417,7 +417,7 @@ func _test_shield() -> void:
 
 	# The shield takes the hit first.
 	var h0: int = v.compute_state_hash()
-	v._apply_damage(foe, acolyte, 0.10)
+	v._tc_combat._apply_damage(foe, acolyte, 0.10)
 	approx("a hit on a full shield leaves the hull alone", acolyte.hull, 1.0, 0.0001)
 	approx("…and comes off the shield", _shield(acolyte), 0.25, 0.0001)
 	eq("…and starts the 4 s recharge delay", _wait(acolyte), 120)
@@ -428,7 +428,7 @@ func _test_shield() -> void:
 	_refill(carrier)
 	v._mission_time = 50.0
 	carrier.last_damaged_mission_time = -100.0
-	v._apply_damage(foe, carrier, 0.05)
+	v._tc_combat._apply_damage(foe, carrier, 0.05)
 	approx("an absorbed hit leaves the carrier hull alone", carrier.hull, 1.0, 0.0001)
 	approx("…but marks the carrier as under fire", carrier.last_damaged_mission_time,
 		50.0, 0.0001)
@@ -445,7 +445,7 @@ func _test_shield() -> void:
 	approx("one second of recharge is a sixth of the shield", _shield(acolyte),
 		0.25 + 0.35 / 6.0, 0.0001)
 	# A hit while recharging restarts the delay.
-	v._apply_damage(foe, acolyte, 0.01)
+	v._tc_combat._apply_damage(foe, acolyte, 0.01)
 	eq("damage restarts the delay", _wait(acolyte), 120)
 	var held: float = _shield(acolyte)
 	_tick(v, 100)
@@ -456,13 +456,13 @@ func _test_shield() -> void:
 
 	# A hit bigger than the shield breaks it; the rest reaches the hull.
 	_refill(acolyte)
-	v._apply_damage(foe, acolyte, 0.50)
+	v._tc_combat._apply_damage(foe, acolyte, 0.50)
 	approx("a breaking hit empties the shield", _shield(acolyte), 0.0, 0.0001)
 	approx("…and the overflow reaches the hull", acolyte.hull, 1.0 - 0.15, 0.0001)
 	eq("a broken shield is locked for 10 s", _wait(acolyte), 300)
 	# Damage while it is down goes to the hull and does not shorten the lockout.
 	_tick(v, 100)
-	v._apply_damage(foe, acolyte, 0.05)
+	v._tc_combat._apply_damage(foe, acolyte, 0.05)
 	approx("with the shield down the hull takes it all", acolyte.hull, 0.80, 0.0001)
 	eq("damage does not shorten the lockout", _wait(acolyte), 200)
 	_tick(v, 199)
@@ -473,41 +473,41 @@ func _test_shield() -> void:
 	approx("and full after 6 s", _shield(acolyte), 0.35, 0.0001)
 	# Late damage inside the lockout pushes the restart out to 4 s after it.
 	_refill(acolyte)
-	v._apply_damage(foe, acolyte, 0.40)
+	v._tc_combat._apply_damage(foe, acolyte, 0.40)
 	_tick(v, 250)
-	v._apply_damage(foe, acolyte, 0.01)
+	v._tc_combat._apply_damage(foe, acolyte, 0.01)
 	eq("a hit late in the lockout still needs 4 s of quiet", _wait(acolyte), 120)
 
 	# Missiles and torpedoes burn a shield ×1.5; guns do not.
 	for kind in ["missile", "torpedo"]:
 		_refill(acolyte)
-		v._apply_damage(foe, acolyte, 0.10, String(kind))
+		v._tc_combat._apply_damage(foe, acolyte, 0.10, String(kind))
 		approx("a %s takes ×1.5 off the shield" % kind, _shield(acolyte), 0.20, 0.0001)
 		approx("…and nothing off the hull", acolyte.hull, 1.0, 0.0001)
 		_refill(acolyte)
-		v._apply_damage(foe, acolyte, 0.50, String(kind))
+		v._tc_combat._apply_damage(foe, acolyte, 0.50, String(kind))
 		# 0.35 of shield stops 0.35 / 1.5 of the hit; the rest lands unscaled.
 		approx("a %s that breaks the shield" % kind, acolyte.hull,
 			1.0 - (0.50 - 0.35 / 1.5), 0.0001)
 	_refill(acolyte)
-	v._apply_damage(foe, acolyte, 0.10, "cannon")
+	v._tc_combat._apply_damage(foe, acolyte, 0.10, "cannon")
 	approx("a gun takes its damage off the shield", _shield(acolyte), 0.25, 0.0001)
 
 	# A capital's shield is half of its bigger hull.
 	_refill(basilica)
-	v._apply_damage(foe, basilica, 0.5 * fed_cruiser_mul)
+	v._tc_combat._apply_damage(foe, basilica, 0.5 * fed_cruiser_mul)
 	# 0.5 of a Federation cruiser's hull is 0.4 of a Basilica's.
 	approx("0.5 Federation hull is 0.4 Basilica hull, all on the shield",
 		_shield(basilica), 0.10, 0.0001)
 	approx("the Basilica hull is untouched", basilica.hull, 1.0, 0.0001)
 	_refill(basilica)
-	v._apply_damage(foe, basilica, 1.0 * fed_cruiser_mul)
+	v._tc_combat._apply_damage(foe, basilica, 1.0 * fed_cruiser_mul)
 	approx("a hit that kills a Federation cruiser leaves a Basilica at 70 %",
 		basilica.hull, 1.0 - (0.8 - 0.5), 0.0001)
 
 	# Docking refills the shield and costs the ordinary time.
 	_refill(acolyte)
-	v._apply_damage(foe, acolyte, 0.60)
+	v._tc_combat._apply_damage(foe, acolyte, 0.60)
 	var fed_dock: float = TacticalScript.REARM_TIME + 0.5 * TacticalScript.REPAIR_TIME_SCALE
 	approx("docking takes the Federation time", v._dock_time(acolyte, 0.5), fed_dock)
 	approx("a docked craft leaves with a full shield", _shield(acolyte), 0.35, 0.0001)
@@ -518,7 +518,7 @@ func _test_shield() -> void:
 	var fed_foe = v._new_enemy("cruiser", far + Vector2(900.0, 0.0), _rng())
 	fed_foe.perk_veteran_crew = false
 	ok("a Federation unit has no traits", fed_foe.traits == null)
-	v._apply_damage(foe, fed_foe, 0.10 / fed_foe.hull_damage_mul)
+	v._tc_combat._apply_damage(foe, fed_foe, 0.10 / fed_foe.hull_damage_mul)
 	approx("a Federation hull takes the hit", fed_foe.hull, 0.90, 0.0001)
 	ok("a Federation unit keeps no trait state", fed_foe.fstate.is_empty())
 
@@ -551,7 +551,7 @@ func _test_plasma() -> void:
 	censer.facing = 0.0
 	var hulk = v._new_enemy("cruiser", here + Vector2(250.0, 0.0), _rng())
 	_plain(hulk)
-	var wing_lead = v._new_enemy_wing("FIGHTER", hulk, 0, _rng())
+	var wing_lead = v._spawner._new_enemy_wing("FIGHTER", hulk, 0, _rng())
 	var bandit = wing_lead
 	_plain(bandit)
 	bandit.position = here + Vector2(250.0, -400.0)
@@ -570,13 +570,13 @@ func _test_plasma() -> void:
 	# …and through the damage roll: the same craft rolling the same key without
 	# its faction differs by exactly the plasma multiplier.
 	var key: int = SimRand.mix([4, 5, 6])
-	var roll_small: float = v._roll_damage(acolyte, gun, bandit, key)
-	var roll_cap: float = v._roll_damage(acolyte, gun, hulk, key)
+	var roll_small: float = v._tc_combat._roll_damage(acolyte, gun, bandit, key)
+	var roll_cap: float = v._tc_combat._roll_damage(acolyte, gun, hulk, key)
 	acolyte.traits = null
 	approx("the roll against small craft is ×1.4 a plain roll", roll_small,
-		v._roll_damage(acolyte, gun, bandit, key) * 1.4, 0.000001)
+		v._tc_combat._roll_damage(acolyte, gun, bandit, key) * 1.4, 0.000001)
 	approx("the roll against a capital is ×1.75 a plain roll", roll_cap,
-		v._roll_damage(acolyte, gun, hulk, key) * 1.75, 0.000001)
+		v._tc_combat._roll_damage(acolyte, gun, hulk, key) * 1.75, 0.000001)
 	acolyte.traits = h
 	ok("the roll is not zero", roll_small > 0.0)
 
@@ -599,7 +599,7 @@ func _test_plasma() -> void:
 	# Damage is rolled at the muzzle with the cannon's own key.
 	var base_key: int = SimRand.mix([1000, acolyte.id, acolyte.weapons.find(gun), hulk.id])
 	approx("the bolt carries the cannon roll", float(bolt["dmg"]),
-		v._roll_damage(acolyte, gun, hulk, SimRand.mix([base_key, TacticalScript._SALT_CANNON_DMG])),
+		v._tc_combat._roll_damage(acolyte, gun, hulk, SimRand.mix([base_key, TacticalScript._SALT_CANNON_DMG])),
 		0.000001)
 	approx("the bolt carries the cannon hit chance", float(bolt["hit_chance"]),
 		TacticalScript.CANNON_HIT_BASE - hulk.defense * TacticalScript.EVASION_SCALE, 0.0001)
@@ -611,7 +611,7 @@ func _test_plasma() -> void:
 	bolt["dmg"] = HIT
 	var dmg: float = HIT
 	var dist: float = (bolt["pos"] as Vector2).distance_to(hulk.position)
-	var reach: float = dist - v._torpedo_hit_radius(hulk)
+	var reach: float = dist - v._tc_combat._torpedo_hit_radius(hulk)
 	var eta: int = int(ceil(reach / (Litany.BOLT_SPEED * DT)))
 	ok("the flight is several ticks long", eta >= 8)
 	for n in eta - 1:
@@ -735,10 +735,10 @@ func _test_plasma() -> void:
 	# Its impact is rolled as a torpedo, with the plasma rule.
 	var fake_w: Dictionary = {"kind": "torpedo", "damage_mul": float(torp["damage_mul"]),
 		"bias_capital": float(torp["bias_capital"]), "bias_fighter": float(torp["bias_fighter"])}
-	var torp_roll: float = v._roll_damage(censer, fake_w, hulk, key)
+	var torp_roll: float = v._tc_combat._roll_damage(censer, fake_w, hulk, key)
 	censer.traits = null
 	approx("a plasma torpedo impact is ×1.75 a plain torpedo's", torp_roll,
-		v._roll_damage(censer, fake_w, hulk, key) * 1.75, 0.000001)
+		v._tc_combat._roll_damage(censer, fake_w, hulk, key) * 1.75, 0.000001)
 	censer.traits = h
 	v._projectiles.clear()
 
@@ -820,15 +820,15 @@ func _test_zeal_and_rout() -> void:
 	_tick(v, 1)
 	ok("a Federation capital inspires nobody", not _zeal(acolyte))
 	# Any Litany capital is an anchor: a Verger will do.
-	var verger = v._new_npc_friendly("frigate", at + Vector2(0.0, 9000.0), _rng())
+	var verger = v._mission_spawns._new_npc_friendly("frigate", at + Vector2(0.0, 9000.0), _rng())
 	_tick(v, 1)
 	ok("a Penitent beside a Verger is zealous", _zeal(penitent))
 	ok("the Verger, a capital, has no zeal", not verger.fstate.has(Litany.K_ZEAL))
 
 	# Rout: a Basilica dies. Small craft inside 1500 px lose 25 % for 20 s.
 	var where: Vector2 = at + Vector2(0.0, -9000.0)
-	var basilica = v._new_npc_friendly("cruiser", where, _rng())
-	var escort = v._new_npc_friendly("frigate", where + Vector2(700.0, 0.0), _rng())
+	var basilica = v._mission_spawns._new_npc_friendly("cruiser", where, _rng())
+	var escort = v._mission_spawns._new_npc_friendly("frigate", where + Vector2(700.0, 0.0), _rng())
 	basilica.perk_veteran_crew = false
 	verger.perk_veteran_crew = false
 	acolyte.position = where + Vector2(1500.0, 0.0)
@@ -837,11 +837,11 @@ func _test_zeal_and_rout() -> void:
 	ok("no rout before a death", not acolyte.fstate.has(Litany.K_ROUT))
 	# A frigate's death routs nobody.
 	verger.position = where + Vector2(0.0, 100.0)
-	v._apply_damage(foe, verger, 99.0)
+	v._tc_combat._apply_damage(foe, verger, 99.0)
 	ok("the Verger died", verger.hull <= 0.0)
 	ok("a Verger's death routs nobody", not acolyte.fstate.has(Litany.K_ROUT))
 	var h_calm: int = v.compute_state_hash()
-	v._apply_damage(foe, basilica, 99.0)
+	v._tc_combat._apply_damage(foe, basilica, 99.0)
 	ok("the Basilica died", basilica.hull <= 0.0)
 	eq("an Acolyte at 1500 px is routed for 20 s", _rout(acolyte), 600)
 	ok("a Penitent at 1501 px is not", not penitent.fstate.has(Litany.K_ROUT))

@@ -158,7 +158,7 @@ func _test_passive_abilities_work_for_a_team1_human() -> void:
 		if u.is_carrier and not u.ai_controlled:
 			u.broadside_until = v._mission_time + 1.0
 			ok("broadside gate accepts team-%d carrier" % u.team,
-				v._broadside_buff_active(u, w))
+				v._tc_move._broadside_buff_active(u, w))
 	_unmount(v)
 
 
@@ -211,7 +211,7 @@ func _test_shot_colours_are_side_relative() -> void:
 	ok("a team-1 carrier with a gun and a target", not gun.is_empty() and theirs != null)
 	if not gun.is_empty() and theirs != null:
 		var n: int = v._tracers.size()
-		v._apply_cannon_damage(mine, gun, theirs)
+		v._tc_combat._apply_cannon_damage(mine, gun, theirs)
 		eq("a cannon shot leaves one tracer", v._tracers.size(), n + 1)
 		var tr: Dictionary = v._tracers[v._tracers.size() - 1]
 		eq("the tracer stores the shooter's team", int(tr.get("team", -1)), 1)
@@ -257,11 +257,11 @@ func _test_attack_targets_enemy_player_capitals() -> void:
 					u.docked = false
 					u.hull = 1.0
 				v._vis_units_by_team[side] = [fighter, cap]
-				var t = v._attack_pick_target(w)
+				var t = v._tc_combat._attack_pick_target(w)
 				ok("team-%d ATTACK takes the enemy player's %s over a nearer fighter"
 					% [side, cap_type], t != null and t.id == cap.id)
 			v._vis_units_by_team[side] = [fighter]
-			var t2 = v._attack_pick_target(w)
+			var t2 = v._tc_combat._attack_pick_target(w)
 			ok("team-%d ATTACK with no capital in sight takes the fighter" % side,
 				t2 != null and t2.id == fighter.id)
 	_unmount(v)
@@ -320,7 +320,7 @@ func _test_sim_clock_runs_after_mission_resolves() -> void:
 	tree.root.add_child(v)
 	for i in 5:
 		v.sim_step_once()
-	v._clear_designated_mission()
+	v._mission_resolver._clear_designated_mission()
 	eq("mission resolved in place", v._mission_state, "resolved")
 	var t0: float = v._mission_time
 	var u = v._units[v._carrier_id]

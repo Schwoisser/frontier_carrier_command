@@ -226,7 +226,7 @@ func _test_split_k1_to_k2() -> void:
 		eq("split: one traveller carrier at the destination", _carrier_count(inst, HUMAN2), 1)
 		eq("split: its wings came along", _wing_count(inst, HUMAN2), wings_before)
 		ok("split: destination is hidden (remote traveller)", inst._hidden)
-		var at: Vector2 = inst._reciprocal_arrival(here)[0]
+		var at: Vector2 = inst._sector_lifecycle._reciprocal_arrival(here)[0]
 		var c: Object = inst._units[inst._carrier_ids[HUMAN2]]
 		ok("split: arrives at the reciprocal jump point", c.position.distance_to(at) < 1.0)
 		ok("split: lone traveller arms no battle", not inst._battle_active)

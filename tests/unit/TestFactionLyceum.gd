@@ -452,7 +452,7 @@ func _test_units_and_traits() -> void:
 
 	# Frail: a hit costs a third more hull.
 	fighter.hull = 1.0
-	v._apply_damage(foe, fighter, 0.3)
+	v._tc_combat._apply_damage(foe, fighter, 0.3)
 	approx("a 0.3 hit costs 0.4 hull", fighter.hull, 0.6, 0.0001)
 	fighter.hull = 1.0
 
@@ -523,7 +523,7 @@ func _test_units_and_traits() -> void:
 	v._sim_tick = 5000
 	v._fire_weapon(fighter, beam, foe)
 	approx("the first shot has no focus", h.focus_on(v, fighter, beam, foe.id), 0.0)
-	var base: float = v._roll_damage(fighter, beam, foe, key)
+	var base: float = v._tc_combat._roll_damage(fighter, beam, foe, key)
 	ok("the base roll does damage", base > 0.0)
 	for step in range(1, 21):
 		v._sim_tick = 5000 + step * 15   # a shot every half second
@@ -534,13 +534,13 @@ func _test_units_and_traits() -> void:
 			approx("focus after %.1f s" % (float(step) * 0.5),
 				h.focus_on(v, fighter, beam, foe.id), want, 0.0001)
 			approx("damage after %.1f s" % (float(step) * 0.5),
-				v._roll_damage(fighter, beam, foe, key), base * (1.0 + want), 0.0001)
+				v._tc_combat._roll_damage(fighter, beam, foe, key), base * (1.0 + want), 0.0001)
 	approx("focus is capped at +50 %", h.focus_on(v, fighter, beam, foe.id), 0.5, 0.0001)
 	approx("focus is per beam: the other beam has none",
 		h.focus_on(v, fighter, beam2, foe.id), 0.0)
-	approx("…and rolls plain damage", v._roll_damage(fighter, beam2, foe, key), base, 0.0001)
+	approx("…and rolls plain damage", v._tc_combat._roll_damage(fighter, beam2, foe, key), base, 0.0001)
 	approx("focus does not carry to another target",
-		v._roll_damage(fighter, beam, foe2, key), base, 0.0001)
+		v._tc_combat._roll_damage(fighter, beam, foe2, key), base, 0.0001)
 	var h_before: int = v.compute_state_hash()
 
 	# Switching target resets the ramp.
@@ -549,7 +549,7 @@ func _test_units_and_traits() -> void:
 	approx("a new target starts from nothing", h.focus_on(v, fighter, beam, foe2.id), 0.0)
 	approx("the old target's focus is gone", h.focus_on(v, fighter, beam, foe.id), 0.0)
 	approx("damage on the old target is plain again",
-		v._roll_damage(fighter, beam, foe, key), base, 0.0001)
+		v._tc_combat._roll_damage(fighter, beam, foe, key), base, 0.0001)
 	ok("focus state is part of the state hash", v.compute_state_hash() != h_before)
 	v._sim_tick += 15
 	v._fire_weapon(fighter, beam, foe)
@@ -571,7 +571,7 @@ func _test_units_and_traits() -> void:
 	# The beam line is render-only: tracers are not part of the state hash.
 	var h_tr: int = v.compute_state_hash()
 	var tracers: int = v._tracers.size()
-	v._roll_damage(fighter, beam, foe, key)
+	v._tc_combat._roll_damage(fighter, beam, foe, key)
 	ok("a beam hit draws a line", v._tracers.size() > tracers)
 	var beam_tr: Dictionary = v._tracers[v._tracers.size() - 1]
 	eq("…that stores the shooter's team", int(beam_tr.get("team", -1)), fighter.team)
@@ -580,13 +580,13 @@ func _test_units_and_traits() -> void:
 	eq("…which does not touch the state hash", v.compute_state_hash(), h_tr)
 
 	# A Federation shooter never reaches any of this.
-	var fed_base: float = v._roll_damage(foe, foe_gun, fighter, key)
+	var fed_base: float = v._tc_combat._roll_damage(foe, foe_gun, fighter, key)
 	for step in 10:
 		v._sim_tick += 15
 		fighter.hull = 1.0
 		v._fire_weapon(foe, foe_gun, fighter)
 	approx("a Federation gun does not ramp",
-		v._roll_damage(foe, foe_gun, fighter, key), fed_base, 0.0001)
+		v._tc_combat._roll_damage(foe, foe_gun, fighter, key), fed_base, 0.0001)
 	ok("a Federation unit keeps no trait state", foe.fstate.is_empty())
 
 	_unmount(v)
@@ -638,9 +638,9 @@ func _test_screens() -> void:
 	var archive = v._new_enemy("carrier", far + Vector2(0.0, 6000.0), _rng())
 	ok("the NPC carrier is Lyceum", archive.traits == h)
 	eq("the NPC Archive has two guns", archive.weapons.size(), 2)
-	var mirror = v._new_enemy_wing("GUNSHIP", archive, 0, _rng())
-	var lens = v._new_enemy_wing("SCOUT", archive, 1, _rng())
-	var null_craft = v._new_enemy_wing("RECON", archive, 2, _rng())
+	var mirror = v._spawner._new_enemy_wing("GUNSHIP", archive, 0, _rng())
+	var lens = v._spawner._new_enemy_wing("SCOUT", archive, 1, _rng())
+	var null_craft = v._spawner._new_enemy_wing("RECON", archive, 2, _rng())
 	var monitor = v._new_enemy("frigate", far + Vector2(0.0, -6000.0), _rng())
 	var theorem = v._new_enemy("destroyer", far + Vector2(6000.0, 12000.0), _rng())
 	var proof = v._new_enemy("cruiser", far + Vector2(-6000.0, 12000.0), _rng())

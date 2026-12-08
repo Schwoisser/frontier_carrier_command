@@ -252,8 +252,14 @@ TacticalView.gd was split 16.2k → 5.7k lines into `scripts/ui/tactical/` helpe
       after `TacticalHazards`' old range; not combat, never moved.
 - [ ] **Bot-controller interface** (`_bot_*`, `_run_bot_controllers`) left in place on
       purpose (bound via `Callable(self, ...)`, tests call it). Revisit with the bot AI work.
-- [ ] **Forwarder pruning:** ~120 one-line forwarders remain. Many exist only for tests;
-      moving those tests onto the helpers would let them go.
+- [ ] **Forwarder pruning:** 31 of 119 one-line forwarders removed (17 had only test
+      callers, now calling the helper directly, e.g. `v._tc_combat._apply_damage(...)`;
+      14 had no caller left). 88 remain, none test-only:
+      44 are called by `TacticalView` itself, 36 by other scripts through `tv.` / `view.`
+      (the helpers and `scripts/sim`), 6 are bound by name in `SectorSimDriver`
+      (`Callable(view, "...")`), `_draw_federation_ship` is called by name from
+      `ShipVisuals`, and `_input` is the Godot virtual. Removing more means changing
+      game code: point each caller at the helper, group by group.
 - [x] **Exit leak** "3 ObjectDB instances leaked / 1 resources still in use" at the end of
       the test suite. A test bug: one `TestLockstepEngine` test never freed its engine
       node (the node, its script and the script's native-class ref made the three).

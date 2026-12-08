@@ -3027,27 +3027,11 @@ func _spawn_all() -> void:
 	_spawner._spawn_all()
 
 
-func _spawn_sector_contents() -> void:
-	_spawner._spawn_sector_contents()
-
-
-func _spawn_sector_fleets(sector_idx: int, policy: int) -> void:
-	_spawner._spawn_sector_fleets(sector_idx, policy)
-
-
 # ---------------------------------------------------------------------------
 # Persistent-hub sector load / unload lifecycle (Part 1)
 # ---------------------------------------------------------------------------
 # Moved to scripts/ui/tactical/SectorLifecycle.gd. Kept here: state declarations
 # and forwarders for callers outside the helper (tests, other scripts).
-
-
-func _load_sector(dest_idx: int, pid: int = -1) -> void:
-	_sector_lifecycle._load_sector(dest_idx, pid)
-
-
-func _reciprocal_arrival(origin_idx: int) -> Array:
-	return _sector_lifecycle._reciprocal_arrival(origin_idx)
 
 
 func _begin_jump(neighbor_idx: int) -> void:
@@ -3072,10 +3056,6 @@ func _settle_occupied_flip() -> void:
 
 func _flush_pending_kills() -> void:
 	_sector_lifecycle._flush_pending_kills()
-
-
-func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
-	_sector_lifecycle._reset_carrier_for_arrival(pos, facing)
 
 
 func has_live_commander(pid: int) -> bool:
@@ -3409,14 +3389,6 @@ func _carrier_spawn_anchor(team: int, peer_id: int) -> Vector2:
 	return _spawner._carrier_spawn_anchor(team, peer_id)
 
 
-func _spawn_match_carrier(pid: int, team: int, ps: PlayerState) -> TUnit:
-	return _spawner._spawn_match_carrier(pid, team, ps)
-
-
-func _spawn_match_wings(pid: int, team: int, ps: PlayerState, carrier: TUnit) -> void:
-	_spawner._spawn_match_wings(pid, team, ps, carrier)
-
-
 func _battle_owner_ids() -> Array:
 	return _spawner._battle_owner_ids()
 
@@ -3427,14 +3399,6 @@ func begin_battle(spec) -> void:
 
 func _sync_co_located_battle() -> void:
 	_spawner._sync_co_located_battle()
-
-
-func _arrival_spawn_pos(team: int, pid: int) -> Vector2:
-	return _spawner._arrival_spawn_pos(team, pid)
-
-
-func _spawn_wings() -> void:
-	_spawner._spawn_wings()
 
 
 func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
@@ -3451,10 +3415,6 @@ func _launch_wing(wing: TUnit) -> void:
 	_spawner._launch_wing(wing)
 
 
-func _apply_strike_posture(primary: TUnit) -> void:
-	_spawner._apply_strike_posture(primary)
-
-
 func _make_aggressive(u: TUnit) -> void:
 	_spawner._make_aggressive(u)
 
@@ -3465,11 +3425,6 @@ func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit
 
 func _max_weapon_range(u: TUnit) -> float:
 	return _spawner._max_weapon_range(u)
-
-
-func _new_enemy_wing(type_key: String, parent: TUnit, slot: int,
-		rng: RandomNumberGenerator) -> TUnit:
-	return _spawner._new_enemy_wing(type_key, parent, slot, rng)
 
 
 # ---------------------------------------------------------------------------
@@ -3489,10 +3444,6 @@ func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
 
 func _nearest_in_range(from: Vector2, team: int, max_dist: float) -> TUnit:
 	return _tc_move._nearest_in_range(from, team, max_dist)
-
-
-func _broadside_buff_active(attacker: TUnit, w: Dictionary) -> bool:
-	return _tc_move._broadside_buff_active(attacker, w)
 
 
 func _move_enemy(unit: TUnit, delta: float) -> void:
@@ -3525,22 +3476,6 @@ func _visible_to(wing: TUnit) -> Dictionary:
 
 func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
 	return _tc_combat._target_score(wing, candidate, base_d2)
-
-
-func _rotate_toward(current: float, target: float, max_step: float) -> float:
-	return _tc_combat._rotate_toward(current, target, max_step)
-
-
-func _attack_pick_target(wing: TUnit) -> TUnit:
-	return _tc_combat._attack_pick_target(wing)
-
-
-func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
-	_tc_combat._engage_target(wing, target, delta)
-
-
-func _bomber_torpedo_range(wing: TUnit) -> float:
-	return _tc_combat._bomber_torpedo_range(wing)
 
 
 func _apply_hazard_pushback(delta: float) -> void:
@@ -3576,23 +3511,6 @@ func _is_capital_target(target: TUnit) -> bool:
 	return _tc_combat._is_capital_target(target)
 
 
-func _bias_for_target(w: Dictionary, target: TUnit) -> float:
-	return _tc_combat._bias_for_target(w, target)
-
-
-func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit, roll_key: int) -> float:
-	return _tc_combat._roll_damage(attacker, w, defender, roll_key)
-
-
-func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> void:
-	_tc_combat._apply_cannon_damage(attacker, w, defender)
-
-
-func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float,
-		kind: String = "cannon") -> void:
-	_tc_combat._apply_damage(attacker, defender, dmg, kind)
-
-
 func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		kind: String, speed: float, ttl: float) -> Dictionary:
 	return _tc_combat._spawn_projectile(attacker, w, target, kind, speed, ttl)
@@ -3601,10 +3519,6 @@ func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 # A bolt lives this many times its flight time to the aim point, so a shot the
 # target stepped out of visibly flies past before it fades.
 const BOLT_OVERFLY: float = 1.25
-
-func _hp_index(attacker: TUnit, w: Dictionary) -> int:
-	return _tc_combat._hp_index(attacker, w)
-
 
 func _spawn_bolt(attacker: TUnit, w: Dictionary, target: TUnit, speed: float) -> Dictionary:
 	return _tc_combat._spawn_bolt(attacker, w, target, speed)
@@ -3620,10 +3534,6 @@ func _enemy_projectiles_near(from: Vector2, radius: float) -> Array:
 
 func _inbound_projectiles_near(observer_team: int, from: Vector2, radius: float) -> Array:
 	return _tc_combat._inbound_projectiles_near(observer_team, from, radius)
-
-
-func _torpedo_hit_radius(tgt: TUnit) -> float:
-	return _tc_combat._torpedo_hit_radius(tgt)
 
 
 func _hardpoint_world(unit: TUnit, w: Dictionary) -> Vector2:
@@ -3699,10 +3609,6 @@ func _stamp_faction(u: TUnit, faction: int) -> void:
 	_factions._stamp_faction(u, faction)
 
 
-func _side_faction(team: int) -> int:
-	return _factions._side_faction(team)
-
-
 func _wing_stats(type_key: String, faction: int) -> Array:
 	return _factions._wing_stats(type_key, faction)
 
@@ -3727,20 +3633,9 @@ func _hull_label(u: TUnit) -> String:
 	return _factions._hull_label(u)
 
 
-func _make_weapons_for(table_key: String, faction: int = 0) -> Array:
-	return _factions._make_weapons_for(table_key, faction)
-
-
 func _populate_weapons(u: TUnit) -> void:
 	_factions._populate_weapons(u)
 
-
-func _apply_wing_mods(u: TUnit) -> void:
-	_factions._apply_wing_mods(u)
-
-
-func _apply_enemy_wing_perks(u: TUnit, rng: RandomNumberGenerator) -> void:
-	_factions._apply_enemy_wing_perks(u, rng)
 
 # Difficulty 0 Recruit / 1 Veteran / 2 Elite. The existing supply-tier ladder
 # already expresses "how good are the enemy crews" (tier 4 conscripts … tier 1
@@ -3765,10 +3660,6 @@ func _coop_difficulty() -> int:
 
 func _enemy_tuning_tier() -> int:
 	return _factions._enemy_tuning_tier()
-
-
-func _spawn_coop_ai_fleet() -> void:
-	_factions._spawn_coop_ai_fleet()
 
 
 func _any_ai_capital_alive() -> bool:
@@ -3819,10 +3710,6 @@ const DRAW_TEAM: int = 99
 
 func _write_battle_result(winning_team: int) -> void:
 	_mission_resolver._write_battle_result(winning_team)
-
-
-func _build_commander_outcome(spec, winning_team: int):
-	return _mission_resolver._build_commander_outcome(spec, winning_team)
 
 
 # ── Bot commanders (M4) ───────────────────────────────────────────────────
@@ -3931,10 +3818,6 @@ func _resolve_mission_consequences() -> int:
 
 func _resolve_mission() -> void:
 	_mission_resolver._resolve_mission()
-
-
-func _clear_designated_mission() -> void:
-	_mission_resolver._clear_designated_mission()
 
 
 # ---------------------------------------------------------------------------
@@ -5571,9 +5454,6 @@ const BATTLE_CARRIER_DUEL := 1
 const BATTLE_CRUISER_LINE := 2
 
 
-func _spawn_battle() -> void:
-	_mission_spawns._spawn_battle()
-
 # Per-side ship cap on populated sector maps (BATTLE missions and ambient
 # sector garrisons alike). Sector fleets can climb past 40 in a long campaign;
 # spawning all of them turns a 30-fps tactical scene into a slideshow and drowns
@@ -5582,10 +5462,6 @@ func _spawn_battle() -> void:
 # conditions still key off the capital roster, so the strategic layer's
 # bookkeeping is unaffected.
 const SECTOR_FLEET_CAP := 40
-
-
-func _new_npc_friendly(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
-	return _mission_spawns._new_npc_friendly(type, pos, rng)
 
 
 # ---------------------------------------------------------------------------

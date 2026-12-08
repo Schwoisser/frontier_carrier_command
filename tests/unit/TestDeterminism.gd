@@ -82,7 +82,7 @@ func _test_twin_hardpoints_get_distinct_index() -> void:
 	for u in view._units.values():
 		var ws: Array = u.weapons
 		for i in ws.size():
-			if view._hp_index(u, ws[i]) != i:
+			if view._tc_combat._hp_index(u, ws[i]) != i:
 				wrong += 1
 			if ws.find(ws[i]) != i:
 				twins += 1
