@@ -230,6 +230,10 @@ Painted region backdrops are in (`specs/backgrounds.md`, `docs/rendering.md`
 
 ## Bot AI / balance follow-ups (2026-12-08)
 
+> **In progress at session end (2026-12-08):** two agents were running when the session was saved.
+> - *Bot AI follow-up* (items 2–5 below): had uncommitted, unverified edits in `scripts/sim/TacticalBotController.gd`, `scripts/ui/TacticalView.gd`, `docs/combat-units.md`, `tests/unit/TestTacticalBotController.gd`, `tests/unit/TestMultiplayerSim.gd`. Next session: review `git diff`, finish, run the full suite + `mp_match_test.sh 1v1 2` + coop, then the duel, then commit.
+> - *Wing balance pass* (goal: every pairing 35–65 %; start by nerfing Lyceum strike craft, buffing Cave Cats): had only run baseline duels, no balance edits yet. Restart it after the bot follow-up is committed. Baseline per faction after 427b729: LYC 100 %, LIT 67 %, FED 33 %, CAT 0 %.
+
 - **Re-run the faction duel once the bot-AI follow-up and the wing-balance pass have both landed.** The two ran in parallel (progress over prerequisites), so balance was tuned against bot behaviour that was still changing.
 - Bot movement (carrier standoff, rally point, jump) must use last-known enemy positions only, with search behaviour when there are no contacts (decided 2026-12-08). Target picking already respects fog.
 - Cornered bot carrier: slide the retreat along the world edge instead of clamping (decided 2026-12-08).
