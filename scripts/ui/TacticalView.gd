@@ -359,6 +359,13 @@ const PD_BUBBLE_INTERCEPT_PCT    := 0.6
 # ---------------------------------------------------------------------------
 enum WingOrder { ESCORT, ATTACK, STRIKE, PATROL, RECALL, RECON, WAYPOINT }
 const ORDER_LABELS := ["ESCORT", "ATTACK", "STRIKE", "PATROL", "RECALL", "RECON"]
+# The hulls a wing on ATTACK goes for first (before any visible enemy), and the
+# last-known types it hunts when nothing is visible. NPC escort capitals are
+# lowercase; a commander's capital WINGS (PvP / bot enemies, any faction) are
+# the uppercase role keys — both count, so ATTACK no longer skips enemy-player
+# capitals for the nearest fighter.
+const _ATTACK_PREFER_TYPES: Array = [
+	"destroyer", "frigate", "DESTROYER", "FRIGATE", "CRUISER"]
 
 # ---------------------------------------------------------------------------
 # Inner unit class
@@ -7311,23 +7318,13 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 							wing.turn_rate * delta)
 
 		WingOrder.ATTACK:
-			var tgt: TUnit = null
-			# Bombers prefer the heaviest visible capital — torpedoes are
-			# wasted on screen targets. Falls through to any visible enemy
-			# only when no capital is in detect range.
-			if wing.unit_type == "BOMBER":
-				tgt = _bomber_pick_capital(wing.position, wing.team)
-			if tgt == null:
-				tgt = _nearest_visible_enemy(wing.position,
-					["destroyer", "frigate"], wing.team)
-			if tgt == null:
-				tgt = _nearest_visible_enemy(wing.position, [], wing.team)
+			var tgt: TUnit = _attack_pick_target(wing)
 			if tgt:
 				_engage_target(wing, tgt, delta)
 			else:
 				# No visible target — head to nearest last-known position
 				var lk := _nearest_last_known_pos(wing.position, wing.team,
-					["destroyer", "frigate"])
+					_ATTACK_PREFER_TYPES)
 				if lk == Vector2.ZERO:
 					lk = _nearest_last_known_pos(wing.position, wing.team, [])
 				if lk != Vector2.ZERO:
@@ -8174,6 +8171,21 @@ func _orbit_target(wing: TUnit, target: TUnit, radius: float, ang_speed: float, 
 	ang += delta * ang_speed
 	var dest := target.position + Vector2(cos(ang), sin(ang)) * radius
 	_steer_toward(wing, dest, delta)
+
+
+# The target a wing on ATTACK engages, or null. Bombers prefer the heaviest
+# visible capital — torpedoes are wasted on screen targets. Everyone else takes
+# the nearest visible escort capital (NPC or a commander's capital wing, see
+# _ATTACK_PREFER_TYPES), then the nearest visible enemy of any kind.
+func _attack_pick_target(wing: TUnit) -> TUnit:
+	var tgt: TUnit = null
+	if wing.unit_type == "BOMBER":
+		tgt = _bomber_pick_capital(wing.position, wing.team)
+	if tgt == null:
+		tgt = _nearest_visible_enemy(wing.position, _ATTACK_PREFER_TYPES, wing.team)
+	if tgt == null:
+		tgt = _nearest_visible_enemy(wing.position, [], wing.team)
+	return tgt
 
 
 func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
@@ -10338,8 +10350,9 @@ func _bot_owner_ids() -> Array:
 	return out
 
 
-# Fog-FREE nearest-enemy lookup for bot vision — sim-canonical, identical on
-# every client (never the human's render fog).
+# Fog-FREE nearest-enemy lookup — sim-canonical, identical on every client.
+# The bot uses it only to ask "is any enemy alive at all"; where to go comes
+# from _bot_known_enemies (fog-respecting).
 func _bot_nearest_enemy(from: Vector2, target_team: int, max_dist: float) -> TUnit:
 	return _nearest_in_range(from, target_team, max_dist)
 
@@ -10356,6 +10369,36 @@ func _bot_target_score(wing: TUnit, candidate: TUnit, d2: float) -> float:
 	return _target_score(wing, candidate, d2)
 
 
+# What side `team` KNOWS of its opponents, for bot movement (front, rally,
+# retreat, jump): every unit it sees now at its true position, plus its
+# last-known memory (_last_known_for) for the live ones in fog, at the point
+# they were last seen. Both tables are sim state, identical on every client —
+# never _local_team or the render fog. Contact shape:
+#   {id, pos, type, is_carrier, is_wing, visible: bool, age: sim seconds since seen}
+# is_carrier / is_wing / type are the unit's fixed identity (what the side saw);
+# its position is never read for a unit the side can't see. Dead units are
+# left out (their ghosts linger only for the render).
+func _bot_known_enemies(team: int) -> Array:
+	var out: Array = []
+	var vis: Dictionary = _vis_set_for(team)
+	for u: TUnit in _vis_units_for(team):
+		out.append({"id": u.id, "pos": u.position, "type": u.unit_type,
+			"is_carrier": u.is_carrier, "is_wing": u.is_wing,
+			"visible": true, "age": 0.0})
+	var mem: Dictionary = _last_known_for(team)
+	for id: int in mem:
+		if vis.has(id):
+			continue
+		var u: TUnit = _units.get(id) as TUnit
+		if u == null or u.hull <= 0.0:
+			continue
+		var lk: Dictionary = mem[id]
+		out.append({"id": id, "pos": lk["pos"] as Vector2, "type": u.unit_type,
+			"is_carrier": u.is_carrier, "is_wing": u.is_wing, "visible": false,
+			"age": _mission_time - float(lk.get("last_seen", _mission_time))})
+	return out
+
+
 # Drives every bot-owned carrier + wings by emitting the SAME CommandData a human
 # issues, applied directly via _apply_command (see the pass in _sim_step).
 func _run_bot_controllers() -> void:
@@ -10364,7 +10407,8 @@ func _run_bot_controllers() -> void:
 		return
 	var cmds: Array = TacticalBotControllerScript.decide(
 		_units, owners, _sim_tick, NetManager.match_seed, Callable(self, "_bot_nearest_enemy"),
-		Callable(self, "_bot_visible_enemies"), Callable(self, "_bot_target_score"))
+		Callable(self, "_bot_visible_enemies"), Callable(self, "_bot_target_score"),
+		Callable(self, "_bot_known_enemies"))
 	for cmd in cmds:
 		_apply_command(cmd)
 

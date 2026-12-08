@@ -28,6 +28,8 @@ func run() -> void:
 	_test_passive_abilities_work_for_a_team1_human()
 	_test_view_helpers_are_side_relative()
 	_test_shot_colours_are_side_relative()
+	_test_attack_targets_enemy_player_capitals()
+	_test_bot_known_enemies_respects_fog()
 	_cleanup_net()
 	_test_sim_clock_runs_after_mission_resolves()
 
@@ -220,6 +222,88 @@ func _test_shot_colours_are_side_relative() -> void:
 		v._tracer_color({"team": 0, "lighten": 0.35}), v.C_ENEMY.lightened(0.35))
 	var fixed := Color(1.0, 0.78, 0.30)
 	eq("a fixed-colour effect keeps its colour", v._tracer_color({"col": fixed}), fixed)
+	_unmount(v)
+
+
+# ATTACK used to prefer only the lowercase NPC capitals ("destroyer" /
+# "frigate"), so in PvP a wing on ATTACK flew past an enemy player's capital
+# wing (uppercase role key) to the nearest fighter. Either side.
+func _test_attack_targets_enemy_player_capitals() -> void:
+	var v := _mount("1v1", _roster(2, [0, 1]))
+	var mine: Array = []
+	var theirs: Array = []
+	for u in v._units.values():
+		if u.is_wing and not u.ai_controlled and u.craft_idx == 0:
+			if u.team == 0:
+				mine.append(u)
+			else:
+				theirs.append(u)
+	ok("two wings a side for the ATTACK fixture", mine.size() >= 2 and theirs.size() >= 2)
+	if mine.size() >= 2 and theirs.size() >= 2:
+		for side: int in [0, 1]:
+			var own: Array = mine if side == 0 else theirs
+			var foe: Array = theirs if side == 0 else mine
+			var w = own[0]
+			w.unit_type = "FIGHTER"
+			w.position = Vector2(5000, 5000)
+			var fighter = foe[0]
+			fighter.unit_type = "FIGHTER"
+			fighter.position = Vector2(5300, 5000)
+			for cap_type: String in ["DESTROYER", "FRIGATE", "CRUISER"]:
+				var cap = foe[1]
+				cap.unit_type = cap_type
+				cap.position = Vector2(6200, 5000)
+				for u in [fighter, cap]:
+					u.docked = false
+					u.hull = 1.0
+				v._vis_units_by_team[side] = [fighter, cap]
+				var t = v._attack_pick_target(w)
+				ok("team-%d ATTACK takes the enemy player's %s over a nearer fighter"
+					% [side, cap_type], t != null and t.id == cap.id)
+			v._vis_units_by_team[side] = [fighter]
+			var t2 = v._attack_pick_target(w)
+			ok("team-%d ATTACK with no capital in sight takes the fighter" % side,
+				t2 != null and t2.id == fighter.id)
+	_unmount(v)
+
+
+# Bot movement reads what its SIDE knows: visible units at their true position,
+# fogged ones only at their last-known point (TacticalView._bot_known_enemies).
+func _test_bot_known_enemies_respects_fog() -> void:
+	var v := _mount("1v1", _roster(2, [0, 1]))
+	var foe = null
+	for u in v._units.values():
+		if u.is_carrier and u.team == 1:
+			foe = u
+	ok("found the team-1 carrier", foe != null)
+	if foe != null:
+		foe.position = Vector2(9000, 7000)
+		v._visible_enemy_ids.clear()
+		v._vis_units_by_team[0] = []
+		var mem: Dictionary = v._last_known_for(0)
+		mem.clear()
+		mem[foe.id] = {"pos": Vector2(4000, 3000), "facing": 0.0, "type": foe.unit_type,
+			"faction": foe.faction, "last_seen": v._mission_time - 5.0}
+		var k: Array = v._bot_known_enemies(0)
+		eq("one contact from memory", k.size(), 1)
+		if k.size() == 1:
+			eq("fogged contact sits at its LAST-KNOWN point", k[0]["pos"], Vector2(4000, 3000))
+			ok("…flagged not visible", not bool(k[0]["visible"]))
+			ok("…with its age", absf(float(k[0]["age"]) - 5.0) < 0.001)
+			ok("…and its identity", bool(k[0]["is_carrier"]))
+		# Visible now: true position, and no duplicate from memory.
+		v._visible_enemy_ids[foe.id] = true
+		v._vis_units_by_team[0] = [foe]
+		k = v._bot_known_enemies(0)
+		eq("visible contact listed once", k.size(), 1)
+		if k.size() == 1:
+			eq("visible contact at its true position", k[0]["pos"], Vector2(9000, 7000))
+			ok("…flagged visible", bool(k[0]["visible"]))
+		# Dead and out of sight: gone.
+		v._visible_enemy_ids.clear()
+		v._vis_units_by_team[0] = []
+		foe.hull = 0.0
+		eq("a dead fogged contact is dropped", v._bot_known_enemies(0).size(), 0)
 	_unmount(v)
 
 
