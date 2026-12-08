@@ -316,7 +316,6 @@ func _test_reinforcement_side_routing() -> void:
 	eq("zero count is a no-op", int(s.enemy_fleet["cruisers"]), 2)
 	eq("negative count is a no-op", int(s.enemy_fleet["destroyers"]), 1)
 
-	# Out-of-range sector is a safe no-op.
+	# Out-of-range sector must not raise (a script error fails the run).
 	wsm.apply_enemy_reinforcement(99, {"frigates": 1})
-	ok("out-of-range reinforcement is a no-op", true)
 	wsm.free()

@@ -62,6 +62,11 @@ func _test_control_label() -> void:
 	eq("CONTESTED label", s.control_label(), "CONTESTED")
 	s.control = SectorData.SectorControl.ENEMY
 	eq("ENEMY label", s.control_label(), "ENEMY")
+	# The ordinals are load-bearing: saves store them, and DebriefScreen's
+	# _ctrl_col / _ctrl_lbl match on the bare ints.
+	eq("FRIENDLY ordinal", int(SectorData.SectorControl.FRIENDLY), 0)
+	eq("CONTESTED ordinal", int(SectorData.SectorControl.CONTESTED), 1)
+	eq("ENEMY ordinal", int(SectorData.SectorControl.ENEMY), 2)
 
 
 func _test_recompute_strength() -> void:

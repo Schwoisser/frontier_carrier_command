@@ -74,7 +74,6 @@ func _test_coverage() -> void:
 		for i in rm.size():
 			if (sectors[i] as SectorData).is_enemy_origin:
 				orders[rm[i]] = true
-	ok("40 maps: every region present, HQ = giant, patches hold", true)
 	ok("the seed shuffles which region sits where (%d distinct)" % orders.size(),
 		orders.size() >= 4)
 	# Small maps.

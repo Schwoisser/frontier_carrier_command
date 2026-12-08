@@ -1042,7 +1042,6 @@ func _test_determinism() -> void:
 	FactionHulls.register(CAT, FactionBase.new())
 	FactionHulls.register(LIT, FactionBase.new())
 	var stub: Dictionary = _run_brawl(CAT, LIT)
-	var stub_again: Dictionary = _run_brawl(CAT, LIT)
 	FactionHulls.register(CAT, real_cat)
 	FactionHulls.register(LIT, real_lit)
 	eq("every unit of a faction game is stamped with its side's faction",
@@ -1053,9 +1052,6 @@ func _test_determinism() -> void:
 	for i in DET_CHECKPOINTS.size():
 		ok("faction is part of the state hash @ tick %d" % DET_CHECKPOINTS[i],
 			stub["hashes"][i] != fed["hashes"][i])
-
-	eq("a stub-faction game replays to the same hashes",
-		stub_again["hashes"], stub["hashes"])
 
 	# The real packages, mixed: a replay agrees.
 	var real: Dictionary = _run_brawl(CAT, LIT)

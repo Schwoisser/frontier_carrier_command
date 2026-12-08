@@ -254,9 +254,6 @@ func _test_cadence_gate_deterministic() -> void:
 	ok("tick 30 decides", Controller.should_decide(30))
 	ok("tick 31 does NOT decide", not Controller.should_decide(31))
 	ok("tick 60 decides", Controller.should_decide(60))
-	# Same tick → same answer (purity).
-	eq("cadence is a pure function of tick",
-		Controller.should_decide(45), Controller.should_decide(45))
 
 
 func _test_not_ready_reserve_does_not_launch() -> void:
