@@ -32,10 +32,10 @@ DIR=$(mktemp -d "/tmp/mpmatch_${TAG}_XXXX")
 TOOL=res://tests/tools/MpMatchTest.gd
 IFS=',' read -ra FACS <<< "${MPTEST_FACTIONS:-}"
 
-MPTEST_AI_FACTION="${MPTEST_AI_FACTION:-}" MPTEST_FACTION="${FACS[0]:-}" timeout 90 godot --headless --path . --script "$TOOL" -- host "$MODE" "$N" > "$DIR/0.log" 2>&1 &
+MPTEST_AI_FACTION="${MPTEST_AI_FACTION:-}" MPTEST_FACTION="${FACS[0]:-}" timeout 120 godot --headless --path . --script "$TOOL" -- host "$MODE" "$N" > "$DIR/0.log" 2>&1 &
 sleep 2.5
 for i in $(seq 1 $((N-1))); do
-  MPTEST_AI_FACTION="" MPTEST_FACTION="${FACS[$i]:-}" timeout 90 godot --headless --path . --script "$TOOL" -- join > "$DIR/$i.log" 2>&1 &
+  MPTEST_AI_FACTION="" MPTEST_FACTION="${FACS[$i]:-}" timeout 120 godot --headless --path . --script "$TOOL" -- join > "$DIR/$i.log" 2>&1 &
   sleep 0.7
 done
 wait
@@ -72,6 +72,8 @@ if [ "$fails" -gt 0 ]; then
   grep -H 'MPTEST\] FAIL' "$DIR"/*.log | sed 's/^/    /'
 fi
 grep -h "view up" "$DIR"/*.log | sed 's/^/  /'
+# Tick rate per process, so a slow-but-passing run is visible too.
+grep -h "done — confirmed_tick" "$DIR"/*.log | sed 's/^/  /'
 # Logs are kept on failure and removed only after a clean run.
 if [ $ok -eq 1 ]; then echo "  => LOCKSTEP OK"; else echo "  => FAILED (logs in $DIR)"; exit 1; fi
 rm -rf "$DIR"

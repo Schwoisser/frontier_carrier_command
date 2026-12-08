@@ -256,5 +256,12 @@ TacticalView.gd was split 16.2k → 5.7k lines into `scripts/ui/tactical/` helpe
       moving those tests onto the helpers would let them go.
 - [ ] **Exit leak** "3 ObjectDB instances leaked / 1 resources still in use" at the end of
       the test suite. Pre-existing (3c83e78 prints it too); not investigated.
-- [ ] **`mp_match_test.sh 2v2 4` is flaky:** one run on the merged tree had a client
-      confirm 0 ticks inside the 90 s timeout (0 desyncs); reruns on both trees passed.
+- [x] **`mp_match_test.sh 2v2 4` is flaky:** harness, not lockstep. Each process loaded
+      the tactical scene inside the match-start handler; on a busy machine that blocked
+      it past ENet's 5 s timeout, a guest dropped the host and never ticked, the rest
+      stalled at tick 3. Fixed in `MpMatchTest.gd` (scene loaded before connecting, ENet
+      timeouts relaxed, fps capped, run timed from the first confirmed tick).
+- [ ] **Match start blocks the network for the length of the scene load** in the real
+      game too (`Main._load_screen` loads `TacticalView` on the main thread after the fade). Only
+      matters if a player's load takes over ~5 s (ENet's timeout); not seen outside the
+      loaded test machine. Options: threaded load in the lobby, or a longer ENet timeout.

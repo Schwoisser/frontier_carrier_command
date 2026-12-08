@@ -13,6 +13,10 @@ extends SceneTree
 #   godot --headless --path . --script res://tests/tools/MpMatchTest.gd -- join
 #   godot --headless --path . --script res://tests/tools/MpMatchTest.gd -- join-drop
 #
+# `seconds` is how long the MATCH runs, counted from the first confirmed tick
+# (not from process start: under load the lobby and the scene load take a
+# varying share of any fixed window). See "Timing" below.
+#
 # `join-drop` joins, plays for DROP_AFTER seconds, then leaves cleanly — the
 # peer-loss path. The remaining peers must REMOVE it from the tick barrier and
 # keep simulating; a barrier that waits forever on a departed peer is the
@@ -56,7 +60,33 @@ const Factions = preload("res://scripts/data/Factions.gd")
 const PORT: int = 7799
 var _port: int = PORT
 var _save_path: String = ""
-var RUN_SECONDS: float = 14.0
+
+# ── Timing ───────────────────────────────────────────────────────────────────
+# All clocks are wall-clock (_now()), and the run is measured from the first
+# confirmed tick. That tick needs every peer's marker, so it lands on all
+# processes within a network hop of each other and they stop together.
+#
+# Three things here exist because N headless processes share one machine, and
+# each of them used to break the run when the machine was busy:
+# - The tactical scene is loaded in _init, BEFORE the peer exists. Loading it
+#   in the match-start handler blocks the process for seconds (script compile),
+#   and a process that does not service ENet for 5 s is dropped by the other
+#   end (ENet's default timeout). A guest that drops the host that way never
+#   ticks, and the rest stall at tick INPUT_DELAY - 1 waiting for it.
+# - ENet timeouts are relaxed (_relax_timeout) for the stalls that remain.
+# - The frame rate is capped: headless has no vsync, so each process would
+#   otherwise spin a full core and starve the others.
+var RUN_SECONDS: float = 10.0
+# The match must start this soon after setup, and confirm its first tick this
+# soon after starting, or the process reports and quits.
+const LOBBY_TIMEOUT: float = 40.0
+const FIRST_TICK_TIMEOUT: float = 25.0
+# The host outlives the guests by this much, so a guest ends on its own clock
+# and "the host went away" is always a failure, never the normal ending.
+const HOST_LINGER: float = 1.5
+const MAX_FPS: int = 60
+const ENET_TIMEOUT_MIN_MS: int = 30000
+const ENET_TIMEOUT_MAX_MS: int = 60000
 # When _role == "join-drop", leave the match this far into the run.
 const DROP_AFTER: float = 6.0
 const HASH_EVERY: int = 30
@@ -68,11 +98,16 @@ const TRAVEL_AT_TICK: int = 150
 
 var _role: String = "host"
 var _view: Node = null
-var _elapsed: float = 0.0
+var _view_scene: PackedScene = null
 var _last_hashed_tick: int = -1
-# _elapsed at the first confirmed tick; the report prints the tick rate since.
-var _first_tick_elapsed: float = -1.0
+# _now() when setup finished, when the match started, and at the first
+# confirmed tick (-1 until then). The run and the tick rate count from the last.
+var _setup_at: float = 0.0
+var _started_at: float = -1.0
+var _first_tick_at: float = -1.0
 var _started: bool = false
+# Guest only: the host connection went away before this process's run was over.
+var _host_lost: bool = false
 # Campaign: latched at TRAVEL_AT_TICK on every client from the same sim state.
 # 2 when the host's jump lands in a sector no human holds (a new instance
 # spawns), 1 when every neighbour is held and the jump merges two instances.
@@ -116,8 +151,13 @@ func _init() -> void:
 		_port = int(port_env)
 	print("[MPTEST] role=%s port=%d faction=%s" % [_role, _port, Factions.tag(_faction)])
 
+	Engine.max_fps = MAX_FPS
+	# The slow part of mounting the view, done while no peer can time out.
+	_view_scene = load("res://scenes/TacticalView.tscn")
+
 	var net: Node = root.get_node("NetManager")
 	net.match_started.connect(_on_match_started)
+	root.multiplayer.peer_connected.connect(_relax_timeout)
 	# Before host / join, as the lobby screen does: the pick rides in with the
 	# roster entry, ahead of the ready flag.
 	net.set_faction(_faction)
@@ -132,7 +172,23 @@ func _init() -> void:
 		print("[MPTEST] host ai_side_faction=%s" % _choice_tag(_ai_faction))
 	else:
 		net.join_game("127.0.0.1", _port, "GUEST%d" % (Time.get_ticks_msec() % 1000))
+	_setup_at = _now()
 	_setup_done = true
+
+
+func _now() -> float:
+	return Time.get_ticks_msec() / 1000.0
+
+
+# Give the ENet link to `peer_id` a long timeout. Only a direct link has an
+# ENet peer (a guest's one link is to the host), so other ids are skipped.
+func _relax_timeout(peer_id: int) -> void:
+	var enet := root.multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if enet == null or (not root.multiplayer.is_server() and peer_id != 1):
+		return
+	var link: ENetPacketPeer = enet.get_peer(peer_id)
+	if link != null:
+		link.set_timeout(0, ENET_TIMEOUT_MIN_MS, ENET_TIMEOUT_MAX_MS)
 
 
 # This process's faction from MPTEST_FACTION: a tag or an id, the Federation
@@ -192,15 +248,16 @@ func _state_hash() -> int:
 
 func _on_match_started(seed_val: int, players: Array) -> void:
 	_started = true
+	_started_at = _now()
 	var lk: Node = root.get_node("LockstepEngine")
 	if not lk.tick_confirmed.is_connected(_on_tick_confirmed):
 		lk.tick_confirmed.connect(_on_tick_confirmed)
 	# Guests learn the match kind only from the start handshake.
 	if root.get_node("NetManager").is_campaign():
-		RUN_SECONDS = maxf(RUN_SECONDS, _elapsed + CAMPAIGN_SECONDS)
+		RUN_SECONDS = maxf(RUN_SECONDS, CAMPAIGN_SECONDS)
 	print("[MPTEST] match_started seed=%d players=%d" % [seed_val, players.size()])
 	# No /root/Main in a --script run, so mount the tactical view by hand.
-	_view = load("res://scenes/TacticalView.tscn").instantiate()
+	_view = _view_scene.instantiate()
 	root.add_child(_view)
 	var sides: Array = []
 	for p in players:
@@ -216,13 +273,14 @@ func _on_match_started(seed_val: int, players: Array) -> void:
 		_choice_tag(root.get_node("NetManager").ai_side_faction)])
 
 
-func _process(delta: float) -> bool:
+func _process(_delta: float) -> bool:
 	if not _setup_done:
 		return false
-	_elapsed += delta
 	var net: Node = root.get_node("NetManager")
 	if net.is_active():
 		_was_connected = true
+	# Seconds of match played; negative until the first tick is confirmed.
+	var played: float = _now() - _first_tick_at if _first_tick_at >= 0.0 else -1.0
 
 	# Host: once the guest is in, ready both sides and start.
 	if _role == "host" and not _started and net.is_active():
@@ -236,13 +294,28 @@ func _process(delta: float) -> bool:
 		net.set_ready(true)
 
 	# Scripted clean departure — the peer-loss path.
-	if _role == "join-drop" and _started and _elapsed >= DROP_AFTER:
-		print("[MPTEST] leaving the match cleanly at %.1fs" % _elapsed)
+	if _role == "join-drop" and played >= DROP_AFTER:
+		print("[MPTEST] leaving the match cleanly at %.1fs" % played)
 		net.leave()
 		_report()
 		return true
 
-	if _elapsed >= RUN_SECONDS:
+	# A guest whose host is gone has nothing left to wait for. Say when it
+	# happened: it is what a stalled run looks like from the other processes.
+	if _role != "host" and _was_connected and not net.is_active():
+		_host_lost = true
+		print("[MPTEST] host connection lost %.1fs after setup (started=%s, confirmed_tick=%d)"
+			% [_now() - _setup_at, str(_started), root.get_node("LockstepEngine").confirmed_tick])
+		_report()
+		return true
+
+	var run_for: float = RUN_SECONDS + (HOST_LINGER if _role == "host" else 0.0)
+	var timed_out: bool = false
+	if not _started:
+		timed_out = _now() - _setup_at >= LOBBY_TIMEOUT
+	elif played < 0.0:
+		timed_out = _now() - _started_at >= FIRST_TICK_TIMEOUT
+	if played >= run_for or timed_out:
 		_report()
 		return true
 	return false
@@ -259,8 +332,8 @@ func _on_tick_confirmed(tick: int) -> void:
 	if _view == null or _view._units.is_empty():
 		return
 	var net: Node = root.get_node("NetManager")
-	if _first_tick_elapsed < 0.0:
-		_first_tick_elapsed = _elapsed
+	if _first_tick_at < 0.0:
+		_first_tick_at = _now()
 	# Issue one scripted command mid-run so the barrier actually carries input
 	# (an all-empty-marker run would pass even if command sync were broken).
 	if tick == 90:
@@ -313,6 +386,8 @@ func _report() -> void:
 	_check("match started", _started)
 	_check("view mounted", _view != null)
 	_check("ticks advanced", lk.confirmed_tick > 0)
+	if _role == "join":
+		_check("host connection held to the end of the run", not _host_lost)
 	_check("units spawned", _view != null and _view._units.size() > 0)
 	_check("faction %s carried to the local commander" % Factions.tag(_faction),
 		_started and root.get_node("GameManager").faction == _faction)
@@ -325,7 +400,7 @@ func _report() -> void:
 	if _view != null and root.get_node("NetManager").is_campaign():
 		_check("campaign: sector instances live (>= %d)" % _expect_instances,
 			_view._get_driver().instance_count() >= _expect_instances)
-	var run_s: float = _elapsed - _first_tick_elapsed if _first_tick_elapsed >= 0.0 else 0.0
+	var run_s: float = _now() - _first_tick_at if _first_tick_at >= 0.0 else 0.0
 	print("[MPTEST] %s done — confirmed_tick=%d over %.1fs (%.1f ticks/s)"
 		% [_role, lk.confirmed_tick, run_s, lk.confirmed_tick / run_s if run_s > 0.0 else 0.0])
 
