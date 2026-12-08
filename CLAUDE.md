@@ -49,7 +49,8 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | Scene | Script | Role |
 |---|---|---|
 | `Main.tscn` | `Main.gd` | State machine, fade overlay, scene swaps |
-| `TacticalView.tscn` | `TacticalView.gd` | **Persistent hub** — real-time RTS combat + overlay manager (`open_overlay` / `close_overlay`); single instance per campaign |
+| `TacticalView.tscn` | `TacticalView.gd` | **Persistent hub** — real-time RTS combat + overlay manager (`open_overlay` / `close_overlay`); single instance per campaign. Owns all sim state; subsystems live in `scripts/ui/tactical/` helpers (below) |
+| *(helpers)* | `scripts/ui/tactical/*.gd` | `RefCounted` helpers holding a back-ref `tv` to the view; state stays on `TacticalView`, which keeps one-line forwarders for anything called from outside. Presentation: `TacticalRenderer`, `TacticalHud`, `TacticalInput`. Sim: `TacticalMovement`, `TacticalCombat`, `TacticalHazards`, `WingFlights`. Missions: `TacticalMissions`, `MissionResolver`, `TacticalMissionSpawns`. Setup: `TacticalSpawner`, `SectorLifecycle`, `TacticalFactions` |
 | *(overlay)* | `StrategicOverlay.gd` | In-tactical strategic map / mission designation overlay |
 | *(overlay)* | `DrydockOverlay.gd` | In-tactical carrier-repair overlay (repair costs war ticks via `ticks_for_repair`) |
 | *(overlay)* | `LoadoutScreen.gd` | Hosted overlay — wing selection (DEPLOY/RESERVE/STANDBY), bay budget, UPGRADE tab; emits `closed(launched)` |
