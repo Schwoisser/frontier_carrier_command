@@ -145,6 +145,19 @@ func player(pid: int = local_peer_id) -> PlayerState:
 	return players[pid]
 
 
+# Non-minting read of the registry: null when pid has no entry.
+#
+# `player()` lazily inserts, and this registry's INSERTION ORDER is a sim input
+# (`commanders_in_sector` -> `StrategicConductor._spec_for` -> carrier spawn
+# order -> unit ids). Render and HUD code runs per-client, at an unspecified
+# frame, in a per-client order — and a hidden instance never draws at all — so
+# minting from there gives two clients two different registries. Every
+# render/HUD/debug read must come through here. See TestCampaignCommands'
+# "no registry entry minted".
+func player_or_null(pid: int) -> PlayerState:
+	return players.get(pid) as PlayerState
+
+
 # Copy the per-player scalars/refs FROM GameManager's flat local fields INTO the
 # PlayerState for pid. The seam the lockstep engine / lobby use to snapshot the
 # local player into the registry. References (wings / index arrays / owned-*) are
@@ -211,11 +224,18 @@ func commanders() -> Array:
 
 
 # Commanders currently occupying a given strategic sector.
+# Sorted by commander_id, NOT by registry insertion order. This list feeds
+# StrategicConductor._spec_for -> TacticalView._spawn_battle_fleets, which mints
+# one carrier per entry in order, so the order decides unit-id assignment — and
+# commands address units by id (TacticalView._spawn_all documents the hazard).
+# `players` is a Dictionary whose insertion order is not part of the synchronized
+# state, so sorting here is what makes the spawn order the same on every client.
 func commanders_in_sector(idx: int) -> Array:
 	var out: Array = []
 	for ps in players.values():
 		if ps.current_sector_idx == idx:
 			out.append(ps)
+	out.sort_custom(func(a, b): return int(a.commander_id) < int(b.commander_id))
 	return out
 
 

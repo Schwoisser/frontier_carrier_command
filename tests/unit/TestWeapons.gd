@@ -14,7 +14,14 @@ extends "res://tests/TestBase.gd"
 #    * a sanity check that the per-wing-type weapon coverage matches the
 #      WING_ORDNANCE table (a wing cannot have a weapon that drains a counter
 #      it doesn't carry)
+#    * the armory label tables: WING_SLOT_LABEL stays parallel to
+#      WING_SLOT_CLASS, and every faction hull's slot list resolves to a full
+#      set of labels (the "Slot N" placeholder bug)
 # =============================================================================
+
+const Weapons = preload("res://scripts/data/Weapons.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
+const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 
 const ARC_NARROW   := 0.21817   # 12.5°
 const ARC_MISSILE  := 0.30543   # 17.5°
@@ -48,6 +55,9 @@ func run() -> void:
 	_test_wing_dryness()
 	_test_wing_ordnance_consistency()
 	_test_capital_blind_spot()
+	_test_slot_label_table_shape()
+	_test_slot_labels_per_faction()
+	_test_derived_slot_labels()
 
 
 # ---------------------------------------------------------------------------
@@ -380,3 +390,76 @@ func _test_capital_blind_spot() -> void:
 	var off_35 := Vector2(cos(deg_to_rad(35.0)), sin(deg_to_rad(35.0))) * 100.0
 	ok("destroyer fore (30° half) does NOT cover 35° off-axis",
 		not _in_arc(0.0, s, off_35, 0.0, ARC_QUARTER))
+
+
+# ---------------------------------------------------------------------------
+# Armory hardpoint labels — WING_SLOT_LABEL must stay strictly parallel to
+# WING_SLOT_CLASS, and every faction's slot list must resolve to one label per
+# slot. A slot past the end of its label list used to render "Slot N".
+# ---------------------------------------------------------------------------
+func _test_slot_label_table_shape() -> void:
+	for key_v in Weapons.WING_SLOT_CLASS.keys():
+		var key: String = String(key_v)
+		var classes: Array = Weapons.WING_SLOT_CLASS[key]
+		ok("%s has a WING_SLOT_LABEL entry" % key,
+			Weapons.WING_SLOT_LABEL.has(key))
+		var labels: Array = Weapons.WING_SLOT_LABEL.get(key, [])
+		eq("%s label count matches slot count" % key, labels.size(), classes.size())
+		for i in labels.size():
+			ok("%s label %d is not empty" % [key, i],
+				String(labels[i]).strip_edges() != "")
+	# And nothing in the label table that no longer has slots behind it.
+	for key_v in Weapons.WING_SLOT_LABEL.keys():
+		ok("label key %s still exists in WING_SLOT_CLASS" % String(key_v),
+			Weapons.WING_SLOT_CLASS.has(key_v))
+	# Every slot class the tables use can be named on its own, for the hulls
+	# that bring their own layout.
+	for key_v in Weapons.WING_SLOT_CLASS.keys():
+		var all_classes: Array = Weapons.WING_SLOT_CLASS[key_v]
+		for c_v in all_classes:
+			ok("slot class %s has a fallback label" % String(c_v),
+				Weapons.SLOT_CLASS_LABEL.has(String(c_v)))
+
+
+func _test_slot_labels_per_faction() -> void:
+	# Faction hulls replace the whole slot list, so labels resolve per
+	# (faction, role) — not per role alone.
+	for f in Factions.COUNT:
+		for key_v in Weapons.WING_SLOT_CLASS.keys():
+			var key: String = String(key_v)
+			var classes: Array = FactionHulls.slot_classes(f, key)
+			var labels: Array = Weapons.slot_labels(key, classes)
+			eq("faction %d %s: one label per slot" % [f, key],
+				labels.size(), classes.size())
+			for i in labels.size():
+				var lbl: String = String(labels[i])
+				ok("faction %d %s label %d is not empty" % [f, key, i],
+					lbl.strip_edges() != "")
+				ok("faction %d %s label %d is not a placeholder" % [f, key, i],
+					not lbl.begins_with("Slot "))
+	# A faction layout must not borrow the Federation's labels for a slot list
+	# of its own — Lyceum's Prism carries 2 slots where a Fighter carries 5.
+	var lyc_fighter: Array = FactionHulls.slot_classes(Factions.Id.LYCEUM, "FIGHTER")
+	var fed_fighter: Array = Weapons.WING_SLOT_CLASS["FIGHTER"]
+	ok("Lyceum FIGHTER has its own slot layout",
+		lyc_fighter.size() != fed_fighter.size())
+	eq("Lyceum FIGHTER labels follow its own layout",
+		Weapons.slot_labels("FIGHTER", lyc_fighter).size(), lyc_fighter.size())
+	# The Federation itself keeps the hand-written list.
+	eq("Federation FIGHTER keeps the authored labels",
+		Weapons.slot_labels("FIGHTER",
+			FactionHulls.slot_classes(Factions.Id.FEDERATION, "FIGHTER")),
+		Weapons.WING_SLOT_LABEL["FIGHTER"])
+
+
+func _test_derived_slot_labels() -> void:
+	# A class that appears once keeps its plain name; a repeat is numbered so
+	# the hardpoint rows stay tellable apart.
+	eq("single slot class is unnumbered",
+		Weapons.derived_slot_labels(["MISSILE"]), ["Missile Rack"])
+	eq("repeated slot classes are numbered",
+		Weapons.derived_slot_labels(["M_CANNON", "M_CANNON", "TORPEDO"]),
+		["Medium Cannon 1", "Medium Cannon 2", "Torpedo Bay"])
+	eq("an unknown slot class still gets a readable label",
+		Weapons.derived_slot_labels(["PLASMA_LANCE"]), ["Plasma Lance"])
+	eq("no slots, no labels", Weapons.derived_slot_labels([]), [])

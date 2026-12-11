@@ -7,8 +7,9 @@ extends RefCounted
 #  Adding a new airframe? Touch points:
 #    1. WEAPONS_TABLE   — hardpoints (kind / arc / range / cd / damage)
 #    2. WING_SLOT_CLASS — parallel slot-class array for the armory UI
-#    3. WING_ORDNANCE   — magazine sizes [missiles, ammo, torpedoes]
-#    4. WEAPON_VARIANTS — variants for any new slot_class
+#    3. WING_SLOT_LABEL — parallel display label per slot (same length!)
+#    4. WING_ORDNANCE   — magazine sizes [missiles, ammo, torpedoes]
+#    5. WEAPON_VARIANTS — variants for any new slot_class
 #
 #  Ordnance counters consumed by hardpoints: "ammo" | "missile" | "torpedo"
 #  | "none" (capital — never depletes carrier stores).
@@ -337,6 +338,46 @@ const WING_SLOT_CLASS: Dictionary = {
 	"CRUISER":       ["CAP_CANNON_HEAVY", "CAP_CANNON_HEAVY", "CAP_CANNON_HEAVY", "CAP_CANNON_MEDIUM", "CAP_CANNON_MEDIUM", "CAP_MISSILE", "CAP_MISSILE"],
 }
 
+# WING_SLOT_LABEL: the armory's display name for each hardpoint of the
+# Federation hull — strictly parallel to WING_SLOT_CLASS, one label per slot in
+# the same order. It lives here so a slot added to WING_SLOT_CLASS without a
+# label is a one-line diff away (and TestWeapons fails the shape check).
+#
+# Never index this table from the UI: a faction hull may replace the whole slot
+# list (FactionHulls.slot_classes), in which case these labels describe slots
+# that hull does not have. Go through slot_labels(type_key, classes).
+const WING_SLOT_LABEL: Dictionary = {
+	"SCOUT":         ["Light Cannon", "Light Cannon", "Missile Rack"],
+	"FIGHTER":       ["Light Cannon", "Light Cannon", "Medium Cannon", "Medium Cannon", "Missile Rack"],
+	"HEAVY_FIGHTER": ["Medium Cannon", "Medium Cannon", "Medium Cannon", "Medium Cannon", "Heavy Cannon", "Heavy Cannon", "Missile Rack", "Torpedo Bay", "Rear Turret", "Rear Turret"],
+	"BOMBER":        ["Medium Cannon", "Medium Cannon", "Medium Cannon", "Medium Cannon", "Torpedo Bay", "Torpedo Bay", "Torpedo Bay", "Rear Turret", "Port Turret", "Stbd Turret"],
+	"GUNSHIP":       ["Turret FL", "Turret FR", "Turret RL", "Turret RR", "Missile Rack 1", "Missile Rack 2"],
+	"SHUTTLE":       [],
+	"RECON":         ["Light Cannon", "Light Cannon", "Missile Rack", "Torpedo Bay"],
+	# Capital escorts — labels follow the WEAPONS_TABLE order above
+	"FRIGATE":       ["Fore Cannon", "Aft Cannon", "Port AA Sponson", "AA Missile Rack"],
+	"DESTROYER":     ["Fore Battery", "Aft Battery", "Port AA Sponson", "Stbd AA Sponson", "Tube 1", "Tube 2", "Tube 3", "Tube 4"],
+	"CRUISER":       ["Fore Turret L", "Fore Turret R", "Bow Turret", "Port Broadside", "Stbd Broadside", "Missile Rack 1", "Missile Rack 2"],
+}
+
+# SLOT_CLASS_LABEL: what one slot class is called when there is no hand-written
+# label for the slot — the case for every faction hull that brings its own
+# slot_classes list (Cave Cats, Lyceum, Litany). slot_labels() derives a full
+# label list from the hull's actual classes, so a faction layout can never show
+# the Federation's labels (or a "Slot N" placeholder).
+const SLOT_CLASS_LABEL: Dictionary = {
+	"L_CANNON":          "Light Cannon",
+	"M_CANNON":          "Medium Cannon",
+	"H_CANNON":          "Heavy Cannon",
+	"MISSILE":           "Missile Rack",
+	"TORPEDO":           "Torpedo Bay",
+	"CAP_CANNON_LIGHT":  "Light Battery",
+	"CAP_CANNON_MEDIUM": "Medium Battery",
+	"CAP_CANNON_HEAVY":  "Heavy Battery",
+	"CAP_MISSILE":       "Missile Rack",
+	"CAP_TORPEDO_LR":    "Torpedo Tube",
+}
+
 # WEAPON_VARIANTS: slot_class → list of variant dicts. Each variant overlays
 # multiplicative tweaks on the base hardpoint stats from WEAPONS_TABLE.
 # Stock variant is always index 0 (cost = 0, all multipliers = 1.0).
@@ -500,3 +541,49 @@ const RELOAD_ROCKETS     := 0.05
 const RELOAD_MUNITIONS   := 0.03
 const RELOAD_TORPS       := 0.06
 const FUEL_COST_RTB      := 0.01
+
+
+# ---------------------------------------------------------------------------
+# Hardpoint labels — the armory's one lookup.
+# ---------------------------------------------------------------------------
+
+# Display label per hardpoint of ONE wing, always exactly `classes.size()` long.
+#
+# Labels are keyed by (faction, role) in effect, but the faction half arrives as
+# `classes` — the wing's own slot-class list, which the caller already has from
+# FactionHulls.slot_classes(faction, type_key) — rather than as a faction id,
+# because FactionHulls preloads this file and the dependency may not run back
+# the other way. A hull flying the Federation layout gets the hand-written
+# WING_SLOT_LABEL list; a faction hull with its own layout gets labels derived
+# from the classes it actually carries.
+static func slot_labels(type_key: String, classes: Array) -> Array:
+	if _same_classes(classes, WING_SLOT_CLASS.get(type_key, [])):
+		return WING_SLOT_LABEL.get(type_key, [])
+	return derived_slot_labels(classes)
+
+
+# One label per slot class, numbered when a class repeats ("Medium Cannon 1",
+# "Medium Cannon 2") so the hardpoint rows stay tellable apart.
+static func derived_slot_labels(classes: Array) -> Array:
+	var totals: Dictionary = {}
+	for c in classes:
+		var k: String = String(c)
+		totals[k] = int(totals.get(k, 0)) + 1
+	var seen: Dictionary = {}
+	var out: Array = []
+	for c in classes:
+		var k: String = String(c)
+		var base: String = String(SLOT_CLASS_LABEL.get(k, k.capitalize()))
+		var n: int = int(seen.get(k, 0)) + 1
+		seen[k] = n
+		out.append(base if int(totals[k]) < 2 else "%s %d" % [base, n])
+	return out
+
+
+static func _same_classes(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		if String(a[i]) != String(b[i]):
+			return false
+	return true

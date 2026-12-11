@@ -71,7 +71,19 @@ var tick: int = 0
 
 var _host: Node = null
 var _root: Node = null
-var _instances: Array = []   # TacticalView nodes, insertion order (sort tie-break)
+var _instances: Array = []   # live instances; this order is NOT the step order
+# Per-instance identity for the step-order tie-break, stamped at creation by
+# _register. Held as node metadata rather than a TacticalView field so the
+# driver owns its own bookkeeping.
+#   _META_BIRTH_SECTOR — the sector the instance was CREATED for. This is the
+#     one label that names the SAME instance on every client (see
+#     _sector_order_lt); a position in _instances is not, and neither is a bare
+#     creation counter.
+#   _META_SEQ — this driver's monotonic creation counter. Last-resort tie-break
+#     for two instances born in the same sector.
+const _META_BIRTH_SECTOR := "sim_birth_sector"
+const _META_SEQ := "sim_instance_seq"
+var _next_seq: int = 0
 var _accum: float = 0.0
 # Travels validated this tick, in command-apply order: {view, pid, dest}.
 var _transitions: Array = []
@@ -81,7 +93,7 @@ func _init(host: Node) -> void:
 	_host = host
 	_root = host
 	tick = int(host._sim_tick)
-	_instances.append(host)
+	_register(host, int(host._current_sector_idx))
 
 
 func host() -> Node:
@@ -140,8 +152,19 @@ func spawn_instance(sector_idx: int, spec = null) -> Node:
 	# pump the driver nor take input, so switch them off after the fact.
 	view.set_process(false)
 	view.set_process_input(false)
-	_instances.append(view)
+	_register(view, sector_idx)
 	return view
+
+
+# Put an externally-created instance into the step order with the same identity
+# stamp spawn_instance gives one. Nothing in the driver creates instances
+# outside spawn_instance today — this is the seam a test drives it with
+# stand-ins through, and the entry point any future creation path must use so
+# the step order stays client-independent.
+func add_instance(view: Node) -> void:
+	if view == null:
+		return
+	_register(view, int(view._current_sector_idx))
 
 
 # Drop an instance from the step order without freeing it (the caller owns
@@ -359,9 +382,52 @@ func _run_feedback_safe(view: Node, fn: Callable) -> void:
 	SoundManager.muted = was_muted
 
 
+# Append `view` to the step order and stamp its creation identity. EVERY
+# creation path goes through here (the root in _init, spawn_instance,
+# add_instance) so no instance can reach the comparator unlabelled.
+func _register(view: Node, birth_sector: int) -> void:
+	if view == null:
+		return
+	if not view.has_meta(_META_SEQ):
+		view.set_meta(_META_SEQ, _next_seq)
+		_next_seq += 1
+	if not view.has_meta(_META_BIRTH_SECTOR):
+		view.set_meta(_META_BIRTH_SECTOR, birth_sector)
+	if not _instances.has(view):
+		_instances.append(view)
+
+
+func _birth_sector(view: Node) -> int:
+	return int(view.get_meta(_META_BIRTH_SECTOR, view._current_sector_idx))
+
+
+func _instance_seq(view: Node) -> int:
+	return int(view.get_meta(_META_SEQ, 0))
+
+
+# The global step order: ascending LIVE sector_idx, ties broken on the
+# instance's creation identity.
+#
+# The tie-break must never read a position in _instances. The ROOT instance is
+# whichever sector the LOCAL commander sits in — TacticalView._boot_campaign_instances
+# spawns the rest in ascending sector order AFTER it — so both insertion order
+# and a bare creation counter label a DIFFERENT sector on every client, which is
+# exactly the per-client step order this order exists to prevent. The birth
+# sector does not: the instance simulating sector 7 was born at 7 on every
+# client. Ties there (an instance retargeted in place by _travel_in_place and a
+# later instance born into its old sector) fall through to the monotonic
+# counter.
+#
+# In steady state the tie never fires — one live instance per sector — but
+# process_transitions() and _load_sector can leave a transient duplicate, and
+# Array.sort_custom is an unstable introsort.
 func _sector_order_lt(a: Node, b: Node) -> bool:
 	var sa: int = int(a._current_sector_idx)
 	var sb: int = int(b._current_sector_idx)
 	if sa != sb:
 		return sa < sb
-	return _instances.find(a) < _instances.find(b)
+	var ba: int = _birth_sector(a)
+	var bb: int = _birth_sector(b)
+	if ba != bb:
+		return ba < bb
+	return _instance_seq(a) < _instance_seq(b)

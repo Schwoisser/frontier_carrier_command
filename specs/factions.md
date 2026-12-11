@@ -491,7 +491,9 @@ Steps 1–4 done 2026-12-07.
    (draw-time colour helpers must stay render-only; the hash fold),
    `TestFactions.gd` (no loosened assertion) and `MpMatchTest.gd` (H1 logic).
    Fix the stale hash comment (item 3).
-2. Full suite: `godot --headless --path . res://tests/TestRunner.tscn`.
+2. Full suite: `tests/run_tests.sh` (imports assets first — the bare
+   `godot --headless --path . res://tests/TestRunner.tscn` goes red on a cold
+   `.godot/`).
 3. Matches, sequential, with the fixed script: `1v1 2`;
    `MPTEST_AI_FACTION=FED campaign 2`; `MPTEST_FACTIONS=LYC,LIT 1v1 2`;
    `MPTEST_FACTIONS=LIT,CAT 1v1 2`; `MPTEST_AI_FACTION=LIT coop 2`; and
@@ -631,8 +633,6 @@ in `_advance_projectiles` before the PD-curtain roll.
 **Seen outside the package:**
 
 - The Ravager's HUD still shows "SALVO 0 [L]"; Crash Reload does nothing for it.
-- `ARMORY_HP_LABELS` in `LoadoutScreen.gd` runs parallel to the Federation
-  hardpoint layouts, so other factions' hardpoints may be mislabelled.
 - TORPEDO armory variants rename and scale the rockets but cannot guide them.
 - NPC Cave Cats capitals never reach `on_engage` / `engage_profile` (NPC
   pursue machine); only commander escorts get the Pride Ship ring.

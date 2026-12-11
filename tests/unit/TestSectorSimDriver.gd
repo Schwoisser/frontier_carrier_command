@@ -12,7 +12,11 @@ extends "res://tests/TestBase.gd"
 #   5. Two REAL instances (host + a hidden bot-vs-bot sector): the combined
 #      hash is identical across two identical runs, and moves when either
 #      instance's state moves.
-#   6. A hidden instance is silent: a command that makes its anchor carrier
+#   6. The tie-break two instances claiming the SAME sector fall back on is
+#      client-independent: it reads their birth sector, never their position in
+#      _instances (the root instance is the LOCAL commander's sector, so that
+#      position labels a different sector on every client).
+#   7. A hidden instance is silent: a command that makes its anchor carrier
 #      jump queues no sound, sets no notif, and leaves the host's camera alone
 #      (positive control: the same command on a VISIBLE instance does all
 #      three). Across a full strategic interval it gets no war-tick chips while
@@ -72,6 +76,7 @@ func run() -> void:
 	_test_steps_in_sector_order()
 	_test_strategic_round_once_per_interval()
 	_test_command_routing()
+	_test_step_order_independent_of_insertion()
 	_test_combined_hash_deterministic()
 	_test_combined_hash_tracks_each_instance()
 	_test_hidden_instance_is_silent()
@@ -167,7 +172,7 @@ func _spy_driver(log: Array, sectors: Array) -> Array:
 		spies.append(SpySector.new(s, log))
 	var d = DriverScript.new(spies[0])
 	for i in range(1, spies.size()):
-		d._instances.append(spies[i])
+		d.add_instance(spies[i])    # stamps the creation identity, as spawn_instance does
 	return [d, spies]
 
 
@@ -303,7 +308,62 @@ func _test_command_routing() -> void:
 	_free_spies(built[1])
 
 
-# ── 5. Combined hash ────────────────────────────────────────────────────────
+# ── 6. Step order never depends on insertion order ──────────────────────────
+
+# Build a driver whose ROOT was born in `first_born` and whose second instance
+# was born in `second_born`, then retarget BOTH onto `shared` so the sector keys
+# TIE and only the tie-break decides. Returns the resulting step order as the
+# instances' birth sectors.
+func _tie_order(first_born: int, second_born: int, shared: int) -> Array:
+	var log: Array = []
+	var root := SpySector.new(first_born, log)
+	var other := SpySector.new(second_born, log)
+	var d = DriverScript.new(root)
+	d.add_instance(other)
+	root._current_sector_idx = shared
+	other._current_sector_idx = shared
+	var births: Array = []
+	for v: Node in d.instances_in_order():
+		births.append(int(v.get_meta(DriverScript._META_BIRTH_SECTOR, -1)))
+	root.free()
+	other.free()
+	return births
+
+
+# process_transitions() / _load_sector can leave two instances on the same
+# _current_sector_idx for a tick, and Array.sort_custom is an UNSTABLE introsort
+# — so the tie-break runs for real, and whatever it reads decides the order
+# sim_step_once() steps the sim in. It must therefore read synchronized state.
+# Insertion order is not: every client's root instance is its own commander's
+# sector, so the same two instances are added in opposite orders on two clients.
+func _test_step_order_independent_of_insertion() -> void:
+	var client_a := _tie_order(5, 7, 5)   # root born at 5, the other at 7
+	var client_b := _tie_order(7, 5, 5)   # the mirrored client: root born at 7
+	eq("tie-break ignores which instance was inserted first", client_a, client_b)
+	eq("tied instances step in birth-sector order", client_a, [5, 7])
+
+	# Every creation path stamps the identity — the root (driver _init) and a
+	# spawn_instance'd hidden sector alike.
+	var pair := _mount_pair()
+	var host: Node = pair[0]
+	var hidden: Node = pair[1]
+	if hidden == null:
+		ok("pair mounted", false)
+		_unmount(host)
+		return
+	eq("root instance is stamped with its birth sector",
+		int(host.get_meta(DriverScript._META_BIRTH_SECTOR, -1)),
+		int(host._current_sector_idx))
+	eq("spawned instance is stamped with its birth sector",
+		int(hidden.get_meta(DriverScript._META_BIRTH_SECTOR, -1)),
+		int(hidden._current_sector_idx))
+	ok("creation ids are distinct",
+		int(host.get_meta(DriverScript._META_SEQ, -1))
+			!= int(hidden.get_meta(DriverScript._META_SEQ, -1)))
+	_unmount(host)
+
+
+# ── 7. Combined hash ────────────────────────────────────────────────────────
 
 func _hash_run() -> Array:
 	var pair := _mount_pair()
@@ -365,7 +425,7 @@ func _test_combined_hash_tracks_each_instance() -> void:
 	_unmount(host)
 
 
-# ── 6. Hidden instance is silent ────────────────────────────────────────────
+# ── 8. Hidden instance is silent ────────────────────────────────────────────
 
 # Make the hidden instance's anchor carrier (the ALLY bot — bot-only rosters
 # anchor _carrier_id on the first friendly carrier) start an in-system jump via

@@ -122,6 +122,32 @@ func role_key() -> String:
 	return String(WingType.keys()[wing_type])
 
 
+# Wing tag letter, grouped by role: A scouts, B fighters, C bombers, S shuttles,
+# E capitals. Keyed on the WingType ENUM, never on a display string — type_label()
+# returns the faction's hull name ("Claw", "Lancet", "Acolyte"), which no English
+# string table can match, and matching one is what made every non-Federation wing
+# tag as "W" in the debrief.
+const TAG_LETTER: Dictionary = {
+	WingType.SCOUT:         "A",
+	WingType.RECON:         "A",
+	WingType.FIGHTER:       "B",
+	WingType.HEAVY_FIGHTER: "B",
+	WingType.BOMBER:        "C",
+	WingType.GUNSHIP:       "C",
+	WingType.SHUTTLE:       "S",
+	WingType.FRIGATE:       "E",
+	WingType.DESTROYER:     "E",
+	WingType.CRUISER:       "E",
+}
+
+
+# The wing's tag as the player reads it — the SAME string in the tactical hangar
+# panel and in the debrief roster. Both used to compute it separately, with two
+# different letter schemes, so a bomber was "C3" in combat and "D4" afterwards.
+func tag() -> String:
+	return "%s%d" % [String(TAG_LETTER.get(wing_type, "W")), bay_index + 1]
+
+
 # The hull's name as the player reads it: its faction's name for the role
 # ("Fighter" for the Federation, "Claw" for the Cave Cats).
 func type_label() -> String:

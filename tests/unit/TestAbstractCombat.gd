@@ -8,6 +8,7 @@ const AbstractCombatScript = preload("res://scripts/net/AbstractCombat.gd")
 const MissionGeneratorScript = preload("res://scripts/autoloads/MissionGenerator.gd")
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
+const PlayerStateScript = preload("res://scripts/net/PlayerState.gd")
 
 
 func _init() -> void:
@@ -23,15 +24,18 @@ func run() -> void:
 	_test_faction_garrison_weights()
 	_test_faction_wing_weights()
 	_test_resolve_reads_side_factions()
+	_test_commander_fields_are_read_not_defaulted()
 
 
-# A minimal attacker stand-in matching the M0 PlayerState shape AbstractCombat
-# reads (carrier_class, carrier_hull_pct, wings, side).
-class StubCommander extends RefCounted:
-	var carrier_class: int = 0
-	var carrier_hull_pct: float = 1.0
-	var wings: Array = []
-	var side: int = SectorData.SectorControl.FRIENDLY
+# The attacker AbstractCombat resolves for. A REAL PlayerState, not a duck type:
+# resolve()/_carrier_contribution()/_hull_after() take `ps: PlayerState`, so the
+# compiler — not a `.get()` with no default — is what catches a container that
+# stops carrying carrier_class / carrier_hull_pct / faction / wings.
+func _commander(fac: int = 0) -> PlayerStateScript:
+	var ps := PlayerStateScript.new()
+	ps.faction = fac
+	ps.side = SectorData.SectorControl.FRIENDLY
+	return ps
 
 
 func _sector(control: int, friendly: Dictionary, enemy: Dictionary) -> SectorData:
@@ -65,7 +69,7 @@ func _test_determinism() -> void:
 		{"frigates": 4, "destroyers": 2},
 		{"frigates": 4, "destroyers": 2, "cruisers": 1})
 	_with_sectors([s])
-	var atk := StubCommander.new()
+	var atk := _commander()
 	var ctx = _friendly_ctx()
 	var key := SimRandom.mix([12345, 7, 0, 99])
 
@@ -99,7 +103,7 @@ func _test_lopsided_attacker_wins() -> void:
 		{"cruisers": 4, "carriers": 1},
 		{"frigates": 1})
 	_with_sectors([s])
-	var atk := StubCommander.new()
+	var atk := _commander()
 	atk.carrier_class = 2          # Supercarrier
 	atk.carrier_hull_pct = 1.0
 	var ctx = _friendly_ctx()
@@ -119,7 +123,7 @@ func _test_lopsided_defender_wins() -> void:
 		{"frigates": 1},
 		{"cruisers": 6, "carriers": 2, "destroyers": 4})
 	_with_sectors([s])
-	var atk := StubCommander.new()
+	var atk := _commander()
 	atk.carrier_class = 0          # Escort carrier, full hull
 	atk.carrier_hull_pct = 1.0
 	var ctx = _friendly_ctx()
@@ -137,7 +141,7 @@ func _test_result_shape() -> void:
 		{"frigates": 2},
 		{"frigates": 3, "destroyers": 2})
 	_with_sectors([s])
-	var atk := StubCommander.new()
+	var atk := _commander()
 	atk.carrier_class = 1
 	var ctx = _friendly_ctx()
 	var key := SimRandom.mix([1, 1, 0, 0])
@@ -172,8 +176,8 @@ func _test_federation_weights_unchanged() -> void:
 		is_equal_approx(AbstractCombatScript._fleet_strength(_GARRISON, Factions.Id.FEDERATION), 22.0))
 	ok("default faction is the Federation",
 		is_equal_approx(AbstractCombatScript._fleet_strength(_GARRISON), 22.0))
-	var stub := StubCommander.new()   # no faction field at all → Federation
-	ok("faction-less commander gets the unweighted carrier",
+	var stub := _commander()          # faction defaults to the Federation
+	ok("default-faction commander gets the unweighted carrier",
 		is_equal_approx(AbstractCombatScript._carrier_contribution(stub),
 			AbstractCombatScript.CARRIER_BASE_STRENGTH))
 
@@ -192,22 +196,12 @@ func _test_faction_garrison_weights() -> void:
 		ok("%s weights are never negative" % Factions.tag(fac), non_negative)
 
 
-class FactionCommander extends RefCounted:
-	var carrier_class: int = 0
-	var carrier_hull_pct: float = 1.0
-	var wings: Array = []
-	var side: int = SectorData.SectorControl.FRIENDLY
-	var faction: int = 0
-
-
 func _test_faction_wing_weights() -> void:
 	for fac in Factions.COUNT:
 		for wtype in [WingData.WingType.FIGHTER, WingData.WingType.DESTROYER]:
 			var role: String = WingData.WingType.keys()[wtype]
-			var bare := FactionCommander.new()
-			bare.faction = fac
-			var with_wing := FactionCommander.new()
-			with_wing.faction = fac
+			var bare := _commander(fac)
+			var with_wing := _commander(fac)
 			var w := WingData.new()
 			w.wing_type = wtype
 			w.faction = fac
@@ -220,8 +214,7 @@ func _test_faction_wing_weights() -> void:
 				- AbstractCombatScript._carrier_contribution(bare)
 			ok("%s %s wing weighted by its faction" % [Factions.tag(fac), role],
 				is_equal_approx(delta, base * FactionHulls.abstract_mul(fac, role)))
-		var c := FactionCommander.new()
-		c.faction = fac
+		var c := _commander(fac)
 		ok("%s carrier weighted by its faction" % Factions.tag(fac),
 			is_equal_approx(AbstractCombatScript._carrier_contribution(c),
 				AbstractCombatScript.CARRIER_BASE_STRENGTH * FactionHulls.abstract_mul(fac, "CARRIER")))
@@ -235,7 +228,7 @@ func _test_resolve_reads_side_factions() -> void:
 		{"frigates": 2, "destroyers": 1}, {"frigates": 1, "destroyers": 1, "cruisers": 1})
 	_with_sectors([s])
 	var ctx = _friendly_ctx()
-	var atk := StubCommander.new()
+	var atk := _commander()
 	var key := SimRandom.mix([31, 1, 0, 0])
 	for fac in Factions.COUNT:
 		WarStateManager.side_factions = [Factions.Id.FEDERATION, fac]
@@ -250,3 +243,111 @@ func _test_resolve_reads_side_factions() -> void:
 				AbstractCombatScript._fleet_strength(s.friendly_fleet, fac)
 				+ AbstractCombatScript._carrier_contribution(atk)))
 	WarStateManager.side_factions = saved
+
+
+# ── Commander fields are read, never defaulted away ───────────────────────────
+#
+# resolve() runs on the STRATEGIC sim path and its result goes straight into
+# WarStateManager.apply_kills, so a commander whose fields went missing must not
+# quietly resolve as "class 0 at 0% hull and no wings" — the shape a
+# `ps.get("carrier_hull_pct")` with no default produced (null → 0.0) the moment
+# the container drifted. The parameters are typed `PlayerState` now, so drift is
+# a compile error; these assertions pin the behaviour that typing buys and the
+# degraded-but-sane handling of junk VALUES, which typing cannot catch.
+
+# The STATIC parameter types of `fn`, in order — [] when the build exposes no
+# signature info.
+func _arg_types(fn: String) -> Array:
+	var out: Array = []
+	# Through a Script-typed local: calling get_script_method_list() straight off
+	# the preload const is a parse error ("cannot call a non-static function on
+	# the class directly") because the const resolves to the class, not an object.
+	var sc: Script = AbstractCombatScript
+	for m: Dictionary in sc.get_script_method_list():
+		if String(m.get("name", "")) != fn:
+			continue
+		var list: Array = m.get("args", [])
+		for a: Dictionary in list:
+			out.append(int(a.get("type", TYPE_NIL)))
+	return out
+
+
+func _test_commander_fields_are_read_not_defaulted() -> void:
+	# 0. The signature itself: `attacker_ps` must stay statically typed, so a
+	# future duck type is a compile error instead of a zeroed carrier.
+	# `sector_idx: int` is the probe — if THAT is not reported as an int, this
+	# build exposes no parameter types and the behavioural assertions below are
+	# the whole guard.
+	var types: Array = _arg_types("resolve")
+	if types.size() >= 4 and int(types[1]) == TYPE_INT:
+		ok("resolve's attacker parameter is an object type, not an untyped duck",
+			int(types[2]) == TYPE_OBJECT)
+	else:
+		ok("signature reflection unavailable on this build", true)
+
+	var s := _sector(SectorData.SectorControl.CONTESTED,
+		{"frigates": 3, "destroyers": 1},
+		{"frigates": 3, "destroyers": 1})
+	_with_sectors([s])
+	var ctx = _friendly_ctx()
+	var key := SimRandom.mix([5, 5, 0, 0])
+
+	# 1. A default-constructed commander is a WHOLE carrier — not the class-0 /
+	# 0%-hull floor a missing-field read collapsed to.
+	var fresh := _commander()
+	approx("default commander projects the full carrier weight",
+		AbstractCombatScript._carrier_contribution(fresh),
+		AbstractCombatScript.CARRIER_BASE_STRENGTH)
+
+	# 2. The hull field is genuinely read: a wreck and a healthy carrier must
+	# not resolve alike (the regression made every commander look like the wreck).
+	var wreck := _commander()
+	wreck.carrier_hull_pct = 0.0
+	approx("zero hull contributes nothing",
+		AbstractCombatScript._carrier_contribution(wreck), 0.0)
+	var healthy: Dictionary = AbstractCombatScript.resolve(ctx, 0, fresh, key)
+	var sunk: Dictionary = AbstractCombatScript.resolve(ctx, 0, wreck, key)
+	ok("a zero-hull commander resolves weaker than a full one",
+		float(healthy["attacker_power"]) > float(sunk["attacker_power"]))
+
+	# 3. Junk VALUES degrade to the documented baseline instead of zeroing the
+	# commander or amplifying it.
+	var bad := _commander()
+	bad.carrier_class = 99                # no CARRIER_STATS entry
+	approx("unknown carrier class falls back to the Escort baseline",
+		AbstractCombatScript._carrier_contribution(bad),
+		AbstractCombatScript.CARRIER_BASE_STRENGTH)
+	bad.carrier_hull_pct = 7.5            # out of [0, 1]
+	ok("over-range hull is clamped, not amplified",
+		AbstractCombatScript._carrier_contribution(bad)
+			<= AbstractCombatScript.CARRIER_BASE_STRENGTH + 0.001)
+	approx("_hull_after clamps an over-range hull",
+		AbstractCombatScript._hull_after(bad, AbstractCombatScript.TIER_WIN),
+		1.0 - float(AbstractCombatScript._CARRIER_HULL_LOSS[AbstractCombatScript.TIER_WIN]))
+	bad.carrier_hull_pct = -3.0
+	ok("negative hull never yields negative power",
+		AbstractCombatScript._carrier_contribution(bad) >= 0.0)
+	var r_bad: Dictionary = AbstractCombatScript.resolve(ctx, 0, bad, key)
+	ok("hull after a junk hull stays in [0, 1]",
+		float(r_bad["attacker_hull_after"]) >= 0.0
+			and float(r_bad["attacker_hull_after"]) <= 1.0)
+
+	# 4. A ragged roster (a hole, and a wing with no capacity) neither crashes
+	# nor moves the carrier's weight.
+	var ragged := _commander()
+	var empty_wing := WingData.new()
+	empty_wing.wing_type = WingData.WingType.FIGHTER
+	empty_wing.faction = Factions.Id.FEDERATION
+	empty_wing.max_craft = 0              # an unguarded divide would throw here
+	empty_wing.craft_count = 0
+	ragged.wings = [null, empty_wing]
+	approx("a null / zero-capacity wing adds nothing and does not crash",
+		AbstractCombatScript._carrier_contribution(ragged),
+		AbstractCombatScript.CARRIER_BASE_STRENGTH)
+
+	# 5. No commander at all (an abstract fight with no carrier present) is the
+	# one case that legitimately has no fields — it stays the baseline carrier,
+	# NOT zero.
+	approx("null commander resolves at the baseline carrier",
+		AbstractCombatScript._carrier_contribution(null),
+		AbstractCombatScript.CARRIER_BASE_STRENGTH)

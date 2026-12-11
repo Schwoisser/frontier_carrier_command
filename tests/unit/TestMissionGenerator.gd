@@ -1,6 +1,9 @@
 extends "res://tests/TestBase.gd"
 
 
+const MissionGenScript = preload("res://scripts/autoloads/MissionGenerator.gd")
+
+
 func _init() -> void:
 	super("MissionGenerator")
 
@@ -14,6 +17,9 @@ func run() -> void:
 	_test_border_only_recon()
 	_test_enemy_side_strike()
 	_test_anchor_for_side()
+	_test_dispatch_gate_varies()
+	_test_build_recon_uses_foe_fleet()
+	_test_strike_posture_per_campaign()
 
 
 func _make_gen() -> Node:
@@ -188,4 +194,169 @@ func _test_anchor_for_side() -> void:
 		gen._anchor_for_side(sectors, SectorData.SectorControl.FRIENDLY), 0)
 	eq("anchor enemy = enemy-origin idx 2",
 		gen._anchor_for_side(sectors, SectorData.SectorControl.ENEMY), 2)
+	gen.free()
+
+
+# ── Deterministic dispatch gates ─────────────────────────────────────────────
+# The ESCORT / RECON gates were keyed on (campaign_seed, salt) alone, so the
+# same float came back for every generation in a campaign — one campaign-wide
+# coin flip instead of a per-mission roll. The key now folds the war tick and
+# the generating side, both already-synchronized state.
+func _test_dispatch_gate_varies() -> void:
+	var gen: Node = _make_gen()
+	var sectors: Array = [
+		_make_sector(SectorData.SectorControl.FRIENDLY, true),
+		_make_sector(SectorData.SectorControl.ENEMY),
+	]
+	(sectors[0] as SectorData).adjacent_indices = [1]
+	(sectors[1] as SectorData).adjacent_indices = [0]
+	(sectors[1] as SectorData).is_enemy_origin = true
+	var ctx = _friendly_ctx(gen, sectors)
+
+	var saved_seed: int = WarStateManager.campaign_seed
+	var saved_tick: int = WarStateManager.war_tick_count
+	WarStateManager.campaign_seed = 12345
+
+	# Within ONE campaign, walking the war forward must move the gates.
+	var escort_rolls: Array[float] = []
+	var recon_rolls:  Array[float] = []
+	var escort_open := 0
+	var recon_open  := 0
+	for t in 16:
+		WarStateManager.war_tick_count = t
+		var er: float = gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, ctx)
+		var rr: float = gen._dispatch_roll(MissionGenScript._SALT_RECON_PICK, ctx)
+		escort_rolls.append(er)
+		recon_rolls.append(rr)
+		if er < MissionGenScript.ESCORT_PICK_CHANCE:
+			escort_open += 1
+		if rr < MissionGenScript.RECON_PICK_CHANCE:
+			recon_open += 1
+
+	var escort_distinct := {}
+	var recon_distinct  := {}
+	for v: float in escort_rolls:
+		escort_distinct[v] = true
+	for v: float in recon_rolls:
+		recon_distinct[v] = true
+	ok("escort gate roll varies across war ticks", escort_distinct.size() > 1)
+	ok("recon gate roll varies across war ticks",  recon_distinct.size() > 1)
+	ok("escort gate both opens and closes over 16 ticks",
+		escort_open > 0 and escort_open < 16)
+	ok("recon gate both opens and closes over 16 ticks",
+		recon_open > 0 and recon_open < 16)
+
+	# The two gates are independent streams, not the same float twice.
+	WarStateManager.war_tick_count = 3
+	ok("escort and recon gates are independent streams",
+		gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, ctx)
+			!= gen._dispatch_roll(MissionGenScript._SALT_RECON_PICK, ctx))
+
+	# Lockstep: same (campaign_seed, war tick, side) must reproduce exactly.
+	var repeat: float = gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, ctx)
+	WarStateManager.war_tick_count = 9
+	var elsewhere: float = gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, ctx)
+	WarStateManager.war_tick_count = 3
+	eq("escort gate reproducible for same (seed, tick, side)",
+		gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, ctx), repeat)
+	ok("escort gate differs on another war tick", elsewhere != repeat)
+
+	# ...and the two sides roll independently of each other.
+	var enemy_ctx = _enemy_ctx(gen, sectors)
+	var sides_differ := false
+	for t in 16:
+		WarStateManager.war_tick_count = t
+		if gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, ctx) \
+				!= gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, enemy_ctx):
+			sides_differ = true
+			break
+	ok("escort gate rolls per side, not once for both", sides_differ)
+
+	# A different campaign on the same tick must not replay the same sequence.
+	WarStateManager.campaign_seed = 999
+	var other_campaign_differs := false
+	for t in 16:
+		WarStateManager.war_tick_count = t
+		if gen._dispatch_roll(MissionGenScript._SALT_ESCORT_PICK, ctx) != escort_rolls[t]:
+			other_campaign_differs = true
+			break
+	ok("escort gate differs across campaign seeds", other_campaign_differs)
+
+	WarStateManager.campaign_seed = saved_seed
+	WarStateManager.war_tick_count = saved_tick
+	gen.free()
+
+
+# ── Fallback RECON snapshots the FOE's fleet, not its own ────────────────────
+# `_build_recon_for` hard-coded `s.enemy_fleet`, so an enemy-side commander's
+# padded RECON reported its OWN fleet as the opposition. Every other builder
+# goes through `_foe_fleet(s, ctx)`; this one now does too.
+func _test_build_recon_uses_foe_fleet() -> void:
+	var gen: Node = _make_gen()
+	var s := SectorData.new()
+	s.control          = SectorData.SectorControl.CONTESTED
+	s.strategic_value  = 2
+	s.friendly_fleet   = {"frigates": 4, "destroyers": 3, "cruisers": 2,
+		"support_carriers": 0, "carriers": 0}
+	s.enemy_fleet      = {"frigates": 9, "destroyers": 8, "cruisers": 7,
+		"support_carriers": 0, "carriers": 0}
+	s.recompute_strength()
+
+	var hq := _make_sector(SectorData.SectorControl.FRIENDLY, true)
+	var origin := _make_sector(SectorData.SectorControl.ENEMY)
+	origin.is_enemy_origin = true
+	var sectors: Array = [hq, s, origin]
+
+	var mf: MissionData = gen._build_recon_for(s, 1, _friendly_ctx(gen, sectors))
+	eq("friendly-side recon snapshots the enemy fleet (frigates)",
+		int(mf.enemy_fleet_snapshot.get("frigates", 0)), 9)
+	eq("friendly-side recon snapshots the enemy fleet (cruisers)",
+		int(mf.enemy_fleet_snapshot.get("cruisers", 0)), 7)
+
+	var me: MissionData = gen._build_recon_for(s, 1, _enemy_ctx(gen, sectors))
+	eq("enemy-side recon snapshots the friendly fleet (frigates)",
+		int(me.enemy_fleet_snapshot.get("frigates", 0)), 4)
+	eq("enemy-side recon snapshots the friendly fleet (cruisers)",
+		int(me.enemy_fleet_snapshot.get("cruisers", 0)), 2)
+
+	# The snapshot is a copy — mutating it must not write back into the sector.
+	me.enemy_fleet_snapshot["frigates"] = 99
+	eq("recon snapshot is a duplicate, not the live fleet dict",
+		int(s.friendly_fleet.get("frigates", 0)), 4)
+	gen.free()
+
+
+# ── STRIKE posture is per (campaign, sector), not per sector alone ───────────
+# The posture roll was seeded from `hash(best_idx)`, so sector N drew the same
+# posture in every campaign ever played. campaign_seed is now folded in; the
+# per-target stability the briefing relies on is unchanged.
+func _test_strike_posture_per_campaign() -> void:
+	var gen: Node = _make_gen()
+	var f := _make_sector(SectorData.SectorControl.FRIENDLY, true)
+	var e := _make_sector(SectorData.SectorControl.ENEMY, false, {"cruisers": 1})
+	f.adjacent_indices = [1]
+	e.adjacent_indices = [0]
+	var sectors: Array = [f, e]
+	var ctx = _friendly_ctx(gen, sectors)
+
+	var saved_seed: int = WarStateManager.campaign_seed
+
+	# Stable within a campaign: re-rolling the mission set offers the same intel.
+	WarStateManager.campaign_seed = 12345
+	var a: MissionData = gen._try_strike(sectors, -1, ctx)
+	var b: MissionData = gen._try_strike(sectors, -1, ctx)
+	ok("strike posture is stable for the same (campaign_seed, sector)",
+		a != null and b != null and a.archetype == b.archetype)
+	ok("strike posture is a valid archetype", a != null and a.archetype >= 0 and a.archetype <= 2)
+
+	# ...but not frozen across campaigns.
+	var seen := {}
+	for seed_v in range(1, 11):
+		WarStateManager.campaign_seed = seed_v
+		var m: MissionData = gen._try_strike(sectors, -1, ctx)
+		if m != null:
+			seen[m.archetype] = true
+	ok("strike posture differs across campaign seeds", seen.size() > 1)
+
+	WarStateManager.campaign_seed = saved_seed
 	gen.free()

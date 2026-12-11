@@ -872,6 +872,23 @@ const _SALT_MISSION_BUILD: int = 0x4D42_4C44      # "MBLD" — mission-builder R
 const _SALT_ENEMY_LAUNCH: int  = 0x454C_4348      # "ELCH" — enemy hangar launch scatter
 const _SALT_STEALTH_PICK: int  = 0x5350_4943      # "SPIC" — stealth-encounter JP pick
 const _SALT_BASE_DOCK: int     = 0x4244_4F4B      # "BDOK" — base-dock replacement pilots
+# Per-builder salts for the sector-load spawners. These ten used to seed from a
+# bare `hash(_mission.target_sector_idx if _mission else <magic int>)`, which
+# left out WarStateManager.campaign_seed — so the STRIKE fleet layout, the SWEEP
+# ambush, the DEFEND waves and the starfield in sector N were byte-identical in
+# every campaign the player ever started, and two of them shared the literal 11
+# and so drew correlated streams. _sector_seed() already folds campaign_seed and
+# match_seed in; these salts are what keeps the builders on separate streams.
+const _SALT_AMBIENT_FLEET: int  = 0x414D_4246     # "AMBF" — ambient sector garrison
+const _SALT_ENEMY_FLEET: int    = 0x454E_464C     # "ENFL" — mission enemy fleet (STRIKE &co)
+const _SALT_STARFIELD: int      = 0x5354_4152     # "STAR" — backdrop starfield (render only)
+const _SALT_SWEEP_AMBUSH: int   = 0x5357_5041     # "SWPA" — SWEEP nebula ambush
+const _SALT_DEFEND_BUILD: int   = 0x4446_4E44     # "DFND" — DEFEND layout
+const _SALT_BATTLE_BUILD: int   = 0x4254_4C45     # "BTLE" — BATTLE layout
+const _SALT_RELIEVE_BUILD: int  = 0x524C_5645     # "RLVE" — RELIEVE layout
+const _SALT_RELIEVE_TRIAGE: int = 0x5452_4147     # "TRAG" — RELIEVE triage roll
+const _SALT_ESCORT_RESUP: int   = 0x4553_5250     # "ESRP" — ESCORT_RESUPPLY layout
+const _SALT_LOGI_STRIKE: int    = 0x4C4F_4749     # "LOGI" — LOGISTIC_STRIKE layout
 
 # Monotonic projectile id, advanced once per spawned missile/torpedo. Spawn order
 # is itself a deterministic function of sim state (the _update_weapons walk over
@@ -3399,9 +3416,13 @@ func _draw_mp_player_row(font: Font, entry: Dictionary, y: float,
 
 	# Micro resource strip: hull (from the live TUnit — the authoritative sim
 	# value) plus that player's own fuel / ammo stores.
-	var ps: PlayerState = GameManager.player(pid)
-	var fuel: float = GameManager.fuel if is_me else ps.fuel
-	var ammo: float = GameManager.munitions if is_me else ps.munitions
+	# player_or_null, never player(): the lazy mint would insert registry
+	# entries from a draw pass, in local-team-first order (see the loop in
+	# _draw_mp_panel) — i.e. a different registry order per client, and that
+	# order decides carrier spawn order and so unit ids.
+	var ps: PlayerState = GameManager.player_or_null(pid)
+	var fuel: float = GameManager.fuel if is_me else (ps.fuel if ps != null else 0.0)
+	var ammo: float = GameManager.munitions if is_me else (ps.munitions if ps != null else 0.0)
 	_draw_mp_microbar(MP_PANEL_X + 13,  y + 15, 110.0, carrier.hull, _pct_col(carrier.hull))
 	_draw_mp_microbar(MP_PANEL_X + 129, y + 15,  52.0, fuel, C_DIM)
 	_draw_mp_microbar(MP_PANEL_X + 187, y + 15,  52.0, ammo, C_DIM)
@@ -3593,7 +3614,7 @@ func _draw_hangar_panel(font: Font) -> void:
 		if seen_wing_idx.has(unit.wing_idx):
 			continue
 		seen_wing_idx[unit.wing_idx] = true
-		var lead: TUnit = _wing_leader(unit.wing_idx, 0)
+		var lead: TUnit = _wing_leader_peek(unit.wing_idx, unit.team)
 		all_wings.append(lead if lead != null else unit)
 	all_wings.sort_custom(func(a: TUnit, b: TUnit) -> bool: return a.wing_idx < b.wing_idx)
 
@@ -3685,7 +3706,7 @@ func _draw_hangar_panel(font: Font) -> void:
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, name_col)
 
 		# Live craft count badge — line 1 right, colour by completeness.
-		var live_count: int = _wing_craft(unit.wing_idx, 0).size()
+		var live_count: int = _wing_craft(unit.wing_idx, unit.team).size()
 		var max_count: int = wdata.max_craft if wdata else maxi(live_count, 1)
 		if max_count > 1:
 			var count_str := "%d/%d" % [live_count, max_count]
@@ -3697,7 +3718,7 @@ func _draw_hangar_panel(font: Font) -> void:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, count_col)
 
 		# Line 2 — HP bar + order/dock/pilot status.
-		var mean_hull: float = _wing_mean_hull(unit.wing_idx, 0) if max_count > 1 else unit.hull
+		var mean_hull: float = _wing_mean_hull(unit.wing_idx, unit.team) if max_count > 1 else unit.hull
 		_draw_resbar_track(ident_x, ry + 24.0, 120, 7, mean_hull, _pct_col(mean_hull))
 
 		var status_str: String
@@ -3717,7 +3738,7 @@ func _draw_hangar_panel(font: Font) -> void:
 				status_str = "READY"
 				status_col = C_ACCENT
 			else:
-				var hleft: float = _wing_max_dock_timer(unit.wing_idx, 0) if hmulti \
+				var hleft: float = _wing_max_dock_timer(unit.wing_idx, unit.team) if hmulti \
 					else unit.dock_timer
 				status_str = "REARM %ds" % maxi(1, int(ceil(hleft)))
 				status_col = C_WARN
@@ -3754,15 +3775,11 @@ func _draw_wing_cell_frame(row: Rect2, selected: bool, hover: bool,
 
 
 # Bay letter derived from wing class — A scouts, B fighters, C bombers, etc.
+# The table lives on WingData so the debrief roster reads the same scheme; this
+# overload exists because the HUD has a role-key string, not a WingData.
 func _bay_code(wtype: String, bay_index: int) -> String:
-	var letter := "W"
-	match wtype:
-		"SCOUT", "RECON":          letter = "A"
-		"FIGHTER", "HEAVY_FIGHTER": letter = "B"
-		"BOMBER", "GUNSHIP":       letter = "C"
-		"SHUTTLE":                 letter = "S"
-		"FRIGATE", "DESTROYER", "CRUISER": letter = "E"
-	return "%s%d" % [letter, bay_index + 1]
+	var wt: int = int(WingData.WingType.get(wtype, -1))
+	return "%s%d" % [String(WingData.TAG_LETTER.get(wt, "W")), bay_index + 1]
 
 
 func _mk_suffix(model_variant: int) -> String:
@@ -3816,11 +3833,11 @@ func _draw_docked_wing_panel(su: TUnit, font: Font) -> void:
 	# Rearm section — right of info area. Multi-craft wings: every live craft
 	# must be docked and rearmed before the LAUNCH button arms.
 	var wd_max: int = wdata.max_craft if wdata else 1
-	var ready: bool = _wing_all_ready_to_launch(su.wing_idx, 0) if wd_max > 1 \
+	var ready: bool = _wing_all_ready_to_launch(su.wing_idx, su.team) if wd_max > 1 \
 		else su.dock_timer <= 0.0
-	var rearm_left: float = _wing_max_dock_timer(su.wing_idx, 0) if wd_max > 1 \
+	var rearm_left: float = _wing_max_dock_timer(su.wing_idx, su.team) if wd_max > 1 \
 		else su.dock_timer
-	var rearm_total: float = _wing_max_dock_total(su.wing_idx, 0) if wd_max > 1 \
+	var rearm_total: float = _wing_max_dock_total(su.wing_idx, su.team) if wd_max > 1 \
 		else su.dock_total
 	if ready:
 		# LAUNCH — primary action: raised fill + pulsing accent border.
@@ -5019,13 +5036,14 @@ func _sector_spawn_policy(sector_idx: int) -> int:
 #   CONTESTED — both sides aggressive (the front is live)
 #   ENEMY     — enemy garrison defensive (patrol; allies absent)
 # Ambient spawns set NO is_primary_target — there is no objective here, just the
-# living war. RNG is seeded from hash(sector_idx) for replay stability.
+# living war. RNG is seeded from _sector_seed() + the sector index, so a replay
+# is stable and two campaigns lay different garrisons in the same sector.
 func _spawn_sector_fleets(sector_idx: int, policy: int) -> void:
 	if sector_idx < 0 or sector_idx >= WarStateManager.sectors.size():
 		return
 	var s: SectorData = WarStateManager.sectors[sector_idx]
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(sector_idx)
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_AMBIENT_FLEET, sector_idx])
 
 	# Enemy garrison — right anchor, same column geometry as _spawn_enemy_fleet.
 	if policy == AMBIENT_FULL or policy == AMBIENT_ENEMY_ONLY:
@@ -5086,6 +5104,9 @@ func _load_sector(dest_idx: int, pid: int = -1) -> void:
 	var tcid: int = _commander_carrier_id(tpid)
 	if not (tcid in _units):
 		return
+	# Freeze the sim across the swap, then restore whatever the player had —
+	# a manual pause must survive a travel jump.
+	var was_paused: bool = _paused
 	_paused = true
 
 	# Capture the origin sector before it's overwritten — the destination places
@@ -5150,7 +5171,7 @@ func _load_sector(dest_idx: int, pid: int = -1) -> void:
 			if u.is_wing and _is_local_unit(u) and not u.docked:
 				_selected_id = u.id
 				break
-	_paused = false
+	_paused = was_paused
 	queue_redraw()
 
 
@@ -5939,7 +5960,14 @@ func _spawn_carrier() -> void:
 		return
 	var u := TUnit.new()
 	u.id = _next_id; _next_id += 1
-	u.team = _local_team
+	# Team 0, literally — NOT _local_team. This is a sim-state write, and
+	# _local_team is render/fog/HUD only (CLAUDE.md). The one path that reaches
+	# this function is _spawn_all's single-player branch, where
+	# _resolve_local_team() is always 0; the networked paths mint their carriers
+	# through _spawn_match_carrier / _spawn_battle_commander, which take the side
+	# from the synchronized commander record. Writing _local_team here would give
+	# two clients two differently-teamed carriers the moment that stops holding.
+	u.team = 0
 	_stamp_faction(u, GameManager.faction)
 	u.owner_peer_id = GameManager.local_peer_id   # player carrier — controlling peer (0 in SP)
 	u.ai_controlled = false                       # human-commanded, whichever side
@@ -6572,7 +6600,7 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 	# is_aggressive flag BATTLE / RELIEVE use, so units re-engage after each
 	# kill instead of falling back to patrol.
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 42))
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_ENEMY_FLEET])
 	# Anchor (Hybrid pull-left rework). CARRIER_STRIKE keeps the deep far-edge
 	# anchor (the carrier is the prize, it's a push into enemy depth). STRIKE pulls
 	# left so (a) the approach cruise is ~10.9k px not ~16.7k, and (b) there's real
@@ -10865,6 +10893,10 @@ func _evaluate_wing_reports() -> Dictionary:
 		var xp: int = wing_kills * 12 + (20 if _mission_state == "success" else 5)
 
 		pilot_reports.append({
+			# "tag" is the bay code the player saw in combat; "wing_type" is the
+			# faction hull name, for the display line. The debrief must not try to
+			# derive one from the other.
+			"tag":        wd.tag(),
 			"wing_type":  wd.type_label(),
 			"pilot_name": wd.pilot.pilot_name if wd.pilot else "—",
 			"callsign":   wd.pilot.callsign   if wd.pilot else "—",
@@ -13665,7 +13697,7 @@ func _generate_starfield() -> void:
 	_starfield.clear()
 	_galaxies.clear()
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 31))
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_STARFIELD])
 
 	for i in _STARFIELD_PARALLAX.size():
 		var p: float = _STARFIELD_PARALLAX[i]
@@ -14461,6 +14493,25 @@ func _wing_leader(wing_idx: int, team: int) -> TUnit:
 	return leader
 
 
+# Same lookup WITHOUT the promotion write. For render / HUD callers only.
+#
+# `craft_idx` selects which branch of the wing state machine a craft runs, so
+# promoting from a draw pass puts sim state on a per-client schedule: a hidden
+# instance has `visible = false` and never draws, so it would promote on a
+# different tick than the instance that does — or never. The sim promotes via
+# `_wing_leader` on its own cadence; drawing must only observe.
+func _wing_leader_peek(wing_idx: int, team: int) -> TUnit:
+	var craft: Array = _wing_craft(wing_idx, team)
+	var leader: TUnit = null
+	for c: TUnit in craft:
+		var cu: TUnit = c
+		if cu.craft_idx == 0:
+			return cu
+		if leader == null or cu.craft_idx < leader.craft_idx:
+			leader = cu
+	return leader
+
+
 # If `u` is a follower in a multi-craft wing, return the wing's leader. Else
 # return `u` itself. Used to normalise selection / order routing so the wing
 # state machine always runs on the leader.
@@ -14727,7 +14778,7 @@ func _spawn_sweep(fleet: Dictionary) -> void:
 	# always rolls the same ambush variant, so the player can recognise a
 	# "this one likes to hide" picket if they re-attack it.
 	var ambush_rng := RandomNumberGenerator.new()
-	ambush_rng.seed = hash(_mission.target_sector_idx if _mission else 0)
+	ambush_rng.seed = SimRand.mix([_sector_seed(), _SALT_SWEEP_AMBUSH])
 	var ambush_nebula: Dictionary = {}
 	if ambush_rng.randf() < 0.5:
 		ambush_nebula = _pick_approach_nebula()
@@ -14831,7 +14882,7 @@ func _sample_inside_nebula(neb: Dictionary, rng: RandomNumberGenerator) -> Vecto
 
 func _spawn_defend() -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_DEFEND_BUILD])
 	# Bastion anchored left-of-centre (Hybrid pull-left): the carrier arrives at
 	# x≈1415 and the station was pinned at world-centre (x≈9900) — ~8.5k px away,
 	# so waves battered it before the player could arrive. DEFEND_BASTION_AX brings
@@ -15073,7 +15124,7 @@ func _spawn_battle() -> void:
 	# CARRIER_DUEL widens the gap so carriers can launch first; CRUISER_LINE
 	# stacks capitals abreast for a broadside engagement.
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 7))
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_BATTLE_BUILD])
 
 	var archetype: int = _mission.archetype if _mission else BATTLE_MIXED_SCRAP
 
@@ -15289,14 +15340,14 @@ func _spawn_relieve() -> void:
 	# the carrier jumps in. Win = all enemies dead. Fail = all NPC friendlies
 	# dead. Carrier-destroyed loss is universal (handled in _tick_mission).
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 11))
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_RELIEVE_BUILD])
 
 	# Wounded-start triage RNG — seeded from the sector index alone so replays of
 	# the same sector show consistent triage state but different sectors feel
 	# fresh. Kept separate from `rng` (which seeds positions) so adding/removing
 	# wounding logic doesn't shift formation jitter.
 	var triage_rng := RandomNumberGenerator.new()
-	triage_rng.seed = hash(_mission.target_sector_idx if _mission else 11)
+	triage_rng.seed = SimRand.mix([_sector_seed(), _SALT_RELIEVE_TRIAGE])
 
 	# Friendly NPC line — anchored just ahead of the carrier's arrival (Hybrid
 	# pull-left). Was mid-arena (0.55·W ≈ 10.9k px) while the carrier arrives at
@@ -15496,7 +15547,7 @@ func _spawn_escort(is_resupply: bool) -> void:
 # to the static block layout the legacy path used.
 func _spawn_escort_resupply() -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 17))
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_ESCORT_RESUP])
 
 	# Lane shortened to the left third (Hybrid) — see _spawn_escort. ~7.7k px at
 	# ~130 px/s ≈ 60 s: a tense gauntlet, not a cross-map commute.
@@ -15655,7 +15706,7 @@ func _closest_point_on_segment(a: Vector2, b: Vector2, p: Vector2) -> Vector2:
 #   2 — 1× HEAVY  +  1× ARMED +  1× DECOY
 func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(str(_mission.target_sector_idx if _mission else 13))
+	rng.seed = SimRand.mix([_sector_seed(), _SALT_LOGI_STRIKE])
 
 	# Convoy lane CROSSES the player's front-left arc (Hybrid rework): the old
 	# lane lived entirely in the right half and ran diagonally AWAY toward the

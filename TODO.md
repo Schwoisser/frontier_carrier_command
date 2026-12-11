@@ -5,6 +5,15 @@ effort is the **multi-commander campaign** (unify SP/MP: two sides, N commanders
 each, humans + bots fill slots), now merged to `main`. Plan:
 `~/.claude/plans/stateless-whistling-clock.md`.
 
+## Refactor
+
+A four-way read-only audit (2026-12-11) is consolidated in
+[RefactorPlan.md](RefactorPlan.md) — ranked, with the determinism tripwires and
+test gates per step. **Phase 1 (14 bugs) is done** — 2026-12-11, suite green.
+Phases 0 and 2-5 are unstarted; Phase 4 (splitting `TacticalView.gd`, 16,130
+lines) is blocked on a golden per-tick state-hash fixture. `RosterSpawn` is
+deliberately deferred until the multi-commander campaign work below lands.
+
 ## Status snapshot (multi-commander campaign)
 
 Done + headlessly tested (all on `main`): M0 foundations, M1

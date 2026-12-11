@@ -113,7 +113,7 @@ A per-wing armory sub-screen is reachable from each wing row in `LoadoutScreen` 
 
 Three columns:
 
-1. **Hardpoints** — one row per slot, in `WING_SLOT_CLASS` order (matches the order in `WEAPONS_TABLE`). Each row shows the slot label (e.g. "Nose Cannon", "Rear Turret", "Turret FL") and class tag. Pending changes pulse yellow vs the snapshot.
+1. **Hardpoints** — one row per slot, in `WING_SLOT_CLASS` order (matches the order in `WEAPONS_TABLE`). Each row shows the slot label (e.g. "Light Cannon", "Rear Turret", "Turret FL") and class tag. Labels come from `Weapons.WING_SLOT_LABEL`, which sits beside `WING_SLOT_CLASS` so the two cannot drift; a faction hull with its own slot layout (`FactionHulls.slot_classes`) gets labels derived per class instead of the Federation's authored row. Pending changes pulse yellow vs the snapshot.
 2. **Variant catalog** — variants of the selected slot's class. Each row shows a stat strip (RNG / RPM / DMG / vsCAP / TURN — multiplicative deltas from stock; `1.30×` reads as +30%; TURN appears on torpedo variants and reflects `torpedo_turn_mul`), per-variant cost, and an OWNED/STOCK/N PTS tag. Stock variant is always free.
 3. **Frame mods + Pilot perks** — top half: mods (max 2 slots, frame-bound; ids must already be in `GameManager.owned_mods`). Bottom half: pilot perks (capitals show captain perks instead) — gated by `rank_req` and consume `PilotData.perk_picks_available`.
 

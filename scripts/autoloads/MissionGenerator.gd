@@ -39,8 +39,17 @@ extends Node
 # versions. Enemy bots run the SAME builders with a flipped context.
 # ---------------------------------------------------------------------------
 
+const SimRand = preload("res://scripts/net/SimRandom.gd")
+
 const ESCORT_PICK_CHANCE := 0.35
 const RECON_PICK_CHANCE  := 0.30
+
+# Per-gate salts so the ESCORT and RECON dispatch rolls stay on independent
+# streams (same key parts otherwise — see `_dispatch_roll`).
+const _SALT_ESCORT_PICK := 0xE5C027
+const _SALT_RECON_PICK  := 0x1EC0A5
+# Salt for the per-target STRIKE posture roll.
+const _SALT_STRIKE_POSTURE := 0x5790CE
 
 
 # Perspective for a mission-generation pass. A small value object so we don't
@@ -159,13 +168,10 @@ func _generate_mission_for_impl(ctx: MissionContext) -> MissionData:
 	mission = _try_logistic_strike(sectors, hq_idx, ctx)
 	if mission: return mission
 
-	# Deterministic dispatch gates (multiplayer Phase 1, Agent #3). Seed from the
-	# campaign seed (part of the synchronized lobby handshake) so every client picks
-	# the same mission. Distinct seed salts keep the ESCORT and RECON gates on
-	# independent streams. Mirrors the seeded STRIKE-posture RNG below.
-	var escort_rng := RandomNumberGenerator.new()
-	escort_rng.seed = hash([WarStateManager.campaign_seed, "ESCORT_PICK"])
-	if escort_rng.randf() < ESCORT_PICK_CHANCE:
+	# Deterministic dispatch gates (multiplayer Phase 1, Agent #3) — see
+	# `_dispatch_roll` for the key. Distinct seed salts keep the ESCORT and RECON
+	# gates on independent streams.
+	if _dispatch_roll(_SALT_ESCORT_PICK, ctx) < ESCORT_PICK_CHANCE:
 		mission = _try_escort_resupply(sectors, hq_idx, ctx)
 		if mission: return mission
 
@@ -175,13 +181,29 @@ func _generate_mission_for_impl(ctx: MissionContext) -> MissionData:
 	mission = _try_defend(sectors, hq_idx, ctx)
 	if mission: return mission
 
-	var recon_rng := RandomNumberGenerator.new()
-	recon_rng.seed = hash([WarStateManager.campaign_seed, "RECON_PICK"])
-	if recon_rng.randf() < RECON_PICK_CHANCE:
+	if _dispatch_roll(_SALT_RECON_PICK, ctx) < RECON_PICK_CHANCE:
 		mission = _try_recon(sectors, hq_idx, ctx)
 		if mission: return mission
 
 	return _fallback_recon(sectors, hq_idx, ctx)
+
+
+# Deterministic roll in [0, 1) for one of the optional-mission dispatch gates.
+#
+# The key is built ONLY from already-synchronized state, so every lockstep peer
+# generating for the same side on the same war tick gets the same answer:
+#   salt            — keeps ESCORT and RECON on independent streams
+#   campaign_seed   — part of the lobby handshake; varies per campaign
+#   war_tick_count  — advanced in lockstep by WarStateManager.advance_war
+#   ctx.side        — the generating commander's perspective
+#
+# The tick and side are what make the roll VARY between calls. Keying on
+# (campaign_seed, salt) alone — the pre-fix behaviour — made the gate a single
+# campaign-wide coin flip: the same float came back for every generation, so a
+# campaign either always offered ESCORT_RESUPPLY or never did.
+func _dispatch_roll(salt: int, ctx: MissionContext) -> float:
+	return SimRand.randf_mix([salt, WarStateManager.campaign_seed,
+		int(WarStateManager.war_tick_count), int(ctx.side)])
 
 
 # Returns up to `count` distinct mission options (different target sectors)
@@ -244,7 +266,7 @@ func _generate_mission_set_for_impl(ctx: MissionContext, count: int) -> Array[Mi
 		for idx in ordered:
 			if out.size() >= count:
 				break
-			var m := _build_recon_for(sectors[idx], idx)
+			var m := _build_recon_for(sectors[idx], idx, ctx)
 			used_sectors[idx] = true
 			used_types[MissionData.MissionType.RECON] = true
 			out.append(m)
@@ -471,12 +493,16 @@ func _try_strike(sectors: Array, hq_idx: int, ctx: MissionContext) -> MissionDat
 	m.difficulty         = mini(4, 1 + _foe_fleet(s, ctx).get("cruisers", 0)
 		+ _foe_fleet(s, ctx).get("support_carriers", 0)
 		+ _foe_fleet(s, ctx).get("destroyers", 0))
-	# Posture roll — deterministic per target sector so a re-rolled mission set
-	# offers the same intel for the same sector. 50% ADVANCE, 25% REPAIRING,
-	# 25% WITHDRAWING. TacticalView keys behaviour off m.archetype during spawn.
-	var posture_rng := RandomNumberGenerator.new()
-	posture_rng.seed = hash(best_idx)
-	var roll: float = posture_rng.randf()
+	# Posture roll — deterministic per (campaign, target sector) so a re-rolled
+	# mission set offers the same intel for the same sector, while two campaigns
+	# on the same map still differ. Keying on the sector index alone (the pre-fix
+	# behaviour) made sector N's posture identical in every campaign ever played;
+	# campaign_seed is already shared by every peer, so folding it in costs no
+	# determinism — same reasoning as TacticalView._sector_seed(). 50% ADVANCE,
+	# 25% REPAIRING, 25% WITHDRAWING. TacticalView keys behaviour off m.archetype
+	# during spawn.
+	var roll: float = SimRand.randf_mix([_SALT_STRIKE_POSTURE,
+		WarStateManager.campaign_seed, best_idx])
 	if roll < 0.50:
 		m.archetype = 0   # ADVANCE — default, target closes on the carrier
 	elif roll < 0.75:
@@ -875,7 +901,7 @@ func _heavy_capital_count(fleet: Dictionary) -> int:
 
 # Builder for fallback recons in generate_mission_set — keeps the per-sector
 # objective string consistent with _try_recon without re-running its scoring.
-func _build_recon_for(s: SectorData, idx: int) -> MissionData:
+func _build_recon_for(s: SectorData, idx: int, ctx: MissionContext) -> MissionData:
 	var m := MissionData.new()
 	m.mission_type       = MissionData.MissionType.RECON
 	m.target_sector_idx  = idx
@@ -885,7 +911,9 @@ func _build_recon_for(s: SectorData, idx: int) -> MissionData:
 	m.generated_reason   = "Command needs updated intel on %s." % s.sector_name
 	m.threat_level       = s.threat_level()
 	m.recommended_wings  = ["Scouts", "Fighters"]
-	m.enemy_fleet_snapshot = s.enemy_fleet.duplicate()
+	# The FOE's fleet from `ctx`'s perspective — an enemy-side commander must
+	# snapshot the friendly fleet, not its own (`s.enemy_fleet`, the pre-fix bug).
+	m.enemy_fleet_snapshot = _foe_fleet(s, ctx).duplicate()
 	return m
 
 

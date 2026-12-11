@@ -30,6 +30,9 @@ func run() -> void:
 	_test_shot_colours_are_side_relative()
 	_cleanup_net()
 	_test_sim_clock_runs_after_mission_resolves()
+	_test_wing_leader_peek_does_not_promote()
+	_test_draw_paths_do_not_mutate_sim_state()
+	_test_commanders_in_sector_is_order_independent()
 
 
 # ── Harness ─────────────────────────────────────────────────────────────────
@@ -249,3 +252,124 @@ func _test_sim_clock_runs_after_mission_resolves() -> void:
 	eq("a timed boost stamped after resolve expires", u.speed_mul, 1.0)
 	tree.root.remove_child(v)
 	v.free()
+
+
+# ── Draw/sim boundary ───────────────────────────────────────────────────────
+#
+# A hidden instance (SectorSimDriver's non-root sectors) has `visible = false`
+# and never runs its draw pass, so ANY sim-state write from a `_draw_*` function
+# happens on some clients and not others. These three guard the sites a review
+# found: leader promotion, registry minting, and carrier team assignment.
+
+# _wing_leader promotes the lowest survivor to craft_idx 0 in place — that write
+# picks which branch of the wing state machine runs, so it is sim state. The
+# _peek variant is what render callers must use.
+func _test_wing_leader_peek_does_not_promote() -> void:
+	var v := _mount("1v1", _roster(2, [0, 1]))
+	# Take two live local craft and force their craft_idx so no craft 0 survives.
+	var crew: Array = []
+	for u in v._units.values():
+		if u.is_wing and u.team == 0:
+			crew.append(u)
+		if crew.size() >= 2:
+			break
+	if crew.size() < 2:
+		ok("wing craft available for the peek test", false)
+		_unmount(v)
+		return
+	var wi: int = int(crew[0].wing_idx)
+	crew[1].wing_idx = wi
+	crew[1].team = crew[0].team
+	crew[0].craft_idx = 2
+	crew[1].craft_idx = 1
+	v._rebuild_wing_index()
+
+	var peeked = v._wing_leader_peek(wi, crew[0].team)
+	ok("peek returns the lowest live craft_idx", peeked == crew[1])
+	eq("peek left craft_idx alone", int(crew[1].craft_idx), 1)
+
+	var led = v._wing_leader(wi, crew[0].team)
+	ok("the sim path still returns the same craft", led == crew[1])
+	eq("the sim path is what promotes", int(crew[1].craft_idx), 0)
+	_unmount(v)
+	_cleanup_net()
+
+
+# Source-level guard: the draw pass may observe sim state, never write it.
+# GameManager.player() lazily inserts into a registry whose insertion order
+# decides carrier spawn order (and so unit ids); _wing_leader() promotes.
+func _test_draw_paths_do_not_mutate_sim_state() -> void:
+	var bodies: Dictionary = _func_bodies("res://scripts/ui/TacticalView.gd")
+	ok("TacticalView.gd parsed", bodies.size() > 100)
+	var minting: Array = []
+	var promoting: Array = []
+	for name_v in bodies:
+		var fname: String = String(name_v)
+		if not fname.begins_with("_draw"):
+			continue
+		var body: String = String(bodies[fname])
+		if body.contains("GameManager.player("):
+			minting.append(fname)
+		if body.contains("_wing_leader("):
+			promoting.append(fname)
+	eq("no _draw_* mints a registry entry (use player_or_null)", minting, [])
+	eq("no _draw_* promotes a wing leader (use _wing_leader_peek)", promoting, [])
+
+	var spawn: String = String(bodies.get("_spawn_carrier", ""))
+	ok("_spawn_carrier body found", spawn != "")
+	ok("_spawn_carrier does not derive sim state from _local_team",
+		not spawn.contains("_local_team"))
+
+
+# Function bodies of a script, keyed by name, with whole-line comments dropped
+# so a comment mentioning a call cannot trip the scans above.
+func _func_bodies(path: String) -> Dictionary:
+	var out: Dictionary = {}
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return out
+	var cur := ""
+	var buf := PackedStringArray()
+	while not f.eof_reached():
+		var line := f.get_line()
+		if line.begins_with("func "):
+			if cur != "":
+				out[cur] = "\n".join(buf)
+			var paren: int = line.find("(")
+			cur = line.substr(5, paren - 5) if paren > 5 else line.substr(5)
+			buf = PackedStringArray()
+		elif cur != "":
+			if not line.strip_edges().begins_with("#"):
+				buf.append(line)
+	if cur != "":
+		out[cur] = "\n".join(buf)
+	f.close()
+	return out
+
+
+# commanders_in_sector feeds StrategicConductor._spec_for, which feeds
+# _spawn_battle_fleets, which mints one carrier per entry IN ORDER — so the
+# order decides unit ids, and commands address units by id. `players` is a
+# Dictionary: its insertion order is not synchronized, so the sort is the only
+# thing making two clients agree.
+func _test_commanders_in_sector_is_order_independent() -> void:
+	var ids: Array = [7, 3, 9, 1]
+	var forward: Array = _ids_in_sector(ids, 5)
+	ids.reverse()
+	var backward: Array = _ids_in_sector(ids, 5)
+	eq("sorted by commander_id regardless of insertion order", forward, backward)
+	eq("and it is ascending", forward, [1, 3, 7, 9])
+	GameManager.players = {}
+
+
+func _ids_in_sector(order: Array, sector: int) -> Array:
+	GameManager.players = {}
+	for cid_v in order:
+		var cid: int = int(cid_v)
+		var ps = GameManager.player(cid)
+		ps.commander_id = cid
+		ps.current_sector_idx = sector
+	var out: Array = []
+	for ps in GameManager.commanders_in_sector(sector):
+		out.append(int(ps.commander_id))
+	return out

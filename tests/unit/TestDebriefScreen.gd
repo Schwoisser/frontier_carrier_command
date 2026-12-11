@@ -1,12 +1,14 @@
 extends "res://tests/TestBase.gd"
 
+const WingDataScript = preload("res://scripts/data/WingData.gd")
+
 # =============================================================================
 #  TestDebriefScreen — covers the pure helpers in DebriefScreen.gd:
 #    * outcome → won/primary/verdict mapping (regression for Variant inference
 #      bug at line 165–166: `_data.get("outcome", "") == "success"` returned
 #      Variant, breaking ternary inference on the next line)
 #    * _format_duration
-#    * _wing_tag_letter
+#    * the wing tag (now one table on WingData, shared with the hangar panel)
 #    * _ctrl_col / _ctrl_lbl
 #  Mirrors logic instead of instantiating Node2D — same pattern as
 #  TestUpgradeScreen / TestNewFeatures.
@@ -27,10 +29,10 @@ func run() -> void:
 	_test_outcome_primary_label()
 	_test_outcome_verdict_label()
 	_test_format_duration()
-	_test_wing_tag_letter()
 	_test_ctrl_col()
 	_test_ctrl_lbl()
 	_test_wing_tag_from_report()
+	_test_wing_tag_is_faction_independent()
 
 
 # ---------------------------------------------------------------------------
@@ -105,48 +107,6 @@ func _test_format_duration() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Mirror of _wing_tag_letter
-# ---------------------------------------------------------------------------
-func _wing_tag_letter(wing_type_str: String) -> String:
-	match wing_type_str.to_upper():
-		"SCOUT":         return "A"
-		"FIGHTER":       return "B"
-		"HEAVY FIGHTER": return "C"
-		"BOMBER":        return "D"
-		"GUNSHIP":       return "E"
-		"SHUTTLE":       return "F"
-		"RECON":         return "R"
-		"FRIGATE":       return "G"
-		"DESTROYER":     return "H"
-		"CRUISER":       return "I"
-	return "W"
-
-
-func _test_wing_tag_letter() -> void:
-	eq("SCOUT → A",         _wing_tag_letter("SCOUT"),         "A")
-	eq("FIGHTER → B",       _wing_tag_letter("FIGHTER"),       "B")
-	eq("HEAVY FIGHTER → C", _wing_tag_letter("HEAVY FIGHTER"), "C")
-	eq("BOMBER → D",        _wing_tag_letter("BOMBER"),        "D")
-	eq("GUNSHIP → E",       _wing_tag_letter("GUNSHIP"),       "E")
-	eq("SHUTTLE → F",       _wing_tag_letter("SHUTTLE"),       "F")
-	eq("RECON → R",         _wing_tag_letter("RECON"),         "R")
-	eq("FRIGATE → G",       _wing_tag_letter("FRIGATE"),       "G")
-	eq("DESTROYER → H",     _wing_tag_letter("DESTROYER"),     "H")
-	eq("CRUISER → I",       _wing_tag_letter("CRUISER"),       "I")
-	# Case-insensitive lookup
-	eq("lowercase scout → A", _wing_tag_letter("scout"), "A")
-	# Unknown class falls back to W
-	eq("unknown → W",       _wing_tag_letter("???"),           "W")
-	eq("empty → W",         _wing_tag_letter(""),              "W")
-	# Letters cover all 10 wing types — no collisions
-	var letters := {}
-	for t in ["SCOUT", "FIGHTER", "HEAVY FIGHTER", "BOMBER", "GUNSHIP",
-			"SHUTTLE", "RECON", "FRIGATE", "DESTROYER", "CRUISER"]:
-		letters[_wing_tag_letter(t)] = true
-	eq("10 distinct tag letters", letters.size(), 10)
-
-
-# ---------------------------------------------------------------------------
 # Mirror of _ctrl_col / _ctrl_lbl (matches SectorData.SectorControl ordering)
 # ---------------------------------------------------------------------------
 func _ctrl_col(control: int) -> Color:
@@ -182,31 +142,51 @@ func _test_ctrl_col() -> void:
 # ---------------------------------------------------------------------------
 func _wing_tag_from_report(wr: Dictionary, i: int) -> String:
 	# This expression must compile AND return String, not Variant.
-	return str(wr.get("tag", "%s%d" % [_wing_tag_letter(str(wr.get("wing_type", "?"))), i + 1]))
+	return str(wr.get("tag", "W%d" % (i + 1)))
 
 
 func _test_wing_tag_from_report() -> void:
 	# Tag explicitly provided in the report → use it verbatim
 	eq("explicit tag is preserved",
 		_wing_tag_from_report({"tag": "B3", "wing_type": "FIGHTER"}, 2), "B3")
-	# Missing tag → composed from wing_type letter + (i + 1)
-	eq("missing tag, fighter wing 0 → B1",
-		_wing_tag_from_report({"wing_type": "FIGHTER"}, 0), "B1")
-	eq("missing tag, bomber wing 1 → D2",
-		_wing_tag_from_report({"wing_type": "BOMBER"}, 1), "D2")
-	eq("missing tag, gunship wing 4 → E5",
-		_wing_tag_from_report({"wing_type": "GUNSHIP"}, 4), "E5")
-	# Missing wing_type → falls back to ? letter (then mapped to W by lookup)
-	eq("missing wing_type → W1",
-		_wing_tag_from_report({}, 0), "W1")
-	# Empty dict + non-zero index
+	# Missing tag → positional label only. The debrief must NOT re-derive a
+	# letter from "wing_type": that field holds the FACTION HULL NAME
+	# (WingData.type_label() — "Claw", "Lancet", "Acolyte"), so the old string
+	# match tagged every non-Federation wing "W" and disagreed with the bay code
+	# the player saw in combat.
+	eq("missing tag, index 0 → W1",
+		_wing_tag_from_report({"wing_type": "Claw"}, 0), "W1")
 	eq("empty report, index 9 → W10",
 		_wing_tag_from_report({}, 9), "W10")
-	# Non-string default for wing_type would fail without the str() wrap;
-	# this is the regression guard.
-	var dyn: Dictionary = {"wing_type": "scout"}  # lowercase → still maps via to_upper
-	eq("lowercase wing_type still composes A1",
-		_wing_tag_from_report(dyn, 0), "A1")
+
+
+# The tag the debrief prints and the bay code the hangar panel prints are now
+# one table on WingData, keyed on the enum — not two string matches.
+func _test_wing_tag_is_faction_independent() -> void:
+	var cases: Array = [
+		[WingDataScript.WingType.SCOUT,         "A"],
+		[WingDataScript.WingType.RECON,         "A"],
+		[WingDataScript.WingType.FIGHTER,       "B"],
+		[WingDataScript.WingType.HEAVY_FIGHTER, "B"],
+		[WingDataScript.WingType.BOMBER,        "C"],
+		[WingDataScript.WingType.GUNSHIP,       "C"],
+		[WingDataScript.WingType.SHUTTLE,       "S"],
+		[WingDataScript.WingType.FRIGATE,       "E"],
+		[WingDataScript.WingType.DESTROYER,     "E"],
+		[WingDataScript.WingType.CRUISER,       "E"],
+	]
+	for fac: int in 4:
+		for c in cases:
+			var wd = WingDataScript.new()
+			wd.wing_type = int(c[0])
+			wd.faction = fac
+			wd.bay_index = 2
+			eq("faction %d, type %d → %s3" % [fac, int(c[0]), String(c[1])],
+				wd.tag(), "%s3" % String(c[1]))
+	# Every rostered type has an entry — no silent "W" for a real wing.
+	for t_v in WingDataScript.WingType.values():
+		ok("WingType %d has a tag letter" % int(t_v),
+			WingDataScript.TAG_LETTER.has(int(t_v)))
 
 
 func _test_ctrl_lbl() -> void:

@@ -241,7 +241,10 @@ func _draw_left(font: Font, y: float) -> void:
 				p.status = PilotData.Status.WOUNDED
 			PilotPortrait.draw(self, Vector2(px + 8, ry - 2), p, 0.6)
 			# Tag (Wing letter+idx) — accent or danger if KIA
-			var tag: String = str(wr.get("tag", "%s%d" % [_wing_tag_letter(str(wr.get("wing_type", "?"))), i + 1]))
+			# The producer (TacticalView._evaluate_wing_reports) supplies "tag" from
+			# WingData.tag(). The fallback is a positional label only — never a guess
+			# derived from "wing_type", which is a faction hull name.
+			var tag: String = str(wr.get("tag", "W%d" % (i + 1)))
 			var tag_col: Color = C_DANGER if dead else C_ACCENT
 			var alpha := 0.55 if dead else 1.0
 			draw_string(font, Vector2(px + 36, ry + 13), tag,
@@ -438,21 +441,6 @@ func _draw_pill(font: Font, x: float, y: float, w: float, h: float,
 func _stat_line(font: Font, x: float, y: float, w: float,
 		key: String, value: String, val_col: Color = C_TEXT) -> void:
 	UIChrome.draw_stat_line(self, font, x, y + 2.0, w, key, value, val_col)
-
-
-func _wing_tag_letter(wing_type_str: String) -> String:
-	match wing_type_str.to_upper():
-		"SCOUT":         return "A"
-		"FIGHTER":       return "B"
-		"HEAVY FIGHTER": return "C"
-		"BOMBER":        return "D"
-		"GUNSHIP":       return "E"
-		"SHUTTLE":       return "F"
-		"RECON":         return "R"
-		"FRIGATE":       return "G"
-		"DESTROYER":     return "H"
-		"CRUISER":       return "I"
-	return "W"
 
 
 func _ctrl_col(control: int) -> Color:

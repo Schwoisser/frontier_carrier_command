@@ -2,6 +2,12 @@ class_name AbstractCombat
 extends RefCounted
 
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
+# The commander container every entry point here takes. Preloaded (not named
+# globally) per docs/conventions.md so a cold headless boot resolves it without
+# the editor's global-class cache, and so the parameter types below are checked
+# at COMPILE time: a drifting duck type must fail loudly, never resolve to a
+# class-0 carrier at 0% hull on the strategic sim path.
+const PlayerStateScript = preload("res://scripts/net/PlayerState.gd")
 
 # ── Off-screen, deterministic Lanchester-style sector resolution (M4) ─────────
 #
@@ -96,7 +102,12 @@ const _FLEET_CLASSES := ["frigates", "destroyers", "cruisers", "support_carriers
 #   ctx        — a MissionGenerator.MissionContext (side perspective of the
 #                ATTACKER); decides whose fleet is "foe" in the sector.
 #   sector_idx — the sector being resolved.
-#   attacker_ps — the bot's PlayerState (carrier_class, carrier_hull_pct, wings).
+#   attacker_ps — the bot's PlayerState (carrier_class, carrier_hull_pct,
+#                faction, wings). TYPED: this result is written straight into
+#                WarStateManager.apply_kills, so a container that no longer
+#                carries those fields must be a compile error here, not a
+#                silently zeroed carrier. null is still accepted (a garrison
+#                with no commander) and resolves to the baseline carrier.
 #   key        — a SimRandom mix key: SimRandom.mix([match_seed, war_tick_count,
 #                sector_idx, commander_id]). Same key ⇒ same result.
 #
@@ -111,7 +122,7 @@ const _FLEET_CLASSES := ["frigates", "destroyers", "cruisers", "support_carriers
 #     defender_power: float,
 #     power_ratio: float,
 #   }
-static func resolve(ctx, sector_idx: int, attacker_ps, key: int) -> Dictionary:
+static func resolve(ctx, sector_idx: int, attacker_ps: PlayerStateScript, key: int) -> Dictionary:
 	var sectors: Array = WarStateManager.sectors
 	if sector_idx < 0 or sector_idx >= sectors.size():
 		return _empty_result()
@@ -201,36 +212,38 @@ static func _side_faction(ctx, foe: bool) -> int:
 # scaled by hull% and class attack stat; each capital wing adds its fleet weight,
 # each small-craft wing adds SMALL_CRAFT_WING_STRENGTH — all scaled by the wing's
 # surviving-craft fraction so a depleted roster pulls less weight.
-static func _carrier_contribution(ps) -> float:
+static func _carrier_contribution(ps: PlayerStateScript) -> float:
 	if ps == null:
 		return CARRIER_BASE_STRENGTH
-	var cls: int = int(ps.get("carrier_class"))
-	var hull: float = float(ps.get("carrier_hull_pct"))
+	var cls: int = ps.carrier_class
+	var hull: float = ps.carrier_hull_pct
 	var atk := 0.45
 	if GameManager.CARRIER_STATS.has(cls):
 		atk = float(GameManager.CARRIER_STATS[cls]["attack"])
 	# Carrier hull power: a full Escort (atk 0.45) ≈ 0.45 of CARRIER_BASE; an
 	# 80%-hull Supercarrier (atk 0.80) ≈ 0.64 of it. Normalise atk against the
 	# Escort baseline so a base carrier ≈ CARRIER_BASE_STRENGTH.
-	var fac_v = ps.get("faction")
-	var fac: int = int(fac_v) if fac_v != null else 0
 	var total := CARRIER_BASE_STRENGTH * (atk / 0.45) * clampf(hull, 0.0, 1.0) \
-		* _mul(fac, "CARRIER")
+		* _mul(ps.faction, "CARRIER")
 
-	var wings: Array = ps.get("wings")
-	if wings != null:
-		for w in wings:
-			if w == null:
-				continue
-			var wtype: int = int(w.wing_type)
-			var max_c: int = maxi(1, int(w.max_craft))
-			var live_frac := clampf(float(w.craft_count) / float(max_c), 0.0, 1.0)
-			var wmul: float = _mul(int(w.faction),
-				String(WingData.WingType.keys()[wtype]))
-			if _CAP_WING_STRENGTH.has(wtype):
-				total += float(_CAP_WING_STRENGTH[wtype]) * live_frac * wmul
-			else:
-				total += SMALL_CRAFT_WING_STRENGTH * live_frac * wmul
+	for w in ps.wings:
+		if w == null:
+			continue
+		if not (w is WingData):
+			# Loud, not fatal: a junk roster entry contributes nothing rather
+			# than throwing mid-tick, and every client skips the same entry.
+			push_error("AbstractCombat: non-WingData entry in commander wings: %s"
+				% str(w))
+			continue
+		var wtype: int = int(w.wing_type)
+		var max_c: int = maxi(1, int(w.max_craft))
+		var live_frac := clampf(float(w.craft_count) / float(max_c), 0.0, 1.0)
+		var wmul: float = _mul(int(w.faction),
+			String(WingData.WingType.keys()[wtype]))
+		if _CAP_WING_STRENGTH.has(wtype):
+			total += float(_CAP_WING_STRENGTH[wtype]) * live_frac * wmul
+		else:
+			total += SMALL_CRAFT_WING_STRENGTH * live_frac * wmul
 	return total
 
 
@@ -255,10 +268,10 @@ static func _scale_fleet(fleet: Dictionary, frac: float) -> Dictionary:
 	return out
 
 
-static func _hull_after(ps, tier: int) -> float:
+static func _hull_after(ps: PlayerStateScript, tier: int) -> float:
 	if ps == null:
 		return 1.0 - float(_CARRIER_HULL_LOSS[tier])
-	var hull: float = float(ps.get("carrier_hull_pct"))
+	var hull: float = clampf(ps.carrier_hull_pct, 0.0, 1.0)
 	var loss: float = float(_CARRIER_HULL_LOSS[tier]) * hull
 	return clampf(hull - loss, 0.0, 1.0)
 

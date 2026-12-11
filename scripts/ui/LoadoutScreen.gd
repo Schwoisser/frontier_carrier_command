@@ -143,20 +143,6 @@ const CARRIER_LABEL := ["ESCORT CARRIER", "FLEET CARRIER", "SUPERCARRIER"]
 # deducts pending cost; CANCEL discards.
 const Weapons = preload("res://scripts/data/Weapons.gd")
 
-# Slot labels per airframe — parallel to WING_SLOT_CLASS in Weapons.gd.
-const ARMORY_HP_LABELS: Dictionary = {
-	"SCOUT":         ["Light Cannon",   "Missile Rack"],
-	"FIGHTER":       ["Medium Cannon",  "Missile Rack"],
-	"HEAVY_FIGHTER": ["Medium Cannon",  "Missile Rack", "Torpedo Bay", "Rear Turret"],
-	"BOMBER":        ["Heavy Cannon",   "Torpedo Bay",  "Rear Turret"],
-	"GUNSHIP":       ["Turret FL",      "Turret FR",    "Turret RL",   "Turret RR"],
-	"RECON":         ["Light Cannon",   "Light Cannon",  "Missile Rack",  "Torpedo Bay"],
-	# Capital escorts — labels match WING_SLOT_CLASS order in Weapons.gd
-	"FRIGATE":       ["Fore Cannon",    "Aft Cannon",    "Port AA Sponson", "AA Missile Rack"],
-	"DESTROYER":     ["Fore Battery",   "Aft Battery",   "Port AA Sponson", "Stbd AA Sponson","Tube 1",    "Tube 2",    "Tube 3",   "Tube 4"],
-	"CRUISER":       ["Fore Turret L",  "Fore Turret R", "Bow Turret",      "Port Broadside","Stbd Broadside","Missile Rack 1", "Missile Rack 2"],
-}
-
 var _armory_open:           bool  = false
 var _armory_wing_idx:       int   = -1
 var _armory_selected_slot:  int   = 0
@@ -221,8 +207,7 @@ func _seed_input_rects() -> void:
 			break
 		var row := Rect2(LIST_X, ry, LIST_W, ROW_H - ROW_PAD)
 		_row_rects[i] = row
-		if w.wing_type != WingData.WingType.SHUTTLE \
-				and ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
+		if _wing_has_hardpoints(w):
 			# Mirror _draw_wing_list: line-2 ARMORY button at row right edge.
 			_armory_btn_rects[i] = Rect2(row.position.x + LIST_W - 86.0,
 				row.position.y + 33.0, 70, 22)
@@ -436,8 +421,7 @@ func _draw_wing_list(font: Font) -> void:
 			deployed or reserve or not avail_txt)
 
 		# Line 2: ARMORY button — any wing with hardpoints (skip Shuttle).
-		if w.wing_type != WingData.WingType.SHUTTLE \
-				and ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
+		if _wing_has_hardpoints(w):
 			var ab := Rect2(row.position.x + LIST_W - 86.0, l2 - 13.0, 70, 22)
 			var ab_state: int = 1 if _armory_btn_hover == i else 0
 			_draw_button(font, ab, "ARMORY", ab_state, C_ACCENT, "", 9)
@@ -1563,11 +1547,22 @@ func _armory_slot_classes() -> Array:
 	return CampaignCmds.slot_classes(w)
 
 
+# A wing gets an ARMORY button when its hull carries at least one hardpoint —
+# the Shuttle carries none. Read from the slot classes rather than a role
+# whitelist so a faction hull answers for itself.
+func _wing_has_hardpoints(w: WingData) -> bool:
+	return not CampaignCmds.slot_classes(w).is_empty()
+
+
+# One label per hardpoint, same order and length as _armory_slot_classes().
+# Weapons.slot_labels resolves the faction's layout, so this is never short of
+# the slot list (which is what used to leave "Slot N" placeholders on screen).
 func _armory_slot_labels() -> Array:
 	if _armory_wing_idx < 0 or _armory_wing_idx >= GameManager.wings.size():
 		return []
 	var w: WingData = GameManager.wings[_armory_wing_idx]
-	return ARMORY_HP_LABELS.get(_wing_type_key(w.wing_type), [])
+	return Weapons.slot_labels(_wing_type_key(w.wing_type),
+		CampaignCmds.slot_classes(w))
 
 
 func _armory_stock_id(slot_class: String) -> String:
@@ -1592,7 +1587,7 @@ func _open_armory(idx: int) -> void:
 	var w: WingData = GameManager.wings[idx]
 	if w.wing_type == WingData.WingType.SHUTTLE:
 		return
-	if not ARMORY_HP_LABELS.has(_wing_type_key(w.wing_type)):
+	if not _wing_has_hardpoints(w):
 		return
 	_armory_wing_idx      = idx
 	_armory_open          = true

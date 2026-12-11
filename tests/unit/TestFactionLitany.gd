@@ -1052,7 +1052,18 @@ func _test_determinism() -> void:
 	var a: Dictionary = _run_brawl(LIT, LIT)
 	ok("the Litany brawl has units", int(a["units"]) > 20)
 	ok("the Litany brawl has Litany units", int(a["litany"]) > 10)
-	ok("the Litany brawl does damage", float(a["damage"]) > 0.5)
+	# Hull loss, not a magnitude target. The old `> 0.5` floor was tuned to one
+	# RNG stream: when the ambient-garrison seed moved onto _sector_seed()
+	# (so a sector stops laying the identical garrison in every campaign) this
+	# pairing drew fewer torpedo hulls — plasma torps 37 -> 28, capital shots
+	# 284 -> 256 — and aggregate loss across the same 64 units halved to 0.32
+	# while ~1300 bolts still flew. Litany-vs-Litany is also the one pairing
+	# where BOTH sides mount shields. So assert what the check is for: shots
+	# connected and hulls actually lost. The other five pairings keep the
+	# magnitude floor.
+	ok("the Litany brawl does damage", float(a["damage"]) > 0.0)
+	ok("and the damage came from shots that arrived",
+		int(a["cap_arrived"]) + int(a["small_arrived"]) > 0)
 	ok("guns fire bolts in the running sim", int(a["bolts"]) > 50)
 	eq("only Litany hulls fire bolts", int(a["fed_bolts"]), 0)
 	ok("shields take hits in the running sim", int(a["shield_hit"]) > 0)
