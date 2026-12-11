@@ -68,6 +68,16 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | `WingData` | `scripts/data/WingData.gd` | Wing type, bay index, craft count, pilot ref |
 | `PilotData` | `scripts/data/PilotData.gd` | Name, callsign, kills, XP, skill, status |
 
+## Tests
+
+`tests/run_tests.sh` runs every suite and exits non-zero on a failure. It
+imports `res://assets` first, because `.godot/` is gitignored: on a cold
+checkout the bare `godot --headless --path . res://tests/TestRunner.tscn` fails
+seven suites on unloadable textures alone (the sprite and backdrop suites, and
+the ones that instance `TacticalView` by cascade). `TestRunner` prints a loud
+hint when it detects that state. Pass `--no-import` to skip the import once the
+cache is warm.
+
 ## Detail Docs
 
 Domain references are split into focused files under `docs/`. They are **not auto-loaded** — read whichever matches the change you're making before touching that area.

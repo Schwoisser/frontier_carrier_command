@@ -11,6 +11,32 @@ extends Node
 
 const TEST_SAVE_PATH := "user://test_save.json"
 
+# Asset imports live in the gitignored `.godot/`, so a fresh clone — or a pull
+# that adds art — has the PNGs and their `.import` files but no imported
+# textures. `ResourceLoader.exists()` still answers true (it reads the
+# `.import`), `load()` returns null, and seven suites go red with "Failed
+# loading resource" noise instead of a real result. Probe one texture per
+# family up front and say what to run, so a cold checkout reports the cause
+# rather than 100+ bogus failures. `tests/run_tests.sh` does the import for you.
+const _IMPORT_PROBES: Array[String] = [
+	"res://assets/sprites/ships/federation/carrier.png",
+	"res://assets/sprites/icons/federation/fighter.png",
+	"res://assets/backgrounds/deep_void/far.png",
+]
+const _IMPORT_HINT := "!! ASSET IMPORTS ARE STALE — run `tests/run_tests.sh` (or `godot --headless --import --path .`) first.\n!! Sprite, backdrop and TacticalView-instancing suites will fail for that reason alone."
+
+
+# False when a delivered asset exists on disk but will not load. An asset that
+# is genuinely absent is not an import problem — the suites cover that case
+# themselves (a missing sprite falls back to the procedural blip).
+func _imports_ready() -> bool:
+	for path: String in _IMPORT_PROBES:
+		if not ResourceLoader.exists(path):
+			continue
+		if load(path) == null:
+			return false
+	return true
+
 
 func _ready() -> void:
 	# Redirect every save/load/delete in the run to a throwaway file so the
@@ -68,7 +94,11 @@ func _ready() -> void:
 	# "parent node is busy setting up children". One frame of slack fixes it.
 	await get_tree().process_frame
 
+	var imports_ok: bool = _imports_ready()
+
 	print("\n========== FRONTIER CARRIER COMMAND — TEST RUN ==========")
+	if not imports_ok:
+		print(_IMPORT_HINT)
 	var total_fail := 0
 	for suite in suites:
 		suite.run()
@@ -82,6 +112,8 @@ func _ready() -> void:
 		print("ALL SUITES PASSED")
 	else:
 		print("%d SUITE(S) FAILED" % total_fail)
+		if not imports_ok:
+			print(_IMPORT_HINT)
 	print("==========================================================\n")
 
 	SaveManager.delete_save()
