@@ -363,6 +363,25 @@ These share one shape: a render function writes state the sim reads, and hidden 
 
 ## Phase 4 — Splitting `TacticalView.gd` (16,130 lines)
 
+> **Step 1 DONE, 2026-12-12** (`e769fc0`): `TUnit` → `scripts/sim/TUnit.gd`.
+> **16,327 → 15,971.** Proven inert by extract → dedent → re-indent → diff
+> (identical, zero lines), not by argument. Not one of the 477 call sites
+> changed. `Array[TUnit]` with a const element type — the one thing that could
+> not be proven mechanically — resolves fine, so later steps can rely on it.
+> **Unblocks typed signatures for steps 2-16**, which was the whole point of
+> going first.
+>
+> Follow-up now available: `FactionBase.gd:69-71` justifies the four faction
+> handlers taking units untyped by "TUnit is an inner class … naming it here
+> would be a cyclic preload". `TUnit.gd` preloads nothing, so that is obsolete
+> and those handlers can be typed. Separate step.
+>
+> Before step 15 (the HUD peel), extend `UIChrome.draw_button` — see the note
+> in Phase 3; five real buttons already failed to migrate against it, and
+> TacticalView's `_draw_button_state` / `_draw_button_disabled` pair needs the
+> same parameter set.
+
+
 ### Four facts that shape every step
 
 1. **`TUnit` (lines 366-723) references zero view members in code** — every apparent reference is
@@ -441,6 +460,20 @@ Steps 1-14 take the file to roughly **9-10k lines**; with 15 and 16, roughly **8
 ---
 
 ## Phase 5 — Other files (disjoint from TacticalView; parallelisable)
+
+> **5.1, 5.3, 5.4, 5.5, 5.6 DONE** (`b058792`, `e769fc0`). Remaining: **5.2**
+> (`ShopPanel` out of LoadoutScreen, plus moving refit availability into
+> `CampaignCommands.available_refits`) and **5.7** (collapse the
+> `set_default_loadout` / `_assign_default_loadout` and `_build_starting_wings` /
+> `generate_skirmish_roster` duplicate pairs).
+>
+> 5.1 result: LoadoutScreen 2,150 → 1,468, `ArmoryScreen.gd` 863. Two follow-ups
+> it correctly declined because they land in other files: the generic
+> panel+header+rule recipe wants to live in `UIChrome` next to
+> `draw_header_band`, and the `C_LCH_*` primary-action amber (shared by LAUNCH
+> and APPLY) is not in `TacticalPalette`, so it is currently duplicated across
+> two screens with a comment rather than fetched across a preload cycle.
+
 
 | # | Item | ~Lines | Gate |
 |---|---|---|---|
