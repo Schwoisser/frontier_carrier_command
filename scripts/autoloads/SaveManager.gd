@@ -49,6 +49,10 @@ var save_path: String = TOOL_SAVE_PATH if is_tool_run(OS.get_cmdline_args()) els
 # Federation on both sides. An id the registry does not know also loads as 0.
 const SAVE_VERSION := 12
 
+# Every save version load_game() accepts. v7 was reserved and never shipped, so
+# it is deliberately absent; SAVE_VERSION is the last entry.
+const SUPPORTED_VERSIONS: Array[int] = [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12]
+
 
 # True when the process was started as a test or tool rather than the game:
 # a `--script` / `-s` SceneTree tool, or a scene / script under res://tests/
@@ -178,9 +182,7 @@ func load_game() -> bool:
 
 	var data: Dictionary = parsed
 	var ver: int = int(data.get("version", 0))
-	if ver != SAVE_VERSION and ver != 1 and ver != 2 and ver != 3 and ver != 4 \
-			and ver != 5 and ver != 6 and ver != 8 and ver != 9 and ver != 10 \
-			and ver != 11:
+	if not SUPPORTED_VERSIONS.has(ver):
 		push_error("[Save] Save version mismatch (got %d, expected %d)." % [
 			ver, SAVE_VERSION])
 		return false
@@ -343,7 +345,6 @@ func _ser_pilot(p: PilotData) -> Dictionary:
 		"pilot_name":              p.pilot_name,
 		"callsign":                p.callsign,
 		"kills":                   p.kills,
-		"missions_flown":          p.missions_flown,
 		"xp":                      p.xp,
 		"skill_level":             p.skill_level,
 		"status":                  int(p.status),
@@ -433,7 +434,6 @@ func _des_pilot(d: Dictionary) -> PilotData:
 	p.pilot_name              = d.get("pilot_name", "")
 	p.callsign                = d.get("callsign",   "")
 	p.kills                   = int(d.get("kills",           0))
-	p.missions_flown          = int(d.get("missions_flown",  0))
 	p.xp                      = int(d.get("xp",              0))
 	p.skill_level             = int(d.get("skill_level",     1))
 	p.status                  = int(d.get("status",          0)) as PilotData.Status

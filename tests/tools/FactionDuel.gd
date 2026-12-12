@@ -38,7 +38,7 @@ extends SceneTree
 
 # Loaded at run time, not preloaded: these scripts name autoloads, which a
 # SceneTree script cannot resolve at its own parse time.
-var Factions
+var FactionsScript
 var BotCommanderScript
 var CampaignCmds
 var WingDataScript
@@ -80,7 +80,7 @@ func _init() -> void:
 	_gm = root.get_node("GameManager")
 	_wsm = root.get_node("WarStateManager")
 	_conductor = root.get_node("StrategicConductor")
-	Factions = load("res://scripts/data/Factions.gd")
+	FactionsScript = load("res://scripts/data/Factions.gd")
 	BotCommanderScript = load("res://scripts/net/BotCommander.gd")
 	CampaignCmds = load("res://scripts/net/CampaignCommands.gd")
 	WingDataScript = load("res://scripts/data/WingData.gd")
@@ -124,15 +124,15 @@ func _parse_args() -> bool:
 				return false
 		i += 1
 	if _pairs.is_empty():
-		for a in Factions.COUNT:
-			for b in range(a + 1, Factions.COUNT):
+		for a in FactionsScript.COUNT:
+			for b in range(a + 1, FactionsScript.COUNT):
 				_pairs.append([a, b])
 	return true
 
 
 func _fid(tag: String) -> int:
-	for id in Factions.COUNT:
-		if Factions.tag(id) == tag.strip_edges().to_upper():
+	for id in FactionsScript.COUNT:
+		if FactionsScript.tag(id) == tag.strip_edges().to_upper():
 			return id
 	return -1
 
@@ -178,10 +178,10 @@ func _run() -> void:
 				agg["win_n"] = int(agg["win_n"]) + 1
 			if _verbose:
 				print("[DUEL]   %s vs %s seed %d%s: %s in %.0f s (%s)  surv %s %.0f%% / %s %.0f%%" % [
-					Factions.tag(a), Factions.tag(b), seed_v, " (swapped)" if swap else "",
-					"draw" if winner < 0 else "%s (side %d)" % [Factions.tag(a) if a_won > 0.5 else Factions.tag(b), winner],
+					FactionsScript.tag(a), FactionsScript.tag(b), seed_v, " (swapped)" if swap else "",
+					"draw" if winner < 0 else "%s (side %d)" % [FactionsScript.tag(a) if a_won > 0.5 else FactionsScript.tag(b), winner],
 					float(r["secs"]), "carrier kill" if bool(r["kill"]) else "time cap, on points",
-					Factions.tag(a), a_surv * 100.0, Factions.tag(b), b_surv * 100.0])
+					FactionsScript.tag(a), a_surv * 100.0, FactionsScript.tag(b), b_surv * 100.0])
 		rows.append(agg)
 		for f in [a, b]:
 			if not per_faction.has(f):
@@ -195,14 +195,14 @@ func _run() -> void:
 
 func _print_fleets() -> void:
 	print("[DUEL] fleets bought with %d points on carrier class %d:" % [_budget, _class])
-	for f in Factions.COUNT:
+	for f in FactionsScript.COUNT:
 		var ps = _bought_fleet(f, BOT_BASE + 1, 0)
 		var names: Array = []
 		var spent := 0
 		for w in ps.wings:
-			names.append(Factions.hull_name(f, String(WingDataScript.WingType.keys()[w.wing_type])))
+			names.append(FactionsScript.hull_name(f, String(WingDataScript.WingType.keys()[w.wing_type])))
 			spent += CampaignCmds.wing_cost(f, w.wing_type)
-		print("[DUEL]   %s (%d spent): %s" % [Factions.tag(f), spent, ", ".join(names)])
+		print("[DUEL]   %s (%d spent): %s" % [FactionsScript.tag(f), spent, ", ".join(names)])
 
 
 func _print_table(rows: Array, per_faction: Dictionary) -> void:
@@ -214,7 +214,7 @@ func _print_table(rows: Array, per_faction: Dictionary) -> void:
 		var n := float(_seeds)
 		var kills: int = int(agg["kills"])
 		print("[DUEL] %-9s %6.1f %5d %5d %5d %9s %9.0f %8.1f %8.1f" % [
-			"%s-%s" % [Factions.tag(int(agg["a"])), Factions.tag(int(agg["b"]))],
+			"%s-%s" % [FactionsScript.tag(int(agg["a"])), FactionsScript.tag(int(agg["b"]))],
 			float(agg["a_pts"]) / n * 100.0, kills, int(agg["timeouts"]), int(agg["draws"]),
 			("%.0f" % (float(agg["kill_secs"]) / float(kills))) if kills > 0 else "-",
 			float(agg["secs"]) / n,
@@ -224,7 +224,7 @@ func _print_table(rows: Array, per_faction: Dictionary) -> void:
 	ids.sort()
 	for f: int in ids:
 		var rec: Array = per_faction[f]
-		print("[DUEL]   %s %5.1f%% of %d" % [Factions.tag(f),
+		print("[DUEL]   %s %5.1f%% of %d" % [FactionsScript.tag(f),
 			float(rec[0]) / float(maxi(1, int(rec[1]))) * 100.0, int(rec[1])])
 	print("[DUEL] columns: kill = decided in play (a carrier kill)"
 		+ ", cap = decided on points at the time cap, t_kill_s = mean seconds"

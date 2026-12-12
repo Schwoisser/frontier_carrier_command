@@ -20,6 +20,8 @@ enum MissionType {
 @export var target_sector_idx: int = -1
 @export var difficulty: int = 1                   # 1–5
 @export var primary_objective: String = ""
+# Briefing copy, authored per mission by MissionGenerator. Read by the loadout
+# overlay's MISSION NOTES panel (LoadoutScreen._mission_tip).
 @export var secondary_objective: String = ""
 @export var generated_reason: String = ""         # briefing flavour: why this mission exists
 @export var threat_level: String = "CLEAR"
@@ -61,29 +63,3 @@ func type_label() -> String:
 		MissionType.RELIEVE:         return "RELIEVE"
 		MissionType.LOGISTIC_STRIKE: return "LOGISTIC STRIKE"
 	return "UNKNOWN"
-
-
-func print_brief() -> void:
-	var s: SectorData = WarStateManager.sectors[target_sector_idx]
-	print("=== MISSION BRIEF ===")
-	print("TYPE      : %s  [DIFFICULTY %d/5]" % [type_label(), difficulty])
-	print("SECTOR    : %s  (%s)" % [s.sector_name, s.control_label()])
-	print("THREAT    : %s" % threat_level)
-	print("OBJECTIVE : %s" % primary_objective)
-	if secondary_objective != "":
-		print("SECONDARY : %s" % secondary_objective)
-	print("INTEL     : %s" % _fleet_string(enemy_fleet_snapshot))
-	print("REC. WINGS: %s" % ", ".join(recommended_wings))
-	print("REASON    : %s" % generated_reason)
-	print("====================")
-
-
-static func _fleet_string(fleet: Dictionary) -> String:
-	var parts: Array[String] = []
-	for k in ["carriers", "cruisers", "destroyers", "frigates"]:
-		var v: int = fleet.get(k, 0)
-		if v > 0:
-			parts.append("%d %s" % [v, k])
-	if parts.is_empty():
-		return "no contacts"
-	return ", ".join(parts)

@@ -946,7 +946,6 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 		# so partial rows never appear.
 		if row_y < view_top - 0.5 or row_y + SHOP_ROW_H - 4.0 > panel_bottom + 0.5:
 			continue
-		var fully_visible := true
 
 		var row := Rect2(rx + 6, row_y, RIGHT_W - 12, SHOP_ROW_H - 4)
 		var is_hov := _buy_hover == wtype
@@ -1001,8 +1000,7 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 		# render the FULL-SIZE reason in the same slot.
 		var slot := Rect2(rx + RIGHT_W - 168.0, row_y + SHOP_ROW_H - 30.0, 154.0, 22.0)
 		if can_buy:
-			if fully_visible:
-				_buy_btn_rects[wtype] = row
+			_buy_btn_rects[wtype] = row
 			var buy_state: int = 1 if is_hov else 0
 			_draw_button(font, slot, "[ BUY ]", buy_state, C_INTEL, "", 11)
 		else:
@@ -1375,12 +1373,6 @@ func _craft_col(pct: float) -> Color:
 	return C_DANGER
 
 
-# kv-band per SPRITES.md §14 — uppercase header strip used as a section divider.
-func _draw_kv_band(x: float, y: float, w: float, label: String,
-		text_col: Color = C_ACCENT) -> void:
-	UIChrome.draw_kv_band(self, x, y, w, label, text_col)
-
-
 # kv-row per SPRITES.md §14 — dim key on left, body value on right of width w.
 func _draw_kv_row(x: float, y: float, w: float, key: String, value: String,
 		v_col: Color = C_TEXT) -> void:
@@ -1508,29 +1500,18 @@ func _zebra_col(idx: int) -> Color:
 func _mission_tip() -> String:
 	if _mission == null:
 		return ""
-	match _mission.mission_type:
-		MissionData.MissionType.CARRIER_STRIKE:
-			return "Enemy carrier present. Bring Bombers for torpedo runs. " \
-				+ "Fighters protect against escort wings."
-		MissionData.MissionType.STRIKE:
-			return "Cruiser in system. Bombers and Heavy Fighters recommended. " \
-				+ "Watch for destroyer screens."
-		MissionData.MissionType.SWEEP:
-			return "Destroyer screen blocking advance. Fighters and " \
-				+ "Heavy Fighters clear the lane efficiently."
-		MissionData.MissionType.DEFEND:
-			return "Defensive engagement. Gunships for area denial. " \
-				+ "Fighters intercept incoming strikes."
-		MissionData.MissionType.INTERCEPT:
-			return "Frigate raid in progress. Fast Fighters and Scouts " \
-				+ "to run down stealth contacts."
-		MissionData.MissionType.ESCORT_RESUPPLY:
-			return "Protect the supply convoy. Fighters on escort duty; " \
-				+ "Gunships to screen the transport."
-		MissionData.MissionType.RECON:
-			return "Intelligence gathering. Scouts to sweep the sector. " \
-				+ "Light escort for protection."
-	return ""
+	# Read the fields MissionGenerator already fills, rather than a second
+	# hand-written table here. The old `match` was mission-design copy living in
+	# a UI file, it covered 7 of the 12 mission types, and it had no sector
+	# context — `generated_reason` interpolates the sector name per builder.
+	var parts: Array[String] = []
+	if _mission.generated_reason != "":
+		parts.append(_mission.generated_reason)
+	if _mission.secondary_objective != "":
+		parts.append("Secondary: %s" % _mission.secondary_objective)
+	if not _mission.recommended_wings.is_empty():
+		parts.append("Recommended: %s." % ", ".join(_mission.recommended_wings))
+	return " ".join(parts)
 
 
 # ===========================================================================

@@ -45,7 +45,6 @@ extends RefCounted
 # sim state, identical on every client — not the local render fog).
 
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
-const SimRand = preload("res://scripts/net/SimRandom.gd")
 
 # WingOrder enum mirrors TacticalView.WingOrder (ESCORT 0, ATTACK 1, STRIKE 2,
 # PATROL 3, RECALL 4, RECON 5, WAYPOINT 6). Kept as local consts so this module
@@ -58,9 +57,8 @@ const ORDER_WAYPOINT: int = 6
 
 # Cadence — bots re-decide every N sim ticks. A coarse cadence keeps the command
 # volume sane and is itself deterministic (gated purely on _sim_tick by the
-# caller). The salt namespaces this module's SimRandom keys.
+# caller).
 const DECIDE_CADENCE: int = 30          # at 30 Hz sim, ~once/second
-const _SALT_BOT: int = 0x70B0_7C71      # arbitrary fixed salt for key namespacing
 
 # ── Carrier standoff ────────────────────────────────────────────────────────
 # Distance the carrier holds from the nearest enemy combat unit. Beyond the

@@ -211,11 +211,6 @@ func is_campaign() -> bool:
 	return _active and match_kind == KIND_CAMPAIGN
 
 
-# The side the AI commands in co-op. Humans share team 0; the AI holds TEAM_AI.
-func ai_team() -> int:
-	return TEAM_AI
-
-
 func all_ready() -> bool:
 	if players.is_empty():
 		return false

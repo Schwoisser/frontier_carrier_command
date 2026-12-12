@@ -1,7 +1,7 @@
 extends RefCounted
 
 # Shared §14/§15 chrome helpers used by every menu screen
-# (BaseScreen, BriefingScreen, LoadoutScreen, DebriefScreen).
+# (LoadoutScreen, DebriefScreen, StrategicOverlay, DrydockOverlay).
 # All functions are static and take the CanvasItem to draw onto as `ci`.
 
 const C_BG     := Color(0.04, 0.06, 0.10)

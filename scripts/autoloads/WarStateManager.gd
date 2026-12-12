@@ -2,9 +2,7 @@ extends Node
 
 # Signals
 signal sector_control_changed(sector_idx: int, new_control: int)
-signal supply_tier_changed(new_tier: int)
 signal hq_lost()
-signal war_tick_completed(tick_number: int)
 # Emitted after a batch of ticks advanced via advance_war(); carries the count
 # and a reason tag ("jump" / "drydock" / "periodic") so the HUD can surface it.
 signal war_advanced(count: int, reason: String)
@@ -35,9 +33,6 @@ var occupied_sectors: Dictionary = {}
 
 # In-flight jump record — stamped by TacticalView._begin_jump just before the
 # sector load so the destination can place the carrier at the reciprocal jump
-# point (the one pointing back at pending_jump_from). Runtime-only; not saved.
-var pending_jump_from: int = -1
-var pending_jump_to: int = -1
 
 # Periodic war-tick timer (optional; OFF by default). When enabled, TacticalView
 # accrues elapsed seconds in _process and fires advance_war(1, "periodic") each
@@ -148,7 +143,6 @@ func tick(times: int = 1) -> void:
 		_recompute_supply_tier()
 		_check_hq()
 		_decay_intel_reveal()
-		emit_signal("war_tick_completed", war_tick_count)
 		print("[WarState] Tick %d — supply tier %d — friendly: %d / contested: %d / enemy: %d"
 			  % [war_tick_count, supply_tier,
 				 _count_control(SectorData.SectorControl.FRIENDLY),
@@ -163,7 +157,7 @@ func advance_war(n: int, reason: String = "") -> void:
 	if n < 1:
 		return
 	tick(n)
-	emit_signal("war_advanced", n, reason)
+	war_advanced.emit(n, reason)
 
 
 # Drydock repair → war ticks. Repairing the carrier advances the war in
@@ -394,32 +388,6 @@ func _decay_intel_reveal() -> void:
 			intel_reveal[k] = n
 	for k: int in to_erase:
 		intel_reveal.erase(k)
-
-
-func sector_summary(idx: int) -> String:
-	var s: SectorData = sectors[idx]
-	return "[%s] %s | %s | F:%d D:%d C:%d S:%d K:%d vs F:%d D:%d C:%d S:%d K:%d | Threat:%s | Links:%s" % [
-		s.control_label(), s.sector_name,
-		"HQ" if s.is_hq else ("ORIGIN" if s.is_enemy_origin else ""),
-		int(s.friendly_fleet.get("frigates",         0)),
-		int(s.friendly_fleet.get("destroyers",       0)),
-		int(s.friendly_fleet.get("cruisers",         0)),
-		int(s.friendly_fleet.get("support_carriers", 0)),
-		int(s.friendly_fleet.get("carriers",         0)),
-		int(s.enemy_fleet.get("frigates",         0)),
-		int(s.enemy_fleet.get("destroyers",       0)),
-		int(s.enemy_fleet.get("cruisers",         0)),
-		int(s.enemy_fleet.get("support_carriers", 0)),
-		int(s.enemy_fleet.get("carriers",         0)),
-		s.threat_level(),
-		str(s.adjacent_indices)
-	]
-
-
-func print_war_map() -> void:
-	print("=== WAR MAP (tick %d) ===" % war_tick_count)
-	for i in sectors.size():
-		print(sector_summary(i))
 
 
 # ---------------------------------------------------------------------------
@@ -792,7 +760,7 @@ func _evaluate_flip(idx: int) -> void:
 		# so the last-known roster persists until a new RECON or re-take.
 		if s.control != SectorData.SectorControl.ENEMY:
 			s.scanned = true
-		emit_signal("sector_control_changed", idx, s.control)
+		sector_control_changed.emit(idx, s.control)
 
 
 func _recompute_supply_tier() -> void:
@@ -814,13 +782,12 @@ func _recompute_supply_tier() -> void:
 
 	if new_tier != supply_tier:
 		supply_tier = new_tier
-		emit_signal("supply_tier_changed", supply_tier)
 
 
 func _check_hq() -> void:
 	for s in sectors:
 		if s.is_hq and s.control == SectorData.SectorControl.ENEMY:
-			emit_signal("hq_lost")
+			hq_lost.emit()
 			print("[WarState] *** HQ LOST — CAMPAIGN OVER ***")
 			return
 

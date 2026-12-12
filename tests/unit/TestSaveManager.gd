@@ -24,7 +24,6 @@ func _test_ser_des_pilot() -> void:
 	p.pilot_name              = "Yara"
 	p.callsign                = "Ghost"
 	p.kills                   = 7
-	p.missions_flown          = 12
 	p.xp                      = 250
 	p.skill_level             = 3
 	p.status                  = PilotData.Status.WOUNDED
@@ -36,7 +35,6 @@ func _test_ser_des_pilot() -> void:
 	eq("pilot_name roundtrip",   p2.pilot_name,              p.pilot_name)
 	eq("callsign roundtrip",     p2.callsign,                p.callsign)
 	eq("kills roundtrip",        p2.kills,                   p.kills)
-	eq("missions_flown roundtrip", p2.missions_flown,        p.missions_flown)
 	eq("xp roundtrip",           p2.xp,                      p.xp)
 	eq("skill_level roundtrip",  p2.skill_level,             p.skill_level)
 	eq("status roundtrip",       p2.status,                  p.status)

@@ -80,10 +80,10 @@ func _ready() -> void:
 
 	# ATTACK is the expensive AI path (targeting + weapons + projectiles) and
 	# the state a contested match actually sits in.
-	var CommandData = load("res://scripts/net/CommandData.gd")
+	var CommandDataScript = load("res://scripts/net/CommandData.gd")
 	for u in fleet.values():
 		if u.is_wing and u.craft_idx == 0 and not u.ai_controlled:
-			tv.call("apply_command_external", CommandData.set_order(u.id, 1))
+			tv.call("apply_command_external", CommandDataScript.set_order(u.id, 1))
 
 	# Step a FIXED number of sim ticks rather than sampling wall-clock frames.
 	# Frame sampling is not comparable across runs: a faster build simulates

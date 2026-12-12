@@ -35,7 +35,6 @@ const MISSILE_TTL    := 5.4       # tripled to keep up with ×3 missile ranges
 const MISSILE_HIT_R  := 14.0
 const TORPEDO_SPEED  := 230.0
 const TORPEDO_TTL    := 12.0      # 4× to cover new capital-torpedo 1280 range
-const TORPEDO_HIT_R  := 16.0
 # Slight homing on every torpedo. Loose enough that small craft can dodge and
 # evasive frigates still slip wide shots, tight enough that the spawn-time lead
 # solution sticks vs anything sluggish. Variants scale via `torpedo_turn_mul`:

@@ -194,7 +194,45 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       lobby boot (WP4b), resume by seat order; late join / reconnect and real resync out
       for now.
 
+## Idea backlog (folded in from Plan.md, 2026-12-12)
+
+Raw design ideas, none scoped or decided. `Plan.md` held these and was
+referenced by nothing; kept here so `TODO.md` stays the single pending-work
+list CLAUDE.md says it is.
+
+- [ ] Sound effects in tactical.
+- [ ] What is the condition for a sector to become contested or change owner?
+      (`docs/war-simulation.md` documents the current rule — this is a design
+      question about whether it is the right one.)
+- [ ] Signature ranges and radar.
+- [ ] Asteroid rework.
+- [ ] Research, and research missions.
+- [ ] Asymmetric enemy.
+- [ ] Remove the wing-size upgrade.
+
 ## Known issues / cleanup
+
+- [ ] **Four `PilotData` skill-bonus functions have no production callers:**
+      `accuracy_bonus()`, `evasion_bonus()`, `formation_bonus()`,
+      `ammo_efficiency()` — referenced only by `TestPilotData`. This is unwired
+      pilot-skill *design surface*, not an oversight, so it was left alone in
+      the Phase 2 dead-code sweep: either wire pilot skill into those four
+      effects or drop the concept deliberately. `WingData.summary()` is in the
+      same bucket — it lost its last production caller when `print_roster` was
+      deleted and now survives only through `TestWingData`.
+- [ ] **`StrategicOverlay` has no pulse animation.** `_pulse` was advanced every
+      `_process` and read nowhere, so it was deleted — but every sibling screen
+      reads its own (`DebriefScreen` pulses the RESUME border, `DrydockOverlay`,
+      `LoadoutScreen` in six places, `WarMapDisplay` in seven), and this overlay
+      has the matching structure: a primary-action `_btn_designate` with the same
+      enabled/hover colour ladder as RESUME, minus the animated alpha. Restoring
+      parity means giving it RESUME's `0.65 + abs(sin(_pulse)) * 0.35` border
+      alpha. Its `_process` still calls `queue_redraw()` unconditionally every
+      frame while animating nothing — free to delete if the pulse is not restored.
+      Found 2026-12-12.
+- [ ] **`NetManager.TEAM_AI` is now an orphaned const** — `ai_team()` was its only
+      code reader and was deleted as dead; it survives in two explanatory
+      comments. Keep it as documentation of the AI seat id, or remove it.
 
 - [ ] **`SCOUT_SAFE_DIST` no longer clears enemy sensors.** It is 520, and the enemy
       frigate picket's detect range is now 620 (`ENEMY_STATS["frigate"][4]`), so a
@@ -290,7 +328,7 @@ Painted region backdrops are in (`specs/backgrounds.md`, `docs/rendering.md`
       `SpaceBackdrop.REGIONS` (`far` / `mid` / `body_mod`). Only checked on
       `tests/tools/BackdropShowcase.tscn` screenshots, not in a real session.
 - [ ] **Region is not shown anywhere in the UI** (no name on the top bar or the
-      war map). `SpaceBackdrop.region_name()` exists if wanted.
+      war map). the label is `SpaceBackdrop.REGIONS[i]["name"]` (the `region_name()` accessor was removed as dead in the Phase 2 sweep).
 - [ ] **Layers are static.** No slow drift of the gas layer and no twinkle in
       the painted stars; the procedural star layers on top still twinkle.
 - [ ] **Region mix is uniform**: six regions shuffled over the anchors, HQ

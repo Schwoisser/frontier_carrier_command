@@ -11,6 +11,7 @@ const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
+const MainNav = preload("res://scripts/ui/MainNav.gd")
 # Seconds a missile / torpedo / bolt shows a launch flash at its muzzle.
 const PROJ_MUZZLE_TIME: float = 0.08
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
@@ -1307,9 +1308,7 @@ var _command_target_id: int = -1
 # transports (team 1) move in a line toward the right-side jump-out point and
 # despawn (counted as escaped) when they reach it.
 var _logistic_transport_ids: Array[int] = []
-var _logistic_initial_count: int = 0
 var _logistic_escaped: int = 0
-var _logistic_jump_out: Vector2 = Vector2.ZERO
 
 # ESCORT_RESUPPLY — friendly convoy of 3 transports running for the destination
 # jump point under hostile screen. Mission resolves into a tiered outcome based
@@ -1319,7 +1318,6 @@ var _logistic_jump_out: Vector2 = Vector2.ZERO
 # mission ends and outcome_tier on MissionData is set to delivered count.
 var _resupply_transport_ids: Array[int] = []
 var _resupply_delivered: int = 0
-var _resupply_lost: int = 0
 const RESUPPLY_CONVOY_SIZE := 3
 const RESUPPLY_LANE_END_FRAC := 0.42   # convoy destination as a fraction of WORLD_W (shortened lane)
 
@@ -1383,7 +1381,6 @@ var _insysjump_armed: bool = false
 # world input (selection / camera / zoom / rosette) is captured.
 enum OverlayKind { NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF }
 var _overlay_kind: int = OverlayKind.NONE
-var _overlay_node: Node = null
 var _overlay_layer: CanvasLayer = null
 var _was_paused_before_overlay := false
 var _btn_strategic := Rect2()
@@ -1405,9 +1402,6 @@ var _btn_shop    := Rect2()
 var _shop_hover  := false
 var _btn_drydock := Rect2()
 var _drydock_hover := false
-# Drydock target-hull selector (0.25 / 0.50 / 1.0 discrete options). Only read
-# while the drydock overlay is open; the commit reads back the chosen target.
-const DRYDOCK_TARGETS := [0.25, 0.50, 0.75, 1.0]
 
 # Jump FX (Part 10) — world-anchored hyperspace burst transient, ticked via
 # _decay_ttl_list and drawn in _draw_world. Each entry:
@@ -1473,7 +1467,6 @@ var _rosette_open    := false
 var _rosette_center  := Vector2.ZERO   # screen-space anchor
 var _rosette_wing_id := -1
 var _rosette_hover   := -1             # slice index, or -1 for none
-var _rosette_cursor  := Vector2.ZERO   # last cursor position (screen)
 
 # Fog of war — enemy IDs currently detected by a friendly unit
 var _visible_enemy_ids: Dictionary = {}
@@ -3907,7 +3900,6 @@ func _input(event: InputEvent) -> void:
 						_rosette_open     = true
 						_rosette_wing_id  = _target_id
 						_rosette_center   = event.position
-						_rosette_cursor   = event.position
 						_rosette_hover    = -1
 						queue_redraw()
 					elif _hit != null:
@@ -3949,7 +3941,6 @@ func _input(event: InputEvent) -> void:
 			cam_pos = _minimap_to_world(event.position)
 			queue_redraw()
 		elif _rosette_open:
-			_rosette_cursor = event.position
 			_rosette_hover  = _rosette_slice_at(event.position)
 			queue_redraw()
 		elif _drag_active:
@@ -4072,23 +4063,6 @@ func _hotkey_order(order: int) -> void:
 	if _selected_id in _units and _units[_selected_id].is_wing:
 		submit_command(CommandDataScript.set_order(_selected_id, order))
 		queue_redraw()
-
-
-# Resolve the currently selected wing to its leader if appropriate. Returns
-# null if the selection isn't an in-flight wing of the requested unit_type.
-# Used by ability hotkeys so they always operate on the leader (charges live
-# on the leader; followers inherit fan-out effects).
-func _selected_wing_leader(unit_type: String) -> TUnit:
-	if not (_selected_id in _units):
-		return null
-	var u: TUnit = _resolve_to_leader_peek(_units[_selected_id])
-	if u == null or not u.is_wing or u.docked or u.hull <= 0.0:
-		return null
-	if unit_type != "" and u.unit_type != unit_type:
-		return null
-	# Re-anchor selection on the leader so subsequent input goes to the leader.
-	_selected_id = u.id
-	return u
 
 
 # Scout active sensor ping. Spends one ping_charges on the selected Scout and
@@ -5269,8 +5243,6 @@ func _travel_in_place(pid: int, neighbor_idx: int) -> void:
 	var c: TUnit = _units.get(int(_carrier_ids.get(pid, -1))) as TUnit
 	if c != null:
 		spawn_jump_fx(c.position, "departure")
-	WarStateManager.pending_jump_from = _current_sector_idx
-	WarStateManager.pending_jump_to = neighbor_idx
 	_release_other_commanders(pid)
 	_load_sector(neighbor_idx, pid)
 	_jumping = false
@@ -5327,12 +5299,9 @@ func _unload_sector() -> void:
 	_depot_initial_count = 0
 	_command_target_id = -1
 	_logistic_transport_ids.clear()
-	_logistic_initial_count = 0
 	_logistic_escaped = 0
-	_logistic_jump_out = Vector2.ZERO
 	_resupply_transport_ids.clear()
 	_resupply_delivered = 0
-	_resupply_lost = 0
 	_intercept_initial = 0
 	_intercept_escaped = 0
 	_intercept_border_sector = -1
@@ -5418,15 +5387,11 @@ func _flush_pending_kills() -> void:
 		_pending_war_losses.clear()
 
 
-# Reposition the persistent carrier at the arrival anchor and re-form airborne
-# wings around it. Docked wings stay docked (preserve dock_timer). Clears
-# combat momentum + AI engagement state so no stale enemy id is carried over.
-func _reset_carrier_for_arrival(pos: Vector2, facing: float) -> void:
-	_reset_commander_for_arrival(GameManager.local_peer_id, pos, facing)
-
-
-# _reset_carrier_for_arrival for any commander: keyed on the owner, never on
-# "local", so every client re-forms a travelling fleet identically.
+# Reposition a commander's carrier at the arrival anchor and re-form its
+# airborne wings around it. Docked wings stay docked (preserve dock_timer).
+# Clears combat momentum + AI engagement state so no stale enemy id is carried
+# over. Keyed on the owner, never on "local", so every client re-forms a
+# travelling fleet identically.
 func _reset_commander_for_arrival(pid: int, pos: Vector2, facing: float) -> void:
 	var cid: int = _commander_carrier_id(pid)
 	if not (cid in _units):
@@ -5962,7 +5927,7 @@ func _peer_wing_offset(peer_id: int) -> int:
 
 func _spawn_carrier() -> void:
 	# Persistent: if the carrier already exists (sector reload), keep it — never
-	# re-mint. Position / facing are reset by _reset_carrier_for_arrival instead.
+	# re-mint. Position / facing are reset by _reset_commander_for_arrival instead.
 	if _carrier_id in _units and _units[_carrier_id].hull > 0.0:
 		return
 	var u := TUnit.new()
@@ -6400,7 +6365,7 @@ func _clear_of_carriers(pos: Vector2, radius: float) -> bool:
 
 func _spawn_wings() -> void:
 	# Persistent: if player wings already exist (sector reload), keep them — they
-	# carry hull / ordnance / dock state across the jump. _reset_carrier_for_arrival
+	# carry hull / ordnance / dock state across the jump. _reset_commander_for_arrival
 	# re-forms airborne craft around the carrier.
 	for existing: TUnit in _units.values():
 		if existing.team == 0 and existing.is_wing:
@@ -6494,8 +6459,8 @@ func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
 	u.accel = stats[4]
 	u.turn_rate = stats[5]
 	u.detect_range = stats[6]
-	# Ability charges live on the wing leader only — hotkey routing resolves
-	# through _selected_wing_leader so followers don't need their own counters.
+	# Ability charges live on the wing leader only — the passive AI triggers
+	# resolve to the leader, so followers don't need their own counters.
 	# Without this restriction, leader-promotion on death would hand the new
 	# leader a fresh untouched charge and let the wing fire its signature
 	# ability twice per sortie. Followers init to 0; charges stay with the
@@ -8204,13 +8169,6 @@ func _rotate_toward(current: float, target: float, max_step: float) -> float:
 	return current + signf(diff) * max_step
 
 
-func _orbit_target(wing: TUnit, target: TUnit, radius: float, ang_speed: float, delta: float) -> void:
-	var ang := (wing.position - target.position).angle()
-	ang += delta * ang_speed
-	var dest := target.position + Vector2(cos(ang), sin(ang)) * radius
-	_steer_toward(wing, dest, delta)
-
-
 func _engage_target(wing: TUnit, target: TUnit, delta: float) -> void:
 	if wing.traits != null:   # HOOK on_engage
 		wing.traits.on_engage(self, wing, target)
@@ -8451,16 +8409,6 @@ func _pursuit_aim_point(attacker: TUnit, target: TUnit, side: float) -> Vector2:
 	var offset_dist := clampf(70.0 - d * 0.35, 14.0, 55.0)
 	var perp := Vector2(-to_target.y, to_target.x) / d
 	return aim + perp * offset_dist * side
-
-
-func _best_cannon_range(unit: TUnit) -> float:
-	var r := 0.0
-	for w in unit.weapons:
-		if w.get("kind", "") == "cannon":
-			r = maxf(r, float(w.get("range", 0.0)))
-	if r <= 0.0:
-		return 120.0
-	return r
 
 
 func _apply_hazard_pushback(delta: float) -> void:
@@ -10787,14 +10735,13 @@ func _check_mission() -> void:
 		MissionData.MissionType.ESCORT_RESUPPLY:
 			# Convoy of RESUPPLY_CONVOY_SIZE transports. Each transport either
 			# jumps out at the destination (despawned + _resupply_delivered++)
-			# or dies in flight (stays in _units with hull == 0). Lost count
-			# falls out of the surviving live transports — mission resolves
-			# when delivered + lost == convoy size.
+			# or dies in flight (stays in _units with hull == 0). The mission
+			# resolves once no transport is still live — delivered + lost ==
+			# convoy size by construction.
 			var live: int = 0
 			for tid in _resupply_transport_ids:
 				if tid in _units and (_units[tid] as TUnit).hull > 0.0:
 					live += 1
-			_resupply_lost = RESUPPLY_CONVOY_SIZE - _resupply_delivered - live
 			if live == 0:
 				if _mission:
 					_mission.outcome_tier = _resupply_delivered
@@ -11270,12 +11217,9 @@ func _clear_designated_mission() -> void:
 	_depot_initial_count = 0
 	_command_target_id = -1
 	_logistic_transport_ids.clear()
-	_logistic_initial_count = 0
 	_logistic_escaped = 0
-	_logistic_jump_out = Vector2.ZERO
 	_resupply_transport_ids.clear()
 	_resupply_delivered = 0
-	_resupply_lost = 0
 	_intercept_initial = 0
 	_intercept_escaped = 0
 	_intercept_border_sector = -1
@@ -13475,35 +13419,6 @@ func _nearest_last_known_pos(from: Vector2, team: int, prefer_types: Array) -> V
 	return best_pos
 
 
-func _find_targets_in_range(attacker: TUnit) -> Array:
-	var result: Array = []
-	var r2 := attacker.attack_range * attacker.attack_range
-	for u: TUnit in _units.values():
-		if u.team == attacker.team or u.hull <= 0.0 or u.docked:
-			continue
-		if attacker.position.distance_squared_to(u.position) <= r2:
-			result.append(u)
-	return result
-
-
-func _nearest_enemy_in_range(from: Vector2, max_dist: float, prefer_types: Array) -> TUnit:
-	var best: TUnit = null
-	var max_d2 := max_dist * max_dist
-	var best_d2 := max_d2
-	for u: TUnit in _units.values():
-		if u.team != 1 or u.hull <= 0.0:
-			continue
-		if prefer_types.size() > 0 and not prefer_types.has(u.unit_type):
-			continue
-		var d2 := from.distance_squared_to(u.position)
-		if d2 > max_d2:
-			continue
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
-
-
 func _nearest_enemy_to_pos(from: Vector2, max_dist: float) -> TUnit:
 	# Mirror of _nearest_friendly_in_range for team-0 NPC capitals — finds the
 	# closest live team-1 unit within range. Ignores fog (NPC capitals don't
@@ -14141,7 +14056,6 @@ func open_overlay(kind: int, scene_or_node) -> void:
 	_overlay_layer.layer = 50
 	add_child(_overlay_layer)
 	_overlay_layer.add_child(node)
-	_overlay_node = node
 	_overlay_kind = kind
 
 	_was_paused_before_overlay = _paused
@@ -14160,7 +14074,6 @@ func close_overlay() -> void:
 	if _overlay_layer != null:
 		_overlay_layer.queue_free()
 	_overlay_layer = null
-	_overlay_node = null
 	_overlay_kind = OverlayKind.NONE
 	_paused = _was_paused_before_overlay
 	queue_redraw()
@@ -14199,7 +14112,7 @@ func _on_strategic_quit_to_menu() -> void:
 	close_overlay()
 	if _mp_active():
 		NetManager.leave()
-	get_node("/root/Main").go_to(GameManager.State.MENU)
+	MainNav.go_to(self, GameManager.State.MENU)
 
 
 # DESIGNATE handler — submit the pick as a DESIGNATE_MISSION command (the
@@ -14712,8 +14625,8 @@ func _wing_mean_hull(wing_idx: int, team: int) -> float:
 
 
 # Initialise per-airframe signature-ability charge counters. Charges live on
-# the wing leader (craft_idx == 0) only; followers stay at 0. Hotkey routing
-# resolves through _selected_wing_leader, and leader promotion on death does
+# the wing leader (craft_idx == 0) only; followers stay at 0. The passive
+# ability triggers resolve to the leader, and leader promotion on death does
 # NOT copy charges — so the originally-loaded leader is the sole carrier of
 # the wing's once-per-sortie ability.
 func _init_ability_charges(u: TUnit, type_key: String) -> void:
@@ -15739,7 +15652,6 @@ func _spawn_escort_resupply() -> void:
 	var dir := (dest_pos - start_pos).normalized()
 	_resupply_transport_ids.clear()
 	_resupply_delivered = 0
-	_resupply_lost = 0
 	for i in RESUPPLY_CONVOY_SIZE:
 		var pos := start_pos - dir * float(i) * 220.0
 		var t := TUnit.new()
@@ -15895,7 +15807,6 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 	# ≈ 130 s, ample to launch wings onto a crossing vector.
 	var entry := Vector2(WORLD_W * 0.30, WORLD_H * 0.12)
 	var exit  := Vector2(WORLD_W * 0.78, WORLD_H * 0.62)
-	_logistic_jump_out = exit
 
 	_logistic_transport_ids.clear()
 	_logistic_escaped = 0
@@ -15909,7 +15820,6 @@ func _spawn_logistic_strike(_fleet: Dictionary) -> void:
 			variants.assign(["HEAVY", "ARMED", "DECOY"])
 		_:
 			variants.assign(["PLAIN", "PLAIN", "PLAIN"])
-	_logistic_initial_count = variants.size()
 
 	var dir := (exit - entry).normalized()
 	for i in variants.size():

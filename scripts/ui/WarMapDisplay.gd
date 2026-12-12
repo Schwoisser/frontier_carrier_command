@@ -32,7 +32,6 @@ const C_DIM       := Color(0.30, 0.45, 0.38)
 # Elevation-fill + intel tokens (board palette additions — draw-trivial tints).
 const C_PANEL     := Color(0.039, 0.086, 0.125)
 const C_PANEL_HI  := Color(0.071, 0.133, 0.184)
-const C_INTEL     := Color(0.310, 0.769, 0.878)
 
 # Hex fills (semantic per SVG)
 const HEX_FILL_FRIENDLY  := Color(0.04, 0.06, 0.10)        # near-black
@@ -172,7 +171,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if idx != -1:
 			selected_idx = idx
 			queue_redraw()
-			emit_signal("sector_selected", idx)
+			sector_selected.emit(idx)
 			get_viewport().set_input_as_handled()
 
 
@@ -197,7 +196,7 @@ func select_at_local(local_pos: Vector2) -> int:
 	if idx != -1:
 		selected_idx = idx
 		queue_redraw()
-		emit_signal("sector_selected", idx)
+		sector_selected.emit(idx)
 	return idx
 
 

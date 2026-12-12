@@ -228,8 +228,7 @@ These share one shape: a render function writes state the sim reads, and hidden 
   is missing from the Scene/Script Map; war ticks no longer fire 1-per-jump
   (`tick_war_for_jump` explicitly doesn't tick — the name is now a lie).
   `docs/strategic-layer.md`: `SAVE_VERSION` is **12**, not 10; shop purchases do not autosave (no
-  `save_game()` call exists in `CampaignCommands`); it names the dead `replenish_wings_only` as
-  the base-dock path; `perk_iron_gut_used` is actually `mission_iron_gut_used`; AI state
+  `save_game()` call exists in `CampaignCommands`); `perk_iron_gut_used` is actually `mission_iron_gut_used`; AI state
   `engage_id` does not exist; the outcome tier is not "stamped in `_finish`" (that function was
   decomposed into three).
   More, each verified absent from `scripts/`: `docs/mission-types.md:5,61` leads with

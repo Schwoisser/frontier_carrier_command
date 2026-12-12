@@ -69,12 +69,6 @@ var reserve_wing_indices: Array = []   # Array[int]
 var owned_mods: Array = []             # Array[String]
 var owned_variants: Dictionary = {}    # slot_class -> Array[variant_id]
 
-# Carrier in-system jump (replaces time acceleration). Sim state — included in the
-# lockstep state hash, never local UI state. -1.0 channel == not jumping.
-var jump_channel_remaining: float = -1.0  # seconds left in the 10s windup
-var jump_dest: Vector2 = Vector2.ZERO
-var jump_cooldown: float = 0.0            # seconds until the ability is ready again
-
 
 # Convenience: reset to a fresh-campaign baseline. Agent #4 wires this to
 # GameManager.new_campaign / lobby loadout assignment.
@@ -88,9 +82,6 @@ func reset_defaults() -> void:
 	torpedoes = 1.0
 	munitions = 1.0
 	score = 0
-	jump_channel_remaining = -1.0
-	jump_cooldown = 0.0
-	jump_dest = Vector2.ZERO
 	current_sector_idx = -1
 	designated_target_idx = -1
 	designated_mission_type = 0

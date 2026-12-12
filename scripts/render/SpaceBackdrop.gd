@@ -85,10 +85,6 @@ static func region_id(region: int) -> String:
 	return String(REGIONS[clampi(region, 0, COUNT - 1)]["id"])
 
 
-static func region_name(region: int) -> String:
-	return String(REGIONS[clampi(region, 0, COUNT - 1)]["name"])
-
-
 # A stable integer mix (no engine hash(): its value for a given input is not
 # promised across versions, and saves outlive versions).
 static func _mix(a: int, b: int) -> int:
@@ -255,10 +251,6 @@ func show_region(region: int, variant: int, instant: bool = false) -> void:
 	_region = next
 	_variant = variant
 	queue_redraw()
-
-
-func current_region() -> int:
-	return _region
 
 
 func _process(delta: float) -> void:

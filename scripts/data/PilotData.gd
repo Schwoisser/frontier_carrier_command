@@ -8,7 +8,6 @@ enum Status { ACTIVE, WOUNDED, KIA }
 @export var pilot_name: String = ""
 @export var callsign: String = ""
 @export var kills: int = 0
-@export var missions_flown: int = 0
 @export var xp: int = 0
 @export var skill_level: int = 1        # 1–5
 @export var status: Status = Status.ACTIVE
@@ -61,10 +60,6 @@ func perk_slots() -> int:
 	return 2 if skill_level >= 4 else 1
 
 
-func begin_mission() -> void:
-	missions_flown += 1
-
-
 func mark_wounded() -> void:
 	status = Status.WOUNDED
 	wound_missions_remaining = 1
@@ -100,25 +95,12 @@ func rank_label() -> String:
 	return "Unknown"
 
 
-# Title prefix for the role: "Lt." for capital captains, "Lt." also for pilots
-# (kept generic for UI labels — most code just calls callsign directly).
-func role_label() -> String:
-	return "CAPT" if is_captain else "PILOT"
-
-
 func status_label() -> String:
 	match status:
 		Status.ACTIVE:   return "ACTIVE"
 		Status.WOUNDED:  return "WOUNDED"
 		Status.KIA:      return "KIA"
 	return "UNKNOWN"
-
-
-func summary() -> String:
-	return "%s '%s' [%s] Sk:%d K:%d M:%d XP:%d" % [
-		pilot_name, callsign, status_label(),
-		skill_level, kills, missions_flown, xp
-	]
 
 
 # §08 monogram — 2-letter portrait tag derived from callsign. Two-word

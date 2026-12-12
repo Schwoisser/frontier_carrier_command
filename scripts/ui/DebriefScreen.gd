@@ -26,7 +26,6 @@ const SCREEN_H  := 720.0
 # ---------------------------------------------------------------------------
 const C_BG       := Color(0.04, 0.06, 0.10)
 const C_BORDER   := Color(0.14, 0.26, 0.20)
-const C_HEADER   := Color(0.24, 0.40, 0.32)
 const C_TEXT     := Color(0.65, 0.88, 0.75)
 const C_DIM      := Color(0.35, 0.52, 0.43)
 const C_ACCENT   := Color(0.22, 0.92, 0.48)
@@ -41,11 +40,6 @@ const C_BTN_IDLE := Color(0.06, 0.22, 0.14)
 const C_BTN_HOV  := Color(0.10, 0.38, 0.22)
 const C_BTN_BDR  := Color(0.22, 0.88, 0.48)
 const C_BTN_TXT  := Color(0.28, 1.00, 0.55)
-const C_BUY_IDLE := Color(0.06, 0.16, 0.28)
-const C_BUY_HOV  := Color(0.10, 0.28, 0.45)
-const C_BUY_BDR  := Color(0.28, 0.65, 1.00)
-const C_BUY_TXT  := Color(0.55, 0.85, 1.00)
-const C_BUY_CANT := Color(0.20, 0.22, 0.24)
 
 # §UI-pass elevation + intel tokens (procedural fill tiers — no shadows).
 const C_PANEL    := Color(0.039, 0.086, 0.125)
@@ -400,11 +394,6 @@ func _input(event: InputEvent) -> void:
 
 func _draw_panel_chrome(x: float, y: float, w: float, h: float) -> void:
 	UIChrome.draw_panel_chrome(self, x, y, w, h)
-
-
-func _draw_kv_band(x: float, y: float, w: float, label: String,
-		text_col: Color = C_ACCENT) -> void:
-	UIChrome.draw_kv_band(self, x, y, w, label, text_col)
 
 
 # §UI-pass section header band — C_PANEL_HI fill + 3 px left accent stripe.

@@ -16,7 +16,6 @@ const TILE := 32.0
 const C_BG     := Color(0.04, 0.06, 0.10)
 const C_ACCENT := Color(0.22, 0.92, 0.48)
 const C_BODY   := Color(0.65, 0.88, 0.75)
-const C_DIM    := Color(0.35, 0.52, 0.43)
 const C_WARN   := Color(0.92, 0.82, 0.12)
 const C_DANGER := Color(0.95, 0.22, 0.22)
 
@@ -61,12 +60,3 @@ static func draw(c: CanvasItem, top_left: Vector2, pilot: PilotData,
 		c.draw_line(top_left + Vector2(s - pad, pad),
 			top_left + Vector2(pad, s - pad),
 			Color(C_DANGER.r, C_DANGER.g, C_DANGER.b, 0.55), 1.0)
-
-
-static func status_color(pilot: PilotData) -> Color:
-	if pilot == null:
-		return C_DIM
-	match pilot.status:
-		PilotData.Status.WOUNDED: return C_WARN
-		PilotData.Status.KIA:     return C_DANGER
-	return C_ACCENT

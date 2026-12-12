@@ -16,8 +16,6 @@ extends Control
 # the player touches is created and laid out here in _ready.
 
 const C_BG     := Color(0.04, 0.06, 0.10)
-const C_PANEL  := Color(0.039, 0.086, 0.125)
-const C_BDR    := Color(0.24, 0.40, 0.32)
 const C_TEXT   := Color(0.65, 0.88, 0.75)
 const C_DIM    := Color(0.35, 0.52, 0.43)
 const C_ACCENT := Color(0.22, 0.92, 0.48)
@@ -25,6 +23,7 @@ const C_DANGER := Color(0.92, 0.22, 0.22)
 
 const Factions = preload("res://scripts/data/Factions.gd")
 const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
+const MainNav = preload("res://scripts/ui/MainNav.gd")
 
 const MODES := ["1v1", "2v2", "4v4", "coop"]
 # Co-op AI difficulty, host-only. Index matches NetManager.coop_difficulty and
@@ -330,7 +329,7 @@ func _on_back() -> void:
 	if NetManager.is_active():
 		NetManager.leave()
 	SoundManager.ui_click()
-	get_node("/root/Main").go_to(GameManager.State.MENU)
+	MainNav.go_to(self, GameManager.State.MENU)
 
 
 # Host-only. The chosen difficulty is carried to every client in the start

@@ -38,9 +38,7 @@ const PANEL_W      := 376.0    # side panel width
 const SCREEN_H     := 720.0
 
 # Palette (terminal green-on-dark radar look — matches BaseScreen / C_* set)
-const C_BG         := Color(0.04, 0.06, 0.10)
 const C_BORDER     := Color(0.14, 0.26, 0.20)
-const C_HEADER     := Color(0.24, 0.40, 0.32)
 const C_TEXT       := Color(0.65, 0.88, 0.75)
 const C_DIM        := Color(0.35, 0.52, 0.43)
 const C_ACCENT     := Color(0.22, 0.92, 0.48)
@@ -69,7 +67,6 @@ var _btn_quit_hover := false
 
 var _card_rects: Array[Rect2] = []
 var _hover_card_idx: int = -1
-var _pulse := 0.0
 
 
 func _current_mission() -> MissionData:
@@ -78,8 +75,7 @@ func _current_mission() -> MissionData:
 	return _mission_options[_selected_idx]
 
 
-func _process(delta: float) -> void:
-	_pulse = fmod(_pulse + delta * 2.0, TAU)
+func _process(_delta: float) -> void:
 	queue_redraw()
 
 
@@ -695,12 +691,12 @@ func _input(event: InputEvent) -> void:
 			return
 		if _btn_close.has_point(event.position):
 			SoundManager.ui_click()
-			emit_signal("dismissed")
+			dismissed.emit()
 			get_viewport().set_input_as_handled()
 			return
 		if _btn_quit.has_point(event.position):
 			SoundManager.ui_click()
-			emit_signal("quit_to_menu")
+			quit_to_menu.emit()
 			get_viewport().set_input_as_handled()
 			return
 		# Candidate cards.
@@ -722,7 +718,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		# The host also closes on Esc, but emit so a direct host that didn't
 		# wire the global gate still tears down cleanly.
-		emit_signal("dismissed")
+		dismissed.emit()
 
 
 func _select_card(i: int) -> void:
@@ -756,7 +752,7 @@ func _on_designate() -> void:
 	if m == null:
 		return
 	SoundManager.ui_click()
-	emit_signal("designated", m)
+	designated.emit(m)
 
 
 # ---------------------------------------------------------------------------

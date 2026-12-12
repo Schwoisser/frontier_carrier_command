@@ -22,10 +22,7 @@ extends Control
 # the .tscn stays a thin root-Control stub.
 
 const C_BG     := Color(0.04, 0.06, 0.10)
-const C_PANEL  := Color(0.039, 0.086, 0.125)
-const C_BDR    := Color(0.24, 0.40, 0.32)
 const C_TEXT   := Color(0.65, 0.88, 0.75)
-const C_DIM    := Color(0.35, 0.52, 0.43)
 const C_ACCENT := Color(0.22, 0.92, 0.48)
 
 # Campaign size tiers — mirror MainMenu's SMALL / MEDIUM / LARGE.
@@ -40,6 +37,7 @@ const MAX_BOTS_PER_SIDE := 7   # 1 human + up to 7 bots fits an 8-commander side
 const BotPeerBase := preload("res://scripts/net/NetManager.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
 const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
+const MainNav = preload("res://scripts/ui/MainNav.gd")
 
 # Enemy-faction picker entries, index-aligned with the OptionButton: RANDOM
 # first (the default), then the four factions in id order.
@@ -268,7 +266,7 @@ func _on_reroll() -> void:
 
 func _on_back() -> void:
 	SoundManager.ui_click()
-	get_node("/root/Main").go_to(GameManager.State.MENU)
+	MainNav.go_to(self, GameManager.State.MENU)
 
 
 func _on_start() -> void:
@@ -281,7 +279,7 @@ func _on_start() -> void:
 	var seats: Array = build_seats(_friendly_bots, _enemy_bots,
 		_player_faction(), _enemy_choice(), seed_val)
 	GameManager.start_multi_commander_campaign(sector_count, seed_val, seats)
-	get_node("/root/Main").go_to(GameManager.State.TACTICAL)
+	MainNav.go_to(self, GameManager.State.TACTICAL)
 
 
 # ── Seat array ─────────────────────────────────────────────────────────────────

@@ -25,9 +25,9 @@ extends Node
 # ── Side parameterization (M4, multi-commander campaign) ────────────────────
 # The whole module is written from one side's point of view: "own" sectors are
 # the controller's, "foe" sectors are the opponent's. The legacy human path is
-# always the FRIENDLY side anchored at HQ — `generate_mission()` /
-# `generate_mission_set()` delegate to the `_for(ctx, ...)` variants with that
-# context, so their behaviour is byte-identical to before the refactor.
+# always the FRIENDLY side anchored at HQ — `generate_mission()` delegates to
+# the `_for(ctx, ...)` variant with that context, so its behaviour is
+# byte-identical to before the refactor.
 #
 # A `MissionContext` carries the perspective:
 #   side       — SectorData.SectorControl.FRIENDLY or .ENEMY ("own" control)
@@ -84,14 +84,6 @@ func context_for_side01(side01: int, sectors: Array, origin_idx: int = -1) -> Mi
 	return make_context(control, sectors, origin_idx)
 
 
-# Map a team-aligned side (0 friendly / 1 enemy) to its SectorControl value.
-# Tolerant of being handed a SectorControl already (FRIENDLY/ENEMY pass through).
-static func control_for_side01(side01: int) -> int:
-	if side01 == 1 or side01 == SectorData.SectorControl.ENEMY:
-		return SectorData.SectorControl.ENEMY
-	return SectorData.SectorControl.FRIENDLY
-
-
 # The control value that is "ours" / "theirs" for a context. CONTESTED is the
 # shared middle ground and is never returned by either.
 func own_control(ctx: MissionContext) -> int:
@@ -118,16 +110,6 @@ func generate_mission() -> MissionData:
 		return null
 	var ctx := make_context(SectorData.SectorControl.FRIENDLY, sectors)
 	return generate_mission_for(ctx)
-
-
-func generate_mission_set(count: int = 3) -> Array[MissionData]:
-	var sectors: Array = WarStateManager.sectors
-	if sectors.is_empty():
-		push_error("MissionGenerator: no sectors loaded")
-		var empty: Array[MissionData] = []
-		return empty
-	var ctx := make_context(SectorData.SectorControl.FRIENDLY, sectors)
-	return generate_mission_set_for(ctx, count)
 
 
 # Side-parameterized single mission. The human path is `generate_mission()`.
@@ -209,8 +191,7 @@ func _dispatch_roll(salt: int, ctx: MissionContext) -> float:
 # Returns up to `count` distinct mission options (different target sectors)
 # so a commander can choose between them. Walks each builder in priority order
 # and skips candidates whose sector is already represented; pads with fallback
-# recons on unused sectors when builders run out. The human path is
-# `generate_mission_set()`.
+# recons on unused sectors when builders run out.
 func generate_mission_set_for(ctx: MissionContext, count: int = 3) -> Array[MissionData]:
 	_dists_cache_begin()
 	var out := _generate_mission_set_for_impl(ctx, count)
@@ -899,7 +880,7 @@ func _heavy_capital_count(fleet: Dictionary) -> int:
 	return n
 
 
-# Builder for fallback recons in generate_mission_set — keeps the per-sector
+# Builder for fallback recons in the mission set — keeps the per-sector
 # objective string consistent with _try_recon without re-running its scoring.
 func _build_recon_for(s: SectorData, idx: int, ctx: MissionContext) -> MissionData:
 	var m := MissionData.new()

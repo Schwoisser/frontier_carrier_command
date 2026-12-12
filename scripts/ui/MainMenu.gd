@@ -2,6 +2,7 @@ extends Node2D
 
 const Factions = preload("res://scripts/data/Factions.gd")
 const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
+const MainNav = preload("res://scripts/ui/MainNav.gd")
 
 # ---------------------------------------------------------------------------
 # Layout constants — mirrors `Frontier Carrier Command UI.html`
@@ -27,7 +28,6 @@ const C_DANGER_TEXT := Color(1.00, 0.46, 0.46)
 # Elevation-fill tiers + intel cyan (shared design-system additions).
 const C_PANEL    := Color(0.039, 0.086, 0.125)
 const C_PANEL_HI := Color(0.071, 0.133, 0.184)
-const C_INTEL    := Color(0.310, 0.769, 0.878)
 
 # Button geometry — seven stacked (3 size variants + LOAD + SKIRMISH + MULTIPLAYER + EXIT)
 const BTN_W      := 480.0
@@ -587,7 +587,7 @@ func _on_new_game(idx: int, size: int) -> void:
 		_player_faction)
 	GameManager.new_campaign(size, seed_val, _player_faction, enemy_faction)
 	# Persistent-hub flow: boot straight into the tactical view (HQ sector).
-	get_node("/root/Main").go_to(GameManager.State.TACTICAL)
+	MainNav.go_to(self, GameManager.State.TACTICAL)
 
 
 func _on_load_game() -> void:
@@ -596,7 +596,7 @@ func _on_load_game() -> void:
 	if SaveManager.load_game():
 		SoundManager.ui_click()
 		# Persistent-hub flow: resume into the carrier's current sector.
-		get_node("/root/Main").go_to(GameManager.State.TACTICAL)
+		MainNav.go_to(self, GameManager.State.TACTICAL)
 	else:
 		SoundManager.failure()
 		_load_failed_until = Time.get_ticks_msec() + LOAD_FLASH_MS
@@ -607,14 +607,14 @@ func _on_skirmish() -> void:
 	# Single-player multi-commander setup — pick map size, seed, and per-side bot
 	# counts, then boot the unified campaign. Reached via go_to(State.MATCH_SETUP).
 	SoundManager.ui_click()
-	get_node("/root/Main").go_to(GameManager.State.MATCH_SETUP)
+	MainNav.go_to(self, GameManager.State.MATCH_SETUP)
 
 
 func _on_multiplayer() -> void:
 	# Hand off to the in-game lobby (Agent #1). The lobby itself drives HOST /
 	# JOIN via NetManager and, on match start, loads the same TacticalView scene.
 	SoundManager.ui_click()
-	get_node("/root/Main").go_to(GameManager.State.LOBBY)
+	MainNav.go_to(self, GameManager.State.LOBBY)
 
 
 # ---------------------------------------------------------------------------

@@ -20,9 +20,7 @@ signal dismissed()                       # CLOSE / Esc / CANCEL — host just cl
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 
 # Palette (matches StrategicOverlay / the radar C_* set).
-const C_BG         := Color(0.04, 0.06, 0.10)
 const C_BORDER     := Color(0.14, 0.26, 0.20)
-const C_HEADER     := Color(0.24, 0.40, 0.32)
 const C_TEXT       := Color(0.65, 0.88, 0.75)
 const C_DIM        := Color(0.35, 0.52, 0.43)
 const C_ACCENT     := Color(0.22, 0.92, 0.48)
@@ -36,10 +34,9 @@ const C_BTN_TEXT   := Color(0.28, 1.00, 0.55)
 # §UI-pass elevation + intel tokens (procedural fill tiers — no shadows).
 const C_PANEL      := Color(0.039, 0.086, 0.125)
 const C_PANEL_HI   := Color(0.071, 0.133, 0.184)
-const C_INTEL      := Color(0.310, 0.769, 0.878)
 
 # Discrete repair targets the player can pick from. Mirrors
-# TacticalView.DRYDOCK_TARGETS; options at or below current hull render as
+# the overlay's own list; options at or below current hull render as
 # already-satisfied and are not selectable.
 const TARGETS := [0.25, 0.50, 0.75, 1.0]
 
@@ -290,12 +287,12 @@ func _input(event: InputEvent) -> void:
 		if _btn_confirm.has_point(event.position):
 			if _ticks_for(_target_hull) > 0:
 				SoundManager.ui_click()
-				emit_signal("confirmed", _target_hull)
+				confirmed.emit(_target_hull)
 			get_viewport().set_input_as_handled()
 			return
 		if _btn_cancel.has_point(event.position):
 			SoundManager.ui_click()
-			emit_signal("dismissed")
+			dismissed.emit()
 			get_viewport().set_input_as_handled()
 			return
 		for i in _opt_rects.size():
@@ -309,4 +306,4 @@ func _input(event: InputEvent) -> void:
 				return
 
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-		emit_signal("dismissed")
+		dismissed.emit()

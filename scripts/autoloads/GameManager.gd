@@ -455,28 +455,6 @@ func _pick_commander_start_sector(side: int, anchor: int, rank: int,
 # Flow control
 # ---------------------------------------------------------------------------
 
-# Full carrier repair + wing replenishment + wound/model maintenance. Fired on
-# base docking / drydock in the persistent-hub flow (no scene swap, no war tick
-# — the war tick is the drydock's separate cost). The single source of truth for
-# the "heal at base" behaviour the old return_to_base bundled.
-func replenish_at_base() -> void:
-	carrier_hull_pct = 1.0
-	replenish_wings_only()
-
-
-# Wings-only replenishment — refill craft, replace KIA pilots, tick wound timers,
-# maintain model variants. Does NOT touch the carrier hull (drydock-only repair in
-# the persistent-hub flow, decision #7). Fired free when the carrier docks at a
-# friendly base; the carrier hull is repaired separately (and at the cost of war
-# ticks) via the DRYDOCK action.
-func replenish_wings_only() -> void:
-	# Docking at a friendly base ALWAYS fully refills lost craft (rate 1.0),
-	# regardless of supply tier — a friendly base is a full resupply. Pilot
-	# replacement stays supply-gated inside _replenish_wings (so KIA pilots can
-	# still cost the paid shop slot when supply is thin).
-	replenish_roster_at_base(wings)
-
-
 # Base-dock replenishment for ANY commander's roster (the local flat `wings` or a
 # PlayerState's). `seed_key` != 0 seeds replacement pilots from SimRandom instead
 # of entropy — the tactical dock check runs on the sim tick on every lockstep
@@ -803,40 +781,6 @@ func is_variant_owned(slot_class: String, variant_id: String) -> bool:
 	return arr.has(variant_id)
 
 
-func unlock_variant(slot_class: String, variant_id: String) -> void:
-	var arr: Array = owned_variants.get(slot_class, [])
-	if not arr.has(variant_id):
-		arr.append(variant_id)
-		owned_variants[slot_class] = arr
-
-
-# ---------------------------------------------------------------------------
-# Roster queries
-# ---------------------------------------------------------------------------
-
-func available_wings() -> Array:
-	var result: Array = []
-	for w in wings:
-		if w.is_operational():
-			result.append(w)
-	return result
-
-
-func print_roster() -> void:
-	print("=== CARRIER ROSTER [%s] ===" % _carrier_label())
-	print("Hull: %.0f%%  Fuel: %.0f%%  Rockets: %.0f%%  Torps: %.0f%%  Ammo: %.0f%%" % [
-		carrier_hull_pct * 100, fuel * 100, rockets * 100, torpedoes * 100, munitions * 100
-	])
-	print("Supply tier: %d  Score: %d  Bays: %d / %d used" % [
-		WarStateManager.supply_tier, score, _bays_used(), carrier_bay_count()
-	])
-	for w in wings:
-		print("  " + w.summary())
-		if w.pilot:
-			print("    └─ " + w.pilot.summary())
-	print("================================")
-
-
 # ---------------------------------------------------------------------------
 # Private — roster generation
 # ---------------------------------------------------------------------------
@@ -1021,12 +965,6 @@ func _new_pilot(rng: RandomNumberGenerator, used_names: Dictionary,
 
 	p.skill_level = rng.randi_range(1, 2)   # rookies and average officers at campaign start
 	return p
-
-
-# Convenience wrapper for capital wings — same body, captain flag set true.
-func _new_captain(rng: RandomNumberGenerator, used_names: Dictionary,
-		used_callsigns: Dictionary) -> PilotData:
-	return _new_pilot(rng, used_names, used_callsigns, true)
 
 
 # ---------------------------------------------------------------------------
