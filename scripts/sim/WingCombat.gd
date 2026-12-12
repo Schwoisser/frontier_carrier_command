@@ -692,3 +692,289 @@ static func gunship_protectee(view, gunship: TUnit) -> TUnit:
 			best = u
 			best_d2 = d2
 	return best
+
+
+# ---------------------------------------------------------------------------
+# Steering and engagement — docs/combat.md § Movement Physics
+#
+# `steer_toward` is the float-integration core of the whole sim: velocity
+# ramp, turn-rate clamp, `speed_mul`, `delta` accumulation. Every unit on
+# both sides runs through it every tick, so the ORDER of its float operations
+# is sim state. `engage_target` is the dispatcher that fires nine of the
+# ability hooks above before handing positioning to the kite/pursuit profile.
+# ---------------------------------------------------------------------------
+
+static func steer_toward(view, unit: TUnit, dest: Vector2, delta: float) -> void:
+	# Stationary units (stations, idle escort targets) never move.
+	if unit.speed <= 0.0 and unit.accel <= 0.0:
+		return
+	# Cruiser Siege Mode anchors the unit in place — bleed velocity but skip
+	# both rotation and translation.
+	if unit.siege_until > view._mission_time:
+		unit.velocity = unit.velocity.move_toward(Vector2.ZERO, unit.accel * delta)
+		unit.position += unit.velocity * delta
+		return
+	var diff := dest - unit.position
+	var dist := diff.length()
+	if dist < 0.5:
+		# At destination — bleed velocity toward zero, integrate.
+		unit.velocity = unit.velocity.move_toward(Vector2.ZERO, unit.accel * delta)
+		unit.position += unit.velocity * delta
+		return
+	var desired_heading := diff.angle()
+	unit.facing = rotate_toward(view, unit.facing, desired_heading, unit.turn_rate * delta)
+	# Thrust along current facing — momentum lags the heading so the unit banks
+	# through the turn instead of snapping.
+	var thrust_dir := Vector2.RIGHT.rotated(unit.facing)
+	var desired_vel := thrust_dir * unit.speed * unit.speed_mul
+	unit.velocity = unit.velocity.move_toward(desired_vel, unit.accel * delta)
+	unit.position += unit.velocity * delta
+
+
+static func rotate_toward(view, current: float, target: float, max_step: float) -> float:
+	var diff := wrapf(target - current, -PI, PI)
+	if absf(diff) <= max_step:
+		return target
+	return current + signf(diff) * max_step
+
+
+static func engage_target(view, wing: TUnit, target: TUnit, delta: float) -> void:
+	if wing.traits != null:   # HOOK on_engage
+		wing.traits.on_engage(view, wing, target)
+	# Bomber-specific: torpedo bombing run on capital targets supersedes the
+	# generic dispatch. _try_bombing_run returns true if it consumed the move
+	# (APPROACH or EGRESS phase); false falls through (non-capital target,
+	# torpedoes dry, or charge spent — bomber reverts to standard pursuit).
+	if wing.unit_type == "BOMBER" and try_bombing_run(view, wing, target, delta):
+		return
+	# Heavy Fighter passive Dive Strike. _try_hf_dive_strike returns true if it
+	# consumed the move (commit dive, mid-dive run, or post-dive extend); false
+	# falls through to standard pursuit (no dive charge, non-capital target,
+	# inside trigger range, or extend already done).
+	if wing.unit_type == "HEAVY_FIGHTER" and try_hf_dive_strike(view, wing, target, delta):
+		return
+	# Cruiser passive Siege Mode — opportunistic auto-trigger before movement
+	# dispatch. Doesn't consume the move (siege only changes state); standoff
+	# kite profile still drives positioning.
+	if wing.unit_type == "CRUISER":
+		try_passive_siege(view, wing)
+	# Destroyer passive Long Lance Salvo — opportunistic auto-trigger on heavy
+	# capital targets in arc + range with all 4 tubes off cooldown. Doesn't
+	# consume the move; the kite profile drives positioning.
+	if wing.unit_type == "DESTROYER":
+		try_passive_long_lance(view, wing, target)
+	# Frigate passive Point-Defense Surge — saturation/swarm trigger; checks
+	# global state (projectiles + visible enemies), not the engagement target.
+	if wing.unit_type == "FRIGATE":
+		try_passive_pd_surge(view, wing)
+	# Stealth Fighter passive Dagger Run — pop cloak inside the approach
+	# window when committing to a capital target. The existing pursuit then
+	# closes under cloak; the torpedo + missile fire when range allows.
+	if wing.unit_type == "RECON":
+		try_stealth_dagger_cloak(view, wing, target)
+	# Gunship passive Flak Cloud — saturation-driven; checks global state
+	# (visible enemies + inbound missiles), not the engagement target. Trigger
+	# fires whenever the swarm/missile gate trips, regardless of whether
+	# pursuit or anchored screen drives positioning.
+	if wing.unit_type == "GUNSHIP":
+		try_passive_flak_cloud(view, wing)
+	# Per-airframe profile dispatch. Default is the legacy "fly through" pursuit
+	# (small perpendicular bias so the target stays inside the narrow fore arc
+	# for most of each pass). Strike-class airframes register kite profiles.
+	var profile: Dictionary = view.ENGAGE_PROFILE.get(wing.unit_type, {})
+	if wing.traits != null:   # HOOK engage_profile
+		profile = wing.traits.engage_profile(view, wing, target, profile)
+	var kind: String = String(profile.get("kind", "pursuit"))
+	match kind:
+		"kite":
+			engage_kite(view, wing, target, profile, delta)
+		_:
+			engage_pursuit(view, wing, target, delta)
+
+
+# Bomber bombing-run phase machine (Proposal #1, replaces [T] hotkey).
+#
+# APPROACH: fly straight at the capital target. On entry inside
+# BOMBER_COMMIT_RANGE_FRAC × torpedo range AND with the leader's salvo charge
+# still loaded AND with at least one torpedo on each surviving craft, fire the
+# wing-wide salvo via _try_fire_torpedo_salvo_for and stamp every craft into
+# EGRESS for BOMBER_EGRESS_DURATION s. Direction is the right-hand
+# perpendicular of the engagement vector (bank away).
+#
+# EGRESS: steer 120° off the engagement vector at full speed for the duration,
+# then drop back to APPROACH and re-engage.
+#
+# Returns false (caller falls through to standard pursuit/kite) if the target
+# isn't a capital, the bomber's charge is gone, or torpedoes are dry — in any
+# of those cases the bomber should still hold the line with cannons rather
+# than disengaging. AUTO-SALVO stance off also disables the auto-fire (the
+# bomber stays in APPROACH and rams cannons, never committing the salvo).
+static func try_bombing_run(view, wing: TUnit, target: TUnit, delta: float) -> bool:
+	if not view._is_capital(target):
+		return false
+	if wing.bomber_run_phase == 1:
+		# EGRESS — bank away at the locked direction until duration expires.
+		if view._mission_time < wing.bomber_egress_until:
+			var dest: Vector2 = wing.position + wing.bomber_egress_dir * 480.0
+			steer_toward(view, wing, dest, delta)
+			return true
+		# Egress done — back to APPROACH.
+		wing.bomber_run_phase = 0
+		wing.bomber_egress_until = -1.0
+	# APPROACH — fly straight at the target.
+	var to_target: Vector2 = target.position - wing.position
+	var d: float = to_target.length()
+	steer_toward(view, wing, target.position, delta)
+	# Commit gate: per-craft torpedo readiness, leader charge, AUTO-SALVO stance.
+	var leader: TUnit = view._wing_leader(wing.wing_idx, wing.team)
+	if leader == null:
+		return true
+	if leader.salvo_charges <= 0:
+		return true
+	if not view._stance_on(leader, "AUTO-SALVO"):
+		return true
+	if wing.torpedoes <= 0:
+		return true
+	var commit_r: float = bomber_torpedo_range(view, wing) * view.BOMBER_COMMIT_RANGE_FRAC
+	if d > commit_r:
+		return true
+	# Inside commit range — fire the wing-wide salvo and stamp every craft
+	# into EGRESS. Salvo handler aborts cleanly if no craft can land any
+	# torpedo (no charge spent).
+	try_fire_torpedo_salvo_for(view, leader)
+	if leader.salvo_charges > 0:
+		# Salvo aborted (no in-arc target); stay in APPROACH for next frame.
+		return true
+	var dir_unit: Vector2 = (to_target / d) if d > 0.5 else Vector2.RIGHT.rotated(wing.facing)
+	# Bank 120° off the engagement vector; flight parity decides which side.
+	var sign: float = 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+	var egress_dir: Vector2 = dir_unit.rotated(view.BOMBER_EGRESS_TURN * sign) * -1.0
+	for c: TUnit in view._wing_craft(wing.wing_idx, wing.team):
+		c.bomber_run_phase    = 1
+		c.bomber_egress_until = view._mission_time + view.BOMBER_EGRESS_DURATION
+		c.bomber_egress_dir   = egress_dir
+	return true
+
+
+# Max torpedo range across the bomber's loaded torpedo hardpoints. Falls back
+# to 780 (stock Bomber torpedo range) if no torpedo hardpoint is present, so
+# the commit gate stays sane for variant overlays that drop range below stock.
+static func bomber_torpedo_range(view, wing: TUnit) -> float:
+	var r := 0.0
+	for w: Dictionary in wing.weapons:
+		if String(w.get("kind", "")) != "torpedo":
+			continue
+		r = maxf(r, float(w.get("range", 0.0)))
+	return r if r > 0.0 else 780.0
+
+
+# Heavy Fighter passive Dive Strike state machine.
+#   Phase EXTEND (extend_until > _mission_time): fly extend_dir; suppresses
+#     normal pursuit so the HF separates from the target before reacquiring.
+#   Phase DIVE (speed_mul > 1.0): fly straight at target; weapons fire under
+#     normal arc rules. On expiry the per-craft hf_dive_armed flag rolls into
+#     EXTEND with extend_dir banked perpendicular off the engagement vector.
+#   Phase APPROACH (default): if leader has a dive charge, target is capital,
+#     and distance > HF_DIVE_TRIGGER_RANGE, fire DIVE_BOOST and arm extend.
+# Returns true if it consumed the move; false to fall through to standard
+# pursuit (no charge available and no active phase).
+static func try_hf_dive_strike(view, wing: TUnit, target: TUnit, delta: float) -> bool:
+	# EXTEND phase — suppress targeting and bank away.
+	if view._mission_time < wing.extend_until:
+		var dest_e: Vector2 = wing.position + wing.extend_dir * 480.0
+		steer_toward(view, wing, dest_e, delta)
+		return true
+	# Dive just expired this frame — arm extend with a perpendicular bank off
+	# the engagement vector. wing_idx parity splits the wing onto opposite
+	# climb-out sides so a 5-craft flight doesn't stack on one curve.
+	if wing.hf_dive_armed and wing.speed_mul <= 1.0:
+		var to_t: Vector2 = target.position - wing.position
+		var d_t: float = to_t.length()
+		var fwd: Vector2 = (to_t / d_t) if d_t > 0.5 else Vector2.RIGHT.rotated(wing.facing)
+		var sgn: float = 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+		var perp: Vector2 = Vector2(-fwd.y, fwd.x) * sgn
+		wing.extend_dir   = perp
+		wing.extend_until = view._mission_time + view.HF_EXTEND_DURATION
+		wing.hf_dive_armed = false
+		var dest_x: Vector2 = wing.position + perp * 480.0
+		steer_toward(view, wing, dest_x, delta)
+		return true
+	# Mid-dive: straight run at the target.
+	if wing.speed_mul > 1.0:
+		steer_toward(view, wing, target.position, delta)
+		return true
+	# APPROACH: try to commit a dive on capital targets at stand-off range.
+	if not view._is_capital(target):
+		return false
+	var leader: TUnit = view._wing_leader(wing.wing_idx, wing.team)
+	if leader == null or leader.dive_charges <= 0:
+		return false
+	var d: float = wing.position.distance_to(target.position)
+	if d <= view.HF_DIVE_TRIGGER_RANGE:
+		return false
+	try_fire_dive_boost_for(view, leader)
+	if leader.dive_charges > 0:
+		# Dive failed to commit (e.g. already boosted). Fall through.
+		return false
+	# Latch extend-armed on every craft so each one schedules its own climb-out
+	# when ITS dive expires (per-craft, since followers may peel off the leader
+	# in formation).
+	for c: TUnit in view._wing_craft(wing.wing_idx, wing.team):
+		c.hf_dive_armed = true
+	steer_toward(view, wing, target.position, delta)
+	return true
+
+
+static func engage_pursuit(view, wing: TUnit, target: TUnit, delta: float) -> void:
+	var dir := 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+	steer_toward(view, wing, pursuit_aim_point(view, wing, target, dir), delta)
+
+
+# Kite engagement: hold around `kite_range` from the target. If we're closer
+# than `break_dist`, break perpendicular at full speed to extend back out
+# before re-engaging. Outside `kite_range × 1.1`, close to range. Within the
+# kite ring, drift parallel to the target so the fore arc stays on it.
+static func engage_kite(view, wing: TUnit, target: TUnit, profile: Dictionary, delta: float) -> void:
+	var kite_r: float   = float(profile.get("kite_range", 600.0))
+	var break_r: float  = float(profile.get("break_dist", kite_r * 0.55))
+	var to_target: Vector2 = target.position - wing.position
+	var d: float = to_target.length()
+	if d < 0.5:
+		engage_pursuit(view, wing, target, delta)
+		return
+	var dir: float = 1.0 if (absi(wing.wing_idx) % 2 == 0) else -1.0
+	if d < break_r:
+		# Too close — break perpendicular to extend out, no firing geometry.
+		var perp: Vector2 = Vector2(-to_target.y, to_target.x) / d
+		var dest: Vector2 = wing.position + perp * dir * 240.0 - (to_target / d) * 220.0
+		steer_toward(view, wing, dest, delta)
+		return
+	if d > kite_r * 1.1:
+		# Too far — close on the lead aim point at full speed.
+		var lead_t: float = clampf(d / 600.0, 0.0, 0.4)
+		var aim: Vector2 = target.position + target.velocity * lead_t
+		steer_toward(view, wing, aim, delta)
+		return
+	# In the kite ring — orbit slowly so the fore arc stays on the target.
+	var perp: Vector2 = Vector2(-to_target.y, to_target.x) / d
+	var orbit_pt: Vector2 = target.position - (to_target / d) * kite_r + perp * dir * 40.0
+	steer_toward(view, wing, orbit_pt, delta)
+
+
+# Compute a pursuit aim point: target's predicted position plus a perpendicular
+# offset that grows as the attacker closes in, so the attacker arcs past
+# instead of ramming. `side` is +1 / -1 — flights alternate so they don't stack.
+static func pursuit_aim_point(view, attacker: TUnit, target: TUnit, side: float) -> Vector2:
+	var to_target := target.position - attacker.position
+	var d := to_target.length()
+	# Lead by where the target will be when our shots get there. Cheap linear
+	# predictor — fine for slow capitals and other small craft.
+	var lead_t := clampf(d / 600.0, 0.0, 0.4)
+	var aim := target.position + target.velocity * lead_t
+	if d < 0.5:
+		return aim
+	# Offset shrinks at long range (max time-on-target through the fore cone)
+	# and grows close in so the attacker breaks past rather than colliding.
+	var offset_dist := clampf(70.0 - d * 0.35, 14.0, 55.0)
+	var perp := Vector2(-to_target.y, to_target.x) / d
+	return aim + perp * offset_dist * side

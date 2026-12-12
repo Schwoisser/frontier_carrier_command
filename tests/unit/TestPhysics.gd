@@ -19,6 +19,7 @@ extends "res://tests/TestBase.gd"
 
 const TV = preload("res://scripts/ui/TacticalView.gd")
 const TacticalScene = preload("res://scenes/TacticalView.tscn")
+const WingCombat = preload("res://scripts/sim/WingCombat.gd")
 
 const SEED: int = 0x5EED_9871
 const SECTORS: int = 18
@@ -57,6 +58,8 @@ func run() -> void:
 	_test_hazard_pushback_skips_stationary_and_small_craft(v)
 	_test_wing_stats_table_integrity()
 	_test_enemy_stats_table_integrity()
+	_test_forwarders_reach_the_module(v)
+	_test_pursuit_aim_point_geometry(v)
 
 	_unmount(v)
 	GameManager.new_campaign(SECTORS, SEED)
@@ -303,3 +306,55 @@ func _test_enemy_stats_table_integrity() -> void:
 		float(TV.ENEMY_STATS["cruiser"][W_SPEED]) < float(TV.ENEMY_STATS["destroyer"][W_SPEED]))
 	ok("a destroyer is slower than a frigate",
 		float(TV.ENEMY_STATS["destroyer"][W_SPEED]) < float(TV.ENEMY_STATS["frigate"][W_SPEED]))
+
+
+# ---------------------------------------------------------------------------
+# The integrator now lives in scripts/sim/WingCombat.gd (RefactorPlan Phase 4
+# step 8); TacticalView keeps _steer_toward / _rotate_toward as forwarders so
+# the ~40 call sites in the sim — and every assertion above — are unchanged.
+# These two pin that the forwarder and the module really are the same code.
+# ---------------------------------------------------------------------------
+
+func _test_forwarders_reach_the_module(v: Node) -> void:
+	approx("_rotate_toward forwards to WingCombat.rotate_toward",
+		v._rotate_toward(0.0, 0.9 * PI, 0.2),
+		WingCombat.rotate_toward(v, 0.0, 0.9 * PI, 0.2), 0.0)
+
+	# Same unit state, same destination, same delta, through both entry points.
+	var a = _mover(100.0, 200.0, 2.0)
+	var b = _mover(100.0, 200.0, 2.0)
+	for _i in 5:
+		v._steer_toward(a, Vector2(900.0, 700.0), 0.1)
+		WingCombat.steer_toward(v, b, Vector2(900.0, 700.0), 0.1)
+	approx("_steer_toward forwards bit-for-bit (x)", a.position.x, b.position.x, 0.0)
+	approx("_steer_toward forwards bit-for-bit (y)", a.position.y, b.position.y, 0.0)
+	approx("…and leaves the same heading", a.facing, b.facing, 0.0)
+
+
+# _pursuit_aim_point had no coverage at all before the step-8 move. Pinned
+# against a stationary target so the lead term drops out and only the
+# perpendicular break-off geometry is left.
+func _test_pursuit_aim_point_geometry(v: Node) -> void:
+	var attacker = _mover(100.0, 200.0, 2.0)
+	var target = _mover(0.0, 0.0, 0.0)
+	target.position = Vector2(1000.0, 0.0)
+
+	# d = 1000 → offset_dist = clampf(70 - 350, 14, 55) = 14, the long-range
+	# floor; perp of (+x) is (+y), and `side` flips which way the pass breaks.
+	var right: Vector2 = v._pursuit_aim_point(attacker, target,  1.0)
+	var left:  Vector2 = v._pursuit_aim_point(attacker, target, -1.0)
+	approx("a stationary target contributes no lead", right.x, 1000.0)
+	approx("the long-range offset bottoms out at 14 px", right.y, 14.0)
+	approx("…and mirrors for the other flight parity", left.y, -14.0)
+
+	# Close in the offset grows to the 55 px ceiling so the attacker arcs past
+	# instead of ramming: clampf(70 - 40 * 0.35, 14, 55) = 55.
+	target.position = Vector2(40.0, 0.0)
+	var close_in: Vector2 = v._pursuit_aim_point(attacker, target, 1.0)
+	approx("close in, the offset hits the 55 px ceiling", close_in.y, 55.0)
+
+	# Inside the 0.5 px window the offset is skipped entirely.
+	target.position = attacker.position
+	var on_top: Vector2 = v._pursuit_aim_point(attacker, target, 1.0)
+	approx("on top of the target the aim point is the target",
+		on_top.distance_to(attacker.position), 0.0)
