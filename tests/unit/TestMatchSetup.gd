@@ -7,6 +7,7 @@ extends "res://tests/TestBase.gd"
 # the factions it carries into the registry and the war state (specs/factions.md §3).
 
 const MatchSetup = preload("res://scripts/ui/MatchSetup.gd")
+const MatchBoot = preload("res://scripts/net/MatchBoot.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
 
 const SEED := 12345
@@ -26,6 +27,8 @@ func run() -> void:
 	_test_setup_random_enemy_faction()
 	_test_seats_without_faction_are_federation()
 	_test_seat_builders_agree_where_they_overlap()
+	_test_one_seat_builder()
+	_test_reserved_bot_id_window()
 	WarStateManager.side_factions = [Factions.DEFAULT, Factions.DEFAULT]
 
 
@@ -215,15 +218,15 @@ func _test_seats_without_faction_are_federation() -> void:
 	gm.free()
 
 
-# ── The two seat builders (pins RefactorPlan 5.5) ───────────────────────────
+# ── The two seat ENTRY POINTS (RefactorPlan 5.5) ────────────────────────────
 #
-# There are two build_seats: MatchSetup's (single-player setup screen) and
-# MatchBoot's, re-exported as NetManager.build_seats (the MP lobby). Unifying
-# them is a later step; this characterizes TODAY'S behaviour so the unification
-# has something to be checked against. Both mint bot ids the SAME way —
-# BOT_PEER_BASE + a running index that starts at 0 and numbers side 0 before
-# side 1 — and for the case both can express they produce byte-identical seats.
-# Everything that differs is listed below; nothing else does.
+# There are two named build_seats — MatchSetup's (single-player setup screen)
+# and MatchBoot's, re-exported as NetManager.build_seats (the MP lobby) — but
+# since 5.5 only ONE implementation behind them: MatchBoot.seats_for, which
+# mints every seat and numbers every bot. `_test_one_seat_builder` below pins
+# that. This function stays as the characterization it always was: the four
+# things the two entry points genuinely disagree about, each now expressed as
+# an ARGUMENT to the shared builder rather than as a divergent code path.
 func _test_seat_builders_agree_where_they_overlap() -> void:
 	var cat: int = Factions.Id.CAVE_CATS
 	var lyc: int = Factions.Id.LYCEUM
@@ -277,3 +280,128 @@ func _test_seat_builders_agree_where_they_overlap() -> void:
 		[int(MatchSetup.build_seats(0, 1, cat, Factions.RANDOM, SEED)[1]["faction"])],
 		[int(NetManager.build_seats(roster, "4v4", 1, SEED,
 			Factions.RANDOM)[2]["faction"])])
+
+
+# ── One seat builder (RefactorPlan 5.5) ─────────────────────────────────────
+#
+# After the unification there is a single implementation — MatchBoot.seats_for
+# — and the two entry points differ only in what they feed it. So agreement is
+# no longer confined to "the one case both can express": it holds across the
+# whole bot-count / faction space, CO-OP INCLUDED. Co-op was the dangerous one,
+# because the lobby's co-op path used to skip side 0's fill with a `continue`
+# and so put BOT_PEER_BASE + 0 on side 1. That skip is now simply fill[0] == 0,
+# which is also what the setup screen produces with friendly_bots == 0 — so the
+# two are asserted to be the SAME ARRAY, not merely similar.
+func _test_one_seat_builder() -> void:
+	var cat: int = Factions.Id.CAVE_CATS
+	var lyc: int = Factions.Id.LYCEUM
+
+	# (a) Equal fill per side, every player faction, explicit enemy and RANDOM.
+	# 4v4 with one human on side 0 caps at [3, 4], so bot counts up to 3 are a
+	# fill the lobby and the setup screen both express.
+	for player: int in Factions.COUNT:
+		for enemy: int in [Factions.RANDOM, cat, lyc]:
+			var roster: Array = [{"peer_id": 0, "team": 0, "name": "COMMANDER",
+				"faction": player}]
+			for bots: int in 4:
+				var label := "%s vs %s / %d bots a side" % [
+					Factions.tag(player), str(enemy), bots]
+				eq("4v4 %s: both entry points, one array" % label,
+					MatchSetup.build_seats(bots, bots, player, enemy, SEED),
+					NetManager.build_seats(roster, "4v4", bots, SEED, enemy))
+
+	# (b) CO-OP. The lobby's co-op seats humans on side 0 and the whole bot fill
+	# on side 1; the setup screen reaches the identical array with 0 friendly
+	# bots. Same seats, same bot ids, same sides — bot index 0 on side 1 in both.
+	var solo: Array = [{"peer_id": 0, "team": 0, "name": "COMMANDER", "faction": cat}]
+	for bots: int in [1, 2, 4]:
+		var coop: Array = NetManager.build_seats(solo, "coop", bots, SEED, lyc)
+		eq("coop %d bots: the setup screen's zero-friendly-fill is the same array" % bots,
+			MatchSetup.build_seats(0, bots, cat, lyc, SEED), coop)
+		eq("coop %d bots: BOT_PEER_BASE + 0 is still on side 1" % bots,
+			[int(coop[1]["peer_id"]), int(coop[1]["side"])],
+			[NetManager.BOT_PEER_BASE, 1])
+
+	# (c) build_seats IS seats_for composed with the mode's fill rule — the one
+	# property that makes the lobby a caller of the shared builder rather than a
+	# second implementation of it. Three roster shapes: one human, two humans
+	# split, two humans stacked on side 0 (the side-with-no-human case).
+	var rosters: Array = [
+		solo,
+		[{"peer_id": 11, "team": 0, "name": "HOST", "faction": cat},
+			{"peer_id": 22, "team": 1, "name": "JOINER", "faction": lyc}],
+		[{"peer_id": 11, "team": 0, "name": "HOST", "faction": cat},
+			{"peer_id": 22, "team": 0, "name": "WINGMAN", "faction": lyc}],
+	]
+	for ri: int in rosters.size():
+		var roster: Array = rosters[ri]
+		for mode: String in ["1v1", "2v2", "4v4", "coop"]:
+			for bots: int in [0, 1, 3, 9]:
+				for ai: int in [Factions.RANDOM, Factions.Id.LITANY]:
+					var fill: Array[int] = MatchBoot.bot_fill_for_mode(roster, mode, bots)
+					eq("roster %d / %s / %d bots / ai %d: seats_for + the fill rule"
+						% [ri, mode, bots, ai],
+						MatchBoot.build_seats(roster, mode, bots, SEED, ai),
+						MatchBoot.seats_for(roster, fill, SEED, ai))
+
+	# (d) The fill rule itself: the mode cap minus the humans already seated,
+	# never below zero, and co-op's side 0 left empty on purpose.
+	eq("1v1, one human on side 0: the single bot fills the other side",
+		MatchBoot.bot_fill_for_mode(solo, "1v1", 3), [0, 1])
+	eq("4v4, one human on side 0: 3 left there, 4 opposite",
+		MatchBoot.bot_fill_for_mode(solo, "4v4", 9), [3, 4])
+	eq("2v2, humans a side: one slot each",
+		MatchBoot.bot_fill_for_mode(rosters[1], "2v2", 5), [1, 1])
+	eq("2v2, both humans on side 0: side 0 is full, side 1 is empty",
+		MatchBoot.bot_fill_for_mode(rosters[2], "2v2", 5), [0, 2])
+	eq("coop never fills side 0", MatchBoot.bot_fill_for_mode(solo, "coop", 4), [0, 4])
+	eq("a negative ask seats nothing", MatchBoot.bot_fill_for_mode(solo, "4v4", -2), [0, 0])
+
+	# (e) The setup screen's literal, ASYMMETRIC fill — a shape no mode can
+	# express — still numbers side 0's bots first off the one running counter.
+	var lop: Array = MatchSetup.build_seats(1, 3, cat, lyc, SEED)
+	eq("1 friendly + 3 enemy bots: five seats", lop.size(), 5)
+	eq("...numbered side 0 first off one counter",
+		[int(lop[1]["peer_id"]), int(lop[1]["side"]), int(lop[2]["peer_id"]),
+			int(lop[2]["side"]), int(lop[4]["peer_id"]), int(lop[4]["side"])],
+		[NetManager.BOT_PEER_BASE, 0, NetManager.BOT_PEER_BASE + 1, 1,
+			NetManager.BOT_PEER_BASE + 3, 1])
+	eq("...and the names follow that same index",
+		[String(lop[1]["name"]), String(lop[4]["name"])], ["BOT 1", "BOT 4"])
+
+
+# The bot-id window is reserved, and the host defends it: an ENet client picks
+# its OWN id (a 31-bit draw that avoids only 0 and 1), so one can in principle
+# land on a bot seat. Vanishingly unlikely, cheap to refuse — but the refusal
+# itself is in NetManager._on_peer_connected, which only a real ENet connection
+# reaches, so what is testable here is the predicate's boundaries.
+func _test_reserved_bot_id_window() -> void:
+	var base: int = NetManager.BOT_PEER_BASE
+	var span: int = NetManager.BOT_PEER_SPAN
+	ok("the span covers both sides at full capacity",
+		span >= 2 * NetManager.MAX_CLIENTS)
+	ok("the base is reserved", NetManager.is_reserved_peer_id(base))
+	ok("the last bot id is reserved", NetManager.is_reserved_peer_id(base + span - 1))
+	ok("one below the base is not", not NetManager.is_reserved_peer_id(base - 1))
+	ok("one past the span is not", not NetManager.is_reserved_peer_id(base + span))
+	ok("the host peer is not", not NetManager.is_reserved_peer_id(1))
+	ok("the single-player local commander is not", not NetManager.is_reserved_peer_id(0))
+	# Every bot id a lobby asking for the maximum fill can mint sits inside the
+	# window, and no human seat does — which is what makes the window's one
+	# comparison a sufficient test for "this peer would collide with a bot".
+	var lobby_roster: Array = [
+		{"peer_id": 1, "team": 0, "name": "HOST"},
+		{"peer_id": 1234567890, "team": 1, "name": "JOINER"}]
+	var reserved_ok := true
+	var bots_seen := 0
+	for mode: String in ["4v4", "coop"]:
+		for seat: Dictionary in NetManager.build_seats(lobby_roster, mode,
+				NetManager.MAX_CLIENTS, SEED):
+			var reserved: bool = NetManager.is_reserved_peer_id(int(seat["peer_id"]))
+			if bool(seat["is_bot"]):
+				bots_seen += 1
+				reserved_ok = reserved_ok and reserved
+			else:
+				reserved_ok = reserved_ok and not reserved
+	ok("every bot seat lands in the window, no human seat does", reserved_ok)
+	ok("...over a fill that actually mints bots", bots_seen >= NetManager.MAX_CLIENTS)

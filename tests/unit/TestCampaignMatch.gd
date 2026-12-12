@@ -273,6 +273,14 @@ func _test_matchboot_is_the_one_implementation() -> void:
 						NetManager.build_seats(roster, mode, bots, SEED, ai), direct)
 					eq("%s: same inputs, same seats" % label,
 						MatchBoot.build_seats(roster, mode, bots, SEED, ai), direct)
+					# ...and build_seats is not an implementation at all: it is
+					# the shared seat builder composed with the mode's fill rule
+					# (RefactorPlan 5.5). The single-player setup screen calls
+					# the same seats_for with a literal fill.
+					eq("%s: seats_for + bot_fill_for_mode" % label,
+						MatchBoot.seats_for(roster,
+							MatchBoot.bot_fill_for_mode(roster, mode, bots),
+							SEED, ai), direct)
 					eq("%s: side factions delegate" % label,
 						NetManager.side_factions_of(roster, SEED, ai),
 						MatchBoot.side_factions_of(roster, SEED, ai))

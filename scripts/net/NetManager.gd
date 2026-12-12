@@ -63,6 +63,7 @@ const KIND_CAMPAIGN = MatchBoot.KIND_CAMPAIGN
 const KIND_SKIRMISH = MatchBoot.KIND_SKIRMISH
 const MATCH_KINDS = MatchBoot.MATCH_KINDS
 const BOT_PEER_BASE = MatchBoot.BOT_PEER_BASE
+const BOT_PEER_SPAN = MatchBoot.BOT_PEER_SPAN
 
 # ── State ─────────────────────────────────────────────────────────────────────
 var local_peer_id: int = 0      # multiplayer.get_unique_id() once connected; 0 single-player
@@ -293,6 +294,18 @@ func leave() -> void:
 
 func _on_peer_connected(id: int) -> void:
 	if not _is_host:
+		return
+	# The bot-commander id window is RESERVED (MatchBoot.is_reserved_peer_id),
+	# and an ENet client draws its OWN id rather than being handed one by the
+	# server — so a joiner can in principle land inside it and collide with a
+	# bot seat, which would give two commanders one registry key. Refuse the
+	# connection; the peer reconnects with a fresh draw. ~16 ids out of 2^31,
+	# so this branch is not expected to ever run in practice.
+	if MatchBoot.is_reserved_peer_id(id):
+		push_warning("[NetManager] peer %d falls in the reserved bot-id window — refusing" % id)
+		var enet := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+		if enet != null:
+			enet.disconnect_peer(id)
 		return
 	# A client joined — register it (team assigned provisionally; finalized at
 	# start_match) and push the updated roster to everyone.
@@ -565,6 +578,13 @@ func boot_match_state(seed: int, roster: Array) -> void:
 static func build_seats(roster: Array, mode: String, bots: int,
 		seed_val: int = 0, ai_choice: int = Factions.RANDOM) -> Array:
 	return MatchBoot.build_seats(roster, mode, bots, seed_val, ai_choice)
+
+
+# True for a peer id inside the reserved bot-commander window. Re-exported
+# because the lobby and the suites reach for the match shape through this
+# autoload; the rule (and why the window needs defending) lives in MatchBoot.
+static func is_reserved_peer_id(peer_id: int) -> bool:
+	return MatchBoot.is_reserved_peer_id(peer_id)
 
 
 static func side_factions_of(roster: Array, seed_val: int,

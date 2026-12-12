@@ -57,10 +57,31 @@ const KIND_CAMPAIGN := "campaign"
 const KIND_SKIRMISH := "skirmish"
 const MATCH_KINDS := [KIND_CAMPAIGN, KIND_SKIRMISH]
 
-# Bot commanders carry virtual peer ids BOT_PEER_BASE + index — far above any
-# ENet id range — so every client mints the same ids from the same seat list.
-# MatchSetup (single-player multi-commander setup) shares the range.
+# Bot commanders carry virtual peer ids BOT_PEER_BASE + index, so every client
+# mints the same ids from the same seat list. MatchSetup (single-player
+# multi-commander setup) shares the range — both go through `seats_for`.
 const BOT_PEER_BASE := 1_000_000
+
+# How many ids above BOT_PEER_BASE the bot fill can ever claim: every mode caps
+# its per-side fill at MAX_CLIENTS and there are two sides. The whole window is
+# RESERVED — see is_reserved_peer_id.
+const BOT_PEER_SPAN := 2 * MAX_CLIENTS
+
+
+# True for a peer id inside the reserved bot-commander window.
+#
+# The window is only genuinely reserved if no HUMAN peer can land in it, and an
+# ENet client id is not handed out by the server: the connecting peer draws its
+# own with Godot's `MultiplayerPeer.generate_unique_id()`, which (to the best of
+# our knowledge — NOT verified against engine source here) is a 31-bit hash
+# excluding only 0 and 1, i.e. roughly uniform over [2, 2^31). Nothing in that
+# draw avoids [BOT_PEER_BASE, BOT_PEER_BASE + BOT_PEER_SPAN), so a client COULD
+# in principle collide with a bot seat — two commanders sharing one registry
+# key, which is a broken match rather than a desync. Odds are ~16 / 2^31 per
+# joiner, but the host's check is one comparison: NetManager._on_peer_connected
+# refuses such a peer and it reconnects with a fresh draw.
+static func is_reserved_peer_id(peer_id: int) -> bool:
+	return peer_id >= BOT_PEER_BASE and peer_id < BOT_PEER_BASE + BOT_PEER_SPAN
 
 
 # ── Roster reads ─────────────────────────────────────────────────────────────
@@ -126,23 +147,34 @@ static func assign_teams(roster: Array, mode: String) -> void:
 
 # ── Seats ────────────────────────────────────────────────────────────────────
 
-# Build the campaign seat list from the finalized roster. Humans come first in
-# roster (join) order on their finalized team; bot seats follow with virtual ids
-# BOT_PEER_BASE + running index, filling side 0 then side 1. Coop keeps side 0
-# humans-only (the bots are the enemy); two-team modes cap the fill at the mode's
-# per_team capacity. The host builds this once and ships it verbatim, so clients
-# never re-derive it. Pure on its inputs so tests can call it directly.
+# THE seat builder (RefactorPlan 5.5). Every entry path that mints commander
+# seats comes through here — the MP lobby via `build_seats` below, the
+# single-player setup screen via `MatchSetup.build_seats` — so the seat shape,
+# the seat ORDER and the bot-id numbering have exactly one definition. What the
+# two paths disagree about is expressed as ARGUMENTS, never as a second copy:
+#
+#   roster   the finalized human roster. EVERY entry is seated, in roster
+#            order, under its own peer_id / name / faction, on its own `team`.
+#            The lobby passes its whole synced roster; the setup screen passes
+#            the one local commander.
+#   fill     [side 0 bots, side 1 bots] — LITERAL counts. The CALLER owns the
+#            capping rule (the lobby's is `bot_fill_for_mode`). A side with 0
+#            mints nothing at all, and that is what keeps co-op's
+#            BOT_PEER_BASE + 0 on side 1: co-op is simply fill[0] == 0.
+#   seed_val / ai_choice   handed to side_factions_of for the per-side faction.
+#
+# Bot seats follow the humans with virtual ids BOT_PEER_BASE + a SINGLE running
+# index that numbers side 0's bots before side 1's; a bot's name is
+# "BOT <index + 1>" and its faction its side's. The host builds this once and
+# ships it verbatim, so clients never re-derive it. Pure on its inputs.
 #
 # Factions: a human seat carries its roster entry's faction; a bot seat carries
 # its side's faction from side_factions_of (the side's first human's, else
-# `ai_choice`, the host's ai_side_faction, resolved against `seed_val`, the
-# match seed).
-static func build_seats(roster: Array, mode: String, bots: int,
-		seed_val: int = 0, ai_choice: int = Factions.RANDOM) -> Array:
+# `ai_choice` — the host's ai_side_faction, or the setup screen's enemy pick —
+# resolved against `seed_val`).
+static func seats_for(roster: Array, fill: Array, seed_val: int = 0,
+		ai_choice: int = Factions.RANDOM) -> Array:
 	var out: Array = []
-	var cfg: Dictionary = MODE_TEAMS.get(mode, MODE_TEAMS["1v1"])
-	var per_team: int = int(cfg["per_team"])
-	var human_on_team := {0: 0, 1: 0}
 	var side_f: Array[int] = side_factions_of(roster, seed_val, ai_choice)
 	for p: Dictionary in roster:
 		var team: int = clampi(int(p["team"]), 0, 1)
@@ -154,25 +186,52 @@ static func build_seats(roster: Array, mode: String, bots: int,
 			"name": String(p["name"]),
 			"faction": entry_faction(p),
 		})
-		human_on_team[team] = int(human_on_team[team]) + 1
 	var bot_idx := 0
-	for team: int in [0, 1]:
-		if mode == "coop" and team == 0:
-			continue
-		var want: int = bots
-		if mode != "coop":
-			want = mini(bots, per_team - int(human_on_team[team]))
+	for side: int in [0, 1]:
+		var want: int = int(fill[side]) if fill.size() > side else 0
 		for _i in maxi(0, want):
 			out.append({
 				"peer_id": BOT_PEER_BASE + bot_idx,
-				"side": team,
-				"team": team,
+				"side": side,
+				"team": side,
 				"is_bot": true,
 				"name": "BOT %d" % (bot_idx + 1),
-				"faction": side_f[team],
+				"faction": side_f[side],
 			})
 			bot_idx += 1
 	return out
+
+
+# The LOBBY's fill rule: top each side up to `bots` bot commanders, capped at
+# the mode's per-side capacity minus the humans already seated there. Co-op is
+# the exception — every human shares side 0 and the bots ARE the enemy, so side
+# 0 gets no fill at all (which is what puts bot index 0 on side 1) and side 1
+# takes `bots` with only MODE_TEAMS' own MAX_CLIENTS capacity above it.
+#
+# Separate from seats_for because it is the one rule the single-player setup
+# screen does NOT share: that screen has no mode, and seats the per-side counts
+# the player dialled in literally.
+static func bot_fill_for_mode(roster: Array, mode: String, bots: int) -> Array[int]:
+	var out: Array[int] = [0, 0]
+	if mode == "coop":
+		out[1] = maxi(0, bots)
+		return out
+	var humans: Array[int] = [0, 0]
+	for p: Dictionary in roster:
+		humans[clampi(int(p["team"]), 0, 1)] += 1
+	var cfg: Dictionary = MODE_TEAMS.get(mode, MODE_TEAMS["1v1"])
+	var per_team: int = int(cfg["per_team"])
+	for side: int in [0, 1]:
+		out[side] = maxi(0, mini(bots, per_team - humans[side]))
+	return out
+
+
+# Build the campaign seat list for a MATCH: the finalized lobby roster plus the
+# mode's bot fill. Humans first in roster (join) order, then the fill.
+static func build_seats(roster: Array, mode: String, bots: int,
+		seed_val: int = 0, ai_choice: int = Factions.RANDOM) -> Array:
+	return seats_for(roster, bot_fill_for_mode(roster, mode, bots), seed_val,
+		ai_choice)
 
 
 # The faction of each side, [side 0, side 1], for everything on that side no
