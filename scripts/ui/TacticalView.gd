@@ -12956,19 +12956,48 @@ func _notification(what: int) -> void:
 
 
 # Deterministic hash over the canonical sim state, exchanged every
-# STATE_HASH_INTERVAL ticks to catch desync. Folds, for every unit SORTED by id:
-# id, team, quantized position (rounded px), quantized hull (×1000), quantized
-# facing, plus the current _sim_tick; then the projectile-id counter and every
-# projectile in list order (pid, kind, target, rounded position). Excludes purely-cosmetic / per-client fields
-# (velocity, fog sets, render transients). Cheap rolling fold via SimRandom.mix.
-# All clients running the identical sim must produce the identical value. (Agent
-# #2 hook.)
+# STATE_HASH_INTERVAL ticks to catch desync. Folds the sim clocks (_sim_tick,
+# quantized _mission_time, the unit-id counter), then for every unit SORTED by
+# id: identity (id, team), pose (rounded position, hull ×1000, facing ×1000),
+# the in-system-jump channel, craft_idx, the ORDER/TARGET/DOCK state machine,
+# ordnance counters, a per-hardpoint reload summary, ability charges and
+# ability windows; then the projectile-id counter and every projectile in list
+# order (pid, kind, target, rounded position).
+#
+# The selection rule — the thing to keep in mind when adding a field here:
+#   • Fold state that gates a DISCRETE FUTURE EVENT (a relaunch, a salvo, a
+#     wave spawn, a target switch). Those diverge silently; the mismatch only
+#     reaches position/hull hundreds of ticks later, where it no longer points
+#     at the cause.
+#   • Don't bother folding state that feeds CONTINUOUS MOTION (velocity,
+#     speed_mul, turn_rate, patrol_angle). Position already catches those on
+#     the next tick or two, at a fraction of the cost.
+#   • NEVER fold per-client state. Excluded for that reason: `stance_cursor`
+#     (the [V] round-robin cursor, advanced locally in _input, not by the
+#     STANCE_TOGGLE command), the lazy memos `capital_cached` /
+#     `bs_threat_cache_*` / `pcc_cache_*` (derived values whose fill TIMING is
+#     a caller-order detail, including any future render caller), `trail`,
+#     `focus_pulse_until` (a one-frame render tell) and `dock_total` (read only
+#     by the rearm progress bar). Folding any of those turns a correct match
+#     into a reported desync — the one mistake here that is actively harmful.
+# Spawn-time constants (unit_type, wing_idx, roster_idx, owner_peer_id, perks,
+# max_* magazines, is_* role flags) are left out as well: they cannot drift
+# without the spawn itself having drifted, which the id/pose fold catches on
+# the same tick.
+#
+# Cheap rolling fold via SimRandom.mix. All clients running the identical sim
+# must produce the identical value. (Agent #2 hook.)
 func compute_state_hash() -> int:
 	var ids: Array = _units.keys()
 	ids.sort()
 	# Quantize facing to 1/1000 rad brackets so float jitter below sim relevance
 	# doesn't trip a false desync, mirroring the position/hull quantization.
-	var h: int = SimRand.mix([_sim_tick, ids.size()])
+	# _mission_time is folded because it is NOT derivable from _sim_tick (it
+	# restarts at 0 on sector arrival), and every `*_until > _mission_time` gate
+	# in the sim reads it; _next_id catches a spawn/despawn pair that leaves the
+	# surviving id set identical.
+	var h: int = SimRand.mix([
+		_sim_tick, int(round(_mission_time * 100.0)), _next_id, ids.size()])
 	for uid: int in ids:
 		var u: TUnit = _units[uid] as TUnit
 		if u == null:
@@ -12994,11 +13023,57 @@ func compute_state_hash() -> int:
 			# several ticks later as an unexplained position mismatch; hashed,
 			# the harness points at the tick it happened.
 			int(u.craft_idx),
+			# Order / target / AI branch. `order` picks the _move_friendly
+			# branch, `ai_state` the _move_enemy one, and the two target ids are
+			# what every weapon and steering decision keys off. A dropped
+			# SET_ORDER command or a target picked from a differently-ordered
+			# candidate list is invisible for as long as both choices happen to
+			# steer the same way.
+			int(u.order),
+			u.target_id,
+			u.strike_target_id,
+			u.ai_state.hash(),
+			# Dock / rearm. A docked craft is out of the sim entirely, and
+			# dock_timer decides the exact tick it comes back — a one-tick
+			# disagreement there puts a whole wing in a different place later.
+			# 1/100 s: a sim step is 1/30 s ≈ 3.3 brackets, so a real one-tick
+			# gap is unmistakable while identical arithmetic never straddles one.
+			1 if u.docked else 0,
+			int(round(u.dock_timer * 100.0)),
+			# Magazines. Already ints — no quantization needed. A client that
+			# thinks a bomber still has a torpedo keeps firing one that the
+			# others have spent.
+			u.missiles,
+			u.ammo,
+			u.torpedoes,
+			# Kill attribution feeds pilot XP at debrief, i.e. PERSISTENT
+			# campaign state that never shows up in any position.
+			u.kills,
+			_weapon_cd_fold(u),
+			_ability_charge_fold(u),
+			_ability_state_fold(u),
+			# Enemy carrier wave scheduling. The spawn itself changes ids.size()
+			# and so trips the hash anyway — folding the countdown moves the
+			# failure back to the tick the countdown diverged.
+			int(round(u.launch_cooldown * 100.0)),
 		])
 		# Faction and per-unit trait state. Folded only when there is any, so an
 		# all-Federation game adds no faction fold to the unit loop.
 		if u.faction != 0 or not u.fstate.is_empty():
 			h = SimRand.mix([h, u.faction, _fstate_hash(u.fstate)])
+		# Queued movement orders. Only the head waypoint steers this tick, so a
+		# divergent QUEUE stays invisible until the head is consumed — seconds
+		# later. Guarded: the units that carry no waypoint pay nothing.
+		if not u.waypoints.is_empty():
+			var wp0: Vector2 = u.waypoints[0]
+			h = SimRand.mix([
+				h, u.waypoints.size(), int(round(wp0.x)), int(round(wp0.y))])
+		# Per-wing stance toggles (AUTO-SALVO / AUTO-SIEGE / …). Set only by the
+		# STANCE_TOGGLE command, so a dropped one is real sim divergence that
+		# would otherwise only show the next time the gated ability declines to
+		# fire. Guarded — the dict is empty until the player toggles something.
+		if not u.stance.is_empty():
+			h = SimRand.mix([h, _fstate_hash(u.stance)])
 	# Projectiles in flight are sim state too: a missile, torpedo or bolt that
 	# disagrees between peers decides later damage. Folded in list order (the
 	# list is built and pruned identically on every peer), position rounded to
@@ -13015,6 +13090,77 @@ func compute_state_hash() -> int:
 			int(round(ppos.y)),
 		])
 	return h
+
+
+# Per-hardpoint reload state, summarised into ONE integer. A unit carries up to
+# ~8 hardpoints and compute_state_hash runs over every unit, so folding each
+# hardpoint as its own SimRand.mix part would triple the cost of the unit loop
+# for no extra signal — the sum below already changes whenever any single
+# cooldown does. Weighted by (slot + 1) so two hardpoints swapping cooldowns
+# cannot cancel out, and seeded with the hardpoint count so a missing slot shows.
+# Quantized to 1/100 s: a sim step is 1/30 s ≈ 3.3 brackets wide, so a genuine
+# one-tick disagreement spans several brackets while identical arithmetic on two
+# clients never lands on opposite sides of one.
+func _weapon_cd_fold(u: TUnit) -> int:
+	var ws: Array = u.weapons
+	var acc: int = ws.size()
+	for i in ws.size():
+		var w: Dictionary = ws[i]
+		acc += (i + 1) * int(round(float(w.get("cd", 0.0)) * 100.0))
+	return acc
+
+
+# One-shot ability charges packed into a single integer — nine counters, each
+# 0..3 in practice, 3 bits apiece (27 bits total, well inside a 64-bit int).
+# A charge one client has already spent is invisible in position and hull until
+# the ability next tries to fire, which can be a whole sortie later.
+func _ability_charge_fold(u: TUnit) -> int:
+	return (u.ping_charges & 7) \
+		| ((u.dive_charges & 7) << 3) \
+		| ((u.salvo_charges & 7) << 6) \
+		| ((u.flak_charges & 7) << 9) \
+		| ((u.splits_charges & 7) << 12) \
+		| ((u.cloak_charges & 7) << 15) \
+		| ((u.surge_charges & 7) << 18) \
+		| ((u.siege_charges & 7) << 21) \
+		| ((u.pd_bubble_charges & 7) << 24)
+
+
+# Ability WINDOWS and one-shot LATCHES packed into a single integer. Deliberately
+# folds "is it active right now", not the raw `*_until` stamps: the stamps are
+# floats that would each need their own quantized part (16+ extra mix calls per
+# unit), while the bit is exactly the thing the sim branches on — whether this
+# craft is cloaked, sieging, boosting, panicking or egressing this tick. The
+# latches (strike_*, phantom_veil_used, …) decide mission OUTCOME tiers and are
+# otherwise unobservable until the debrief.
+func _ability_state_fold(u: TUnit) -> int:
+	var t: float = _mission_time
+	var b: int = 0
+	if u.cloak_until > t:                b |= 1 << 0
+	if u.cloak_decloak_until > t:        b |= 1 << 1
+	if u.dive_until > t:                 b |= 1 << 2
+	if u.extend_until > t:               b |= 1 << 3
+	if u.splits_until > t:               b |= 1 << 4
+	if u.splits_cooldown_until > t:      b |= 1 << 5
+	if u.surge_until > t:                b |= 1 << 6
+	if u.siege_until > t:                b |= 1 << 7
+	if u.broadside_until > t:            b |= 1 << 8
+	if u.pd_bubble_until > t:            b |= 1 << 9
+	if u.panic_until > t:                b |= 1 << 10
+	if u.jump_out_until > t:             b |= 1 << 11
+	if u.lost_contact_until > t:         b |= 1 << 12
+	if u.formation_compress_until > t:   b |= 1 << 13
+	if u.bomber_egress_until > t:        b |= 1 << 14
+	if u.hf_dive_armed:                  b |= 1 << 15
+	if u.strike_runner:                  b |= 1 << 16
+	if u.strike_crippled:                b |= 1 << 17
+	if u.strike_armed_runner:            b |= 1 << 18
+	if u.strike_repair_armed:            b |= 1 << 19
+	if u.phantom_veil_used:              b |= 1 << 20
+	if u.jump_out_threshold_triggered:   b |= 1 << 21
+	if u.perk_veteran_crew_used:         b |= 1 << 22
+	if u.first_wave_fired:               b |= 1 << 23
+	return b | ((u.bomber_run_phase & 3) << 24)
 
 
 # Order-independent-by-construction fold of a unit's trait state: keys sorted,

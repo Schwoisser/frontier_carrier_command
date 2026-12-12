@@ -237,10 +237,16 @@ func _cannon_of(u) -> Dictionary:
 # makes this a mirror, and mirrors drift — so when a field is added to
 # compute_state_hash's unit loop it must be added here in the same commit, or
 # this test fails for the wrong reason. (It just did, for `craft_idx`.)
+#
+# The per-hardpoint / charge / ability-window summaries call back into the view's
+# own helpers rather than re-deriving the bit layouts here: the field LIST is
+# what this mirror is pinning, and three hand-copied bitmasks would drift without
+# telling us anything the list does not.
 func _legacy_hash(v: Node) -> int:
 	var ids: Array = v._units.keys()
 	ids.sort()
-	var h: int = SimRand.mix([v._sim_tick, ids.size()])
+	var h: int = SimRand.mix([
+		v._sim_tick, int(round(v._mission_time * 100.0)), v._next_id, ids.size()])
 	for uid: int in ids:
 		var u = v._units[uid]
 		h = SimRand.mix([
@@ -250,7 +256,21 @@ func _legacy_hash(v: Node) -> int:
 			int(round(u.insys_jump_remaining * 100.0)),
 			int(round(u.insys_jump_cooldown * 100.0)),
 			int(u.craft_idx),
+			int(u.order), u.target_id, u.strike_target_id, u.ai_state.hash(),
+			1 if u.docked else 0,
+			int(round(u.dock_timer * 100.0)),
+			u.missiles, u.ammo, u.torpedoes, u.kills,
+			v._weapon_cd_fold(u),
+			v._ability_charge_fold(u),
+			v._ability_state_fold(u),
+			int(round(u.launch_cooldown * 100.0)),
 		])
+		if not u.waypoints.is_empty():
+			var wp0: Vector2 = u.waypoints[0]
+			h = SimRand.mix([
+				h, u.waypoints.size(), int(round(wp0.x)), int(round(wp0.y))])
+		if not u.stance.is_empty():
+			h = SimRand.mix([h, v._fstate_hash(u.stance)])
 	h = SimRand.mix([h, v._proj_next_id, v._projectiles.size()])
 	for p: Dictionary in v._projectiles:
 		var ppos: Vector2 = p["pos"]

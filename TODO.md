@@ -9,8 +9,8 @@ each, humans + bots fill slots), now merged to `main`. Plan:
 
 A four-way read-only audit (2026-12-11) is consolidated in
 [RefactorPlan.md](RefactorPlan.md) — ranked, with the determinism tripwires and
-test gates per step. **Phase 1 (14 bugs) is done** — 2026-12-11, suite green.
-Phases 0 and 2-5 are unstarted; Phase 4 (splitting `TacticalView.gd`, 16,130
+test gates per step. **Phases 0 and 1 are done** — 2026-12-11/12, suite green,
+golden hash baseline recorded. Phases 2-5 are unstarted; Phase 4 (splitting `TacticalView.gd`, 16,130
 lines) is blocked on a golden per-tick state-hash fixture. `RosterSpawn` is
 deliberately deferred until the multi-commander campaign work below lands.
 
@@ -195,6 +195,21 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       for now.
 
 ## Known issues / cleanup
+
+- [ ] **`SCOUT_SAFE_DIST` no longer clears enemy sensors.** It is 520, and the enemy
+      frigate picket's detect range is now 620 (`ENEMY_STATS["frigate"][4]`), so a
+      scout holding "safe" standoff sits inside frigate sensors. The old fog test
+      passed only because it compared against a stale mirrored 460. Looks like a
+      balance regression from the detect-range retune — decide whether to raise
+      `SCOUT_SAFE_DIST` above 620 or accept that frigates out-range scout caution.
+      Found 2026-12-12 while de-mirroring `TestFogOfWar`.
+- [ ] **`stance_cursor` is per-client state on a sim object.** `TUnit.stance_cursor`
+      is advanced directly in `_input` (`TacticalView.gd:4061`), outside the
+      `STANCE_TOGGLE` command submitted on the line above. Correct today — the
+      command carries the resolved key, not the cursor — but a per-client field on
+      `TUnit` is the same shape as the draw-path writes fixed in `c03b85a`, and
+      nothing marks it as local. It is deliberately excluded from
+      `compute_state_hash`; folding it would report desyncs on a healthy match.
 
 - [ ] **The ESCORT / RECON dispatch gates sit on a dead path.** `88b4a22` fixed them
       (they re-seeded from a constant key and so were one coin flip per campaign

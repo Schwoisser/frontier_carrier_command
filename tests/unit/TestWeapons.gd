@@ -1,40 +1,32 @@
 extends "res://tests/TestBase.gd"
 
 # =============================================================================
-#  TestWeapons — covers the firing-arc / hardpoint / projectile rework in
-#  TacticalView.gd. Pure-logic mirrors (no Node2D), same pattern as
-#  TestOrdnance and TestNewFeatures.
+#  TestWeapons — the firing-arc / hardpoint / projectile rework, and the
+#  armory label tables.
 #
-#  What's covered:
-#    * _in_arc (cone test, wraparound, omni)
-#    * weapon dryness & ordnance drain
-#    * cooldown tick
-#    * damage roll with anti-capital / anti-fighter bias
-#    * missile homing simulation (hits a still target, misses a fast one)
-#    * a sanity check that the per-wing-type weapon coverage matches the
-#      WING_ORDNANCE table (a wing cannot have a weapon that drains a counter
-#      it doesn't carry)
-#    * the armory label tables: WING_SLOT_LABEL stays parallel to
-#      WING_SLOT_CLASS, and every faction hull's slot list resolves to a full
-#      set of labels (the "Slot N" placeholder bug)
+#  Rewritten for RefactorPlan 0.2. The arc, dryness, cooldown, damage-bias and
+#  projectile sections used to be hand-copies of TacticalView functions with
+#  retyped constants, and they had drifted: MISSILE_TTL was 1.8 against a live
+#  5.4, the WING_ORDNANCE copy was wrong in six of ten rows, the damage mirror
+#  still subtracted the defender's defense from the damage roll (defense gates
+#  HIT CHANCE now, not damage), the "torpedoes fly straight" model predates
+#  TORPEDO_TURN homing, and the capital-arc assumptions had the frigate's
+#  fore/aft turrets at 45° when the table says 30°.
+#
+#  Everything below now reads the live tables and calls the live functions on a
+#  mounted TacticalView: `_in_arc`, `_weapon_can_fire`, `_wing_is_dry`,
+#  `_roll_damage`, `_update_weapons` (cooldown tick), `_spawn_projectile` +
+#  `_advance_projectiles`.
 # =============================================================================
 
+const TV = preload("res://scripts/ui/TacticalView.gd")
+const TacticalScene = preload("res://scenes/TacticalView.tscn")
 const Weapons = preload("res://scripts/data/Weapons.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 
-const ARC_NARROW   := 0.21817   # 12.5°
-const ARC_MISSILE  := 0.30543   # 17.5°
-const ARC_QUARTER  := 0.52360   # 30°
-const ARC_BROAD    := 0.78540   # 45°
-const ARC_REAR     := 1.57080   # 90°
-const ARC_OMNI     := 3.15
-
-const DAMAGE_SCALE  := 0.10
-const MISSILE_SPEED := 380.0
-const MISSILE_TURN  := 3.0
-const MISSILE_TTL   := 1.8
-const MISSILE_HIT_R := 14.0
+const SEED: int = 0x5EED_7EA7
+const SECTORS: int = 18
 
 
 func _init() -> void:
@@ -42,19 +34,27 @@ func _init() -> void:
 
 
 func run() -> void:
-	_test_in_arc_basic()
-	_test_in_arc_wraparound()
-	_test_in_arc_omni()
-	_test_weapon_can_fire()
-	_test_cooldown_tick()
-	_test_damage_bias_capital()
-	_test_damage_bias_fighter()
-	_test_missile_homing_hit()
-	_test_missile_homing_miss_fast()
-	_test_torpedo_straight_flight()
-	_test_wing_dryness()
+	GameManager.new_campaign(SECTORS, SEED)
+	var v := _mount()
+
+	_test_in_arc_basic(v)
+	_test_in_arc_wraparound(v)
+	_test_in_arc_omni(v)
+	_test_weapon_can_fire(v)
+	_test_cooldown_tick(v)
+	_test_damage_bias_capital(v)
+	_test_damage_bias_fighter(v)
+	_test_damage_ignores_defender_defense(v)
+	_test_missile_homing_hit(v)
+	_test_missile_cannot_catch_a_faster_target(v)
+	_test_torpedo_tracks_but_flies_its_speed(v)
+	_test_wing_dryness(v)
 	_test_wing_ordnance_consistency()
-	_test_capital_blind_spot()
+	_test_capital_arc_coverage(v)
+
+	_unmount(v)
+	GameManager.new_campaign(SECTORS, SEED)
+
 	_test_slot_label_table_shape()
 	_test_slot_labels_per_faction()
 	_test_derived_slot_labels()
@@ -62,335 +62,391 @@ func run() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Mirror of _in_arc
+# Harness
 # ---------------------------------------------------------------------------
-func _in_arc(facing: float, from_pos: Vector2, target_pos: Vector2,
-		arc_center: float, arc_half: float) -> bool:
-	if arc_half >= PI:
-		return true
-	var diff := target_pos - from_pos
-	if diff.length_squared() < 0.001:
-		return true
-	var rel := wrapf(diff.angle() - facing - arc_center, -PI, PI)
-	return absf(rel) <= arc_half
+
+func _mount() -> Node:
+	var view: Node = TacticalScene.instantiate()
+	view.set_process(false)
+	(Engine.get_main_loop() as SceneTree).root.add_child(view)
+	return view
 
 
-func _test_in_arc_basic() -> void:
-	# Shooter facing right (0 rad), front cone 25° (half = 12.5°)
-	var s := Vector2(0, 0)
-	ok("dead ahead is in front cone",
-		_in_arc(0.0, s, Vector2(100, 0), 0.0, ARC_NARROW))
-	ok("10° off-axis still in 12.5° half-cone",
-		_in_arc(0.0, s, Vector2(100, 17.6), 0.0, ARC_NARROW))   # atan(17.6/100) ≈ 10°
-	ok("15° off-axis is OUT of 12.5° half-cone",
-		not _in_arc(0.0, s, Vector2(100, 26.8), 0.0, ARC_NARROW))   # ≈15°
-	# 25° front cone, target 90° to the side → out
-	ok("90° off-axis target is out of front cone",
-		not _in_arc(0.0, s, Vector2(0, 100), 0.0, ARC_NARROW))
-	# Rear turret (arc_center = PI, half = 90°): target dead aft is in
-	ok("dead-aft target hits rear turret",
-		_in_arc(0.0, s, Vector2(-100, 0), PI, ARC_REAR))
-	ok("dead-ahead target NOT in rear turret",
-		not _in_arc(0.0, s, Vector2(100, 0), PI, ARC_REAR))
+func _unmount(view: Node) -> void:
+	(Engine.get_main_loop() as SceneTree).root.remove_child(view)
+	view.free()
 
 
-func _test_in_arc_wraparound() -> void:
-	# Shooter facing PI (left). Target also to the left.
-	var s := Vector2(0, 0)
-	ok("facing PI, target left, wraparound holds",
-		_in_arc(PI, s, Vector2(-100, 0), 0.0, ARC_NARROW))
-	# Shooter facing PI/2 (down — +y in Godot screen space). Target at (0, 100)
-	# is along +y, so directly ahead.
-	ok("facing down, target below is dead ahead",
-		_in_arc(PI / 2.0, s, Vector2(0, 100), 0.0, ARC_NARROW))
-	# Same shooter, target above (-y) is directly behind
-	ok("facing down, target above is in rear arc",
-		_in_arc(PI / 2.0, s, Vector2(0, -100), PI, ARC_REAR))
+# Real TUnits, built bare so a test controls exactly what the function reads.
+func _craft(v: Node, id: int, team: int, type_key: String, pos: Vector2,
+		is_wing: bool = true):
+	var u = TV.TUnit.new()
+	u.id = id
+	u.team = team
+	u.is_wing = is_wing
+	u.unit_type = type_key
+	u.position = pos
+	u.hull = 1.0
+	u.defense = 0.0
+	v._units[u.id] = u
+	return u
 
 
-func _test_in_arc_omni() -> void:
-	var s := Vector2(0, 0)
-	# Omni turret hits any direction
+# Only `units` are in the sector, the spatial grids are empty, and nothing is
+# cloaked / hazardous — the controlled stage for a weapon test.
+func _stage(v: Node) -> void:
+	v._units.clear()
+	v._wing_index.clear()
+	v._projectiles.clear()
+	v._tracers.clear()
+	v._grid_t0.clear()
+	v._grid_t1.clear()
+	v._hazards = []
+	v._asteroid_hazards = []
+	v._pings = []
+	v._cloak_revealers = 0
+	v._mission_time = 0.0
+
+
+# ---------------------------------------------------------------------------
+# _in_arc — the real cone test
+# ---------------------------------------------------------------------------
+
+func _test_in_arc_basic(v: Node) -> void:
+	# Shooter facing right (0 rad), forward cannon cone (half = ARC_NARROW).
+	var s := Vector2.ZERO
+	ok("dead ahead is in the forward cone",
+		v._in_arc(0.0, s, Vector2(100.0, 0.0), 0.0, Weapons.ARC_NARROW))
+	ok("10° off-axis is still inside a 12.5° half-cone",
+		v._in_arc(0.0, s, Vector2(100.0, 17.6), 0.0, Weapons.ARC_NARROW))
+	ok("15° off-axis is outside it",
+		not v._in_arc(0.0, s, Vector2(100.0, 26.8), 0.0, Weapons.ARC_NARROW))
+	ok("90° off-axis is outside it",
+		not v._in_arc(0.0, s, Vector2(0.0, 100.0), 0.0, Weapons.ARC_NARROW))
+	# Rear turret (arc_center = PI, half = ARC_REAR): dead aft is in.
+	ok("dead aft hits the rear turret",
+		v._in_arc(0.0, s, Vector2(-100.0, 0.0), PI, Weapons.ARC_REAR))
+	ok("dead ahead does not",
+		not v._in_arc(0.0, s, Vector2(100.0, 0.0), PI, Weapons.ARC_REAR))
+	# A target on top of the shooter is always in arc (degenerate bearing).
+	ok("a zero-length bearing is treated as in arc",
+		v._in_arc(0.0, s, s, 0.0, Weapons.ARC_NARROW))
+
+
+func _test_in_arc_wraparound(v: Node) -> void:
+	var s := Vector2.ZERO
+	ok("facing PI, target left, the wraparound holds",
+		v._in_arc(PI, s, Vector2(-100.0, 0.0), 0.0, Weapons.ARC_NARROW))
+	# Facing PI/2 is "down" in Godot screen space.
+	ok("facing down, a target below is dead ahead",
+		v._in_arc(PI / 2.0, s, Vector2(0.0, 100.0), 0.0, Weapons.ARC_NARROW))
+	ok("facing down, a target above is in the rear arc",
+		v._in_arc(PI / 2.0, s, Vector2(0.0, -100.0), PI, Weapons.ARC_REAR))
+
+
+func _test_in_arc_omni(v: Node) -> void:
+	var s := Vector2.ZERO
+	ok("ARC_OMNI is at or past PI, which is what makes it omni",
+		Weapons.ARC_OMNI >= PI)
 	for ang in [0.0, PI / 4.0, PI / 2.0, PI, -PI / 2.0]:
 		var t := s + Vector2(cos(ang), sin(ang)) * 80.0
-		ok("omni hits at %.2f rad" % ang,
-			_in_arc(0.0, s, t, 0.0, ARC_OMNI))
+		ok("an omni turret bears at %.2f rad" % ang,
+			v._in_arc(0.0, s, t, 0.0, Weapons.ARC_OMNI))
 
 
 # ---------------------------------------------------------------------------
-# _weapon_can_fire mirror
+# Dryness / ordnance — real _weapon_can_fire and _wing_is_dry
 # ---------------------------------------------------------------------------
-func _weapon_can_fire(unit: Dictionary, w: Dictionary) -> bool:
-	match String(w.get("ordnance", "none")):
-		"ammo":    return int(unit.get("ammo", 0)) > 0
-		"missile": return int(unit.get("missiles", 0)) > 0
-		"torpedo": return int(unit.get("torpedoes", 0)) > 0
-		"none":    return true
-	return false
 
-
-func _test_weapon_can_fire() -> void:
-	var fighter := {"ammo": 20, "missiles": 8, "torpedoes": 0}
-	var bomber  := {"ammo": 0,  "missiles": 0, "torpedoes": 0}
-	var capital := {"ammo": 0,  "missiles": 0, "torpedoes": 0}
+func _test_weapon_can_fire(v: Node) -> void:
+	_stage(v)
+	var fighter = _craft(v, 1, 0, "FIGHTER", Vector2.ZERO)
+	fighter.ammo = 20; fighter.missiles = 8; fighter.torpedoes = 0
+	var empty = _craft(v, 2, 0, "BOMBER", Vector2.ZERO)
+	var capital = _craft(v, 3, 0, "FRIGATE", Vector2.ZERO)
 	var w_cannon  := {"ordnance": "ammo"}
 	var w_missile := {"ordnance": "missile"}
 	var w_torp    := {"ordnance": "torpedo"}
 	var w_capital := {"ordnance": "none"}
-	ok("fighter cannon can fire",  _weapon_can_fire(fighter, w_cannon))
-	ok("fighter missile can fire", _weapon_can_fire(fighter, w_missile))
-	ok("fighter torp dry",         not _weapon_can_fire(fighter, w_torp))
-	ok("dry bomber cannon",        not _weapon_can_fire(bomber, w_cannon))
-	ok("dry bomber missile",       not _weapon_can_fire(bomber, w_missile))
-	ok("dry bomber torp",          not _weapon_can_fire(bomber, w_torp))
-	ok("capital fires unlimited",  _weapon_can_fire(capital, w_capital))
+	ok("a stocked cannon can fire",  v._weapon_can_fire(fighter, w_cannon))
+	ok("a stocked missile can fire", v._weapon_can_fire(fighter, w_missile))
+	ok("a dry torpedo cannot",       not v._weapon_can_fire(fighter, w_torp))
+	ok("an empty bomber's cannon cannot",  not v._weapon_can_fire(empty, w_cannon))
+	ok("an empty bomber's missile cannot", not v._weapon_can_fire(empty, w_missile))
+	ok("an empty bomber's torpedo cannot", not v._weapon_can_fire(empty, w_torp))
+	ok("a capital gun draws no magazine",  v._weapon_can_fire(capital, w_capital))
 
 
-# ---------------------------------------------------------------------------
-# Cooldown tick mirror
-# ---------------------------------------------------------------------------
-func _tick_cd(w: Dictionary, delta: float) -> void:
-	if w["cd"] > 0.0:
-		w["cd"] = maxf(0.0, w["cd"] - delta)
+func _test_wing_dryness(v: Node) -> void:
+	_stage(v)
+	# Real hardpoints, real counters: a Heavy Fighter stays in the fight while
+	# ANY of its magazines holds something.
+	var hf = _craft(v, 1, 0, "HEAVY_FIGHTER", Vector2.ZERO)
+	v._populate_weapons(hf)
+	ok("the Heavy Fighter has hardpoints", not hf.weapons.is_empty())
+	hf.ammo = 24; hf.missiles = 10; hf.torpedoes = 1
+	ok("fully stocked: not dry", not v._wing_is_dry(hf))
+	hf.ammo = 0
+	ok("cannons empty, missiles left: not dry", not v._wing_is_dry(hf))
+	hf.missiles = 0; hf.torpedoes = 0; hf.ammo = 5
+	ok("missiles empty, cannons left: not dry", not v._wing_is_dry(hf))
+	hf.ammo = 0
+	ok("everything empty: dry", v._wing_is_dry(hf))
+
+	# A Shuttle has no weapons at all, so it is never dry (nothing to run out of).
+	var shuttle = _craft(v, 2, 0, "SHUTTLE", Vector2.ZERO)
+	v._populate_weapons(shuttle)
+	ok("the Shuttle carries no hardpoints", shuttle.weapons.is_empty())
+	ok("…and so is never dry", not v._wing_is_dry(shuttle))
+
+	# Capital wings fire on "none" ordnance — never dry either.
+	for key: String in ["FRIGATE", "DESTROYER", "CRUISER"]:
+		var cap = _craft(v, 10, 0, key, Vector2.ZERO)
+		v._populate_weapons(cap)
+		ok("a %s has hardpoints" % key, not cap.weapons.is_empty())
+		ok("…and is never dry" , not v._wing_is_dry(cap))
 
 
-func _test_cooldown_tick() -> void:
-	var w := {"cd": 0.45, "cd_max": 0.45}
-	_tick_cd(w, 0.1)
-	approx("cd 0.35 after 0.1 s", w["cd"], 0.35)
-	_tick_cd(w, 0.5)
-	approx("cd clamped at 0", w["cd"], 0.0)
-	# Past zero stays at zero
-	_tick_cd(w, 1.0)
-	approx("cd stays at 0", w["cd"], 0.0)
-
-
-# ---------------------------------------------------------------------------
-# Damage bias mirror — anti-capital and anti-fighter weighting
-# ---------------------------------------------------------------------------
-func _bias_for_target(w: Dictionary, target: Dictionary) -> float:
-	if target.get("capital", false):
-		return float(w.get("bias_capital", 1.0))
-	if target.get("fighter", false):
-		return float(w.get("bias_fighter", 1.0))
-	return 1.0
-
-
-func _roll_damage_seeded(seed_val: int, attacker_pow: float, w: Dictionary,
-		defender_def: float, defender: Dictionary) -> float:
-	seed(seed_val)
-	var dmul := float(w.get("damage_mul", 1.0))
-	var bias := _bias_for_target(w, defender)
-	var att := randf() * attacker_pow * dmul * bias
-	var def := randf() * defender_def
-	return maxf(0.0, att - def) * DAMAGE_SCALE
-
-
-func _test_damage_bias_capital() -> void:
-	# Bomber forward heavy cannon: bias_capital = 1.6, damage_mul 0.85
-	var w := {"damage_mul": 0.85, "bias_capital": 1.6, "bias_fighter": 1.0}
-	var capital := {"capital": true}
-	var fighter := {"fighter": true}
-	# Same seed — capital target takes more damage than fighter target.
-	# Use defender_def = 0 so the maxf(0, att - def) clamp can't mask the bias
-	# multiplier when both seeds happen to roll low.
-	var d_cap := _roll_damage_seeded(42, 1.30, w, 0.0, capital)
-	var d_ftr := _roll_damage_seeded(42, 1.30, w, 0.0, fighter)
-	ok("anti-capital cannon hurts cruiser more than fighter (same seed)",
-		d_cap > d_ftr)
-
-
-func _test_damage_bias_fighter() -> void:
-	# Bomber rear turret: bias_fighter = 1.5
-	var w := {"damage_mul": 0.35, "bias_capital": 1.0, "bias_fighter": 1.5}
-	var capital := {"capital": true}
-	var fighter := {"fighter": true}
-	var d_cap := _roll_damage_seeded(7, 1.30, w, 0.0, capital)
-	var d_ftr := _roll_damage_seeded(7, 1.30, w, 0.0, fighter)
-	ok("anti-fighter rear turret hurts fighter more than capital (same seed)",
-		d_ftr > d_cap)
-
-
-# ---------------------------------------------------------------------------
-# Missile homing simulation — moving point with a turn-rate cap
-# ---------------------------------------------------------------------------
-func _simulate_missile(start: Vector2, vel0: Vector2,
-		target_path: Callable, ttl: float, dt: float) -> Dictionary:
-	var pos := start
-	var vel := vel0
-	var t := 0.0
-	while t < ttl:
-		var tgt: Vector2 = target_path.call(t)
-		var desired := (tgt - pos).normalized() * vel.length()
-		var d_a := wrapf(desired.angle() - vel.angle(), -PI, PI)
-		var max_step := MISSILE_TURN * dt
-		var step := clampf(d_a, -max_step, max_step)
-		vel = vel.rotated(step)
-		pos += vel * dt
-		t += dt
-		if pos.distance_to(tgt) <= MISSILE_HIT_R:
-			return {"hit": true, "t": t, "pos": pos}
-	return {"hit": false, "t": t, "pos": pos}
-
-
-func _test_missile_homing_hit() -> void:
-	# Stationary target 250 px away — missile at speed 380 should easily hit
-	# within MISSILE_TTL.
-	var still := func(_t): return Vector2(250.0, 30.0)
-	var vel := Vector2(MISSILE_SPEED, 0.0)
-	var r := _simulate_missile(Vector2.ZERO, vel, still, MISSILE_TTL, 1.0 / 60.0)
-	ok("missile hits stationary target within ttl", r["hit"])
-	ok("hit time well below ttl", r["t"] < MISSILE_TTL)
-
-
-func _test_missile_homing_miss_fast() -> void:
-	# Target moving faster than missile speed in a perpendicular direction
-	# from a starting offset behind the missile heading. Should expire ttl.
-	var fast := func(t):
-		# Starts off-axis and runs perpendicular at 1.2× missile speed
-		return Vector2(50.0, -200.0) + Vector2(0, MISSILE_SPEED * 1.2 * t)
-	var vel := Vector2(MISSILE_SPEED, 0.0)
-	var r := _simulate_missile(Vector2.ZERO, vel, fast, MISSILE_TTL, 1.0 / 60.0)
-	ok("missile cannot catch a target faster than it", not r["hit"])
-
-
-# ---------------------------------------------------------------------------
-# Torpedo flight — straight-line, no homing
-# ---------------------------------------------------------------------------
-func _test_torpedo_straight_flight() -> void:
-	# Torpedo travels at 230 px/s for 3 s = 690 px range max
-	var pos := Vector2.ZERO
-	var vel := Vector2(230.0, 0.0)
-	var dt := 1.0 / 60.0
-	var t := 0.0
-	while t < 3.0:
-		pos += vel * dt
-		t += dt
-	# Loop accumulates floating-point drift in t — accept ±5 px on a 690 px range
-	approx("torpedo travels ≈690 px in 3 s", pos.x, 690.0, 5.0)
-	approx("torpedo y unchanged (no homing)", pos.y, 0.0)
-
-
-# ---------------------------------------------------------------------------
-# Wing dryness — at least one weapon must be able to fire
-# ---------------------------------------------------------------------------
-func _wing_is_dry(unit: Dictionary, weapons: Array) -> bool:
-	if weapons.is_empty():
-		return false
-	for w: Dictionary in weapons:
-		if _weapon_can_fire(unit, w):
-			return false
-	return true
-
-
-func _test_wing_dryness() -> void:
-	# Heavy Fighter: 2 cannons (front + rear) drain ammo, missile drains missiles
-	var hf_weapons := [
-		{"ordnance": "ammo"},
-		{"ordnance": "missile"},
-		{"ordnance": "ammo"},   # rear turret
-	]
-	ok("HF with full stores not dry",
-		not _wing_is_dry({"ammo": 24, "missiles": 10, "torpedoes": 0}, hf_weapons))
-	ok("HF missiles only — not dry (cannon still fires)",
-		not _wing_is_dry({"ammo": 0, "missiles": 4, "torpedoes": 0}, hf_weapons))
-	ok("HF ammo only — not dry (cannons still fire)",
-		not _wing_is_dry({"ammo": 5, "missiles": 0, "torpedoes": 0}, hf_weapons))
-	ok("HF fully dry",
-		_wing_is_dry({"ammo": 0, "missiles": 0, "torpedoes": 0}, hf_weapons))
-	# Bomber: heavy cannon (ammo) + torpedo + rear turret (ammo)
-	var bomber_weapons := [
-		{"ordnance": "ammo"},
-		{"ordnance": "torpedo"},
-		{"ordnance": "ammo"},
-	]
-	ok("Bomber with torps only — still has cannons (would also be dry of ammo == 0)",
-		not _wing_is_dry({"ammo": 24, "missiles": 0, "torpedoes": 6}, bomber_weapons))
-	ok("Bomber dry of ammo and torps",
-		_wing_is_dry({"ammo": 0, "missiles": 0, "torpedoes": 0}, bomber_weapons))
-	ok("Shuttle (no weapons) never dry",
-		not _wing_is_dry({"ammo": 0, "missiles": 0, "torpedoes": 0}, []))
-	# Capital wing: ordnance "none", never dry
-	var cap_weapons := [{"ordnance": "none"}, {"ordnance": "none"}]
-	ok("Capital wing never dry",
-		not _wing_is_dry({"ammo": 0, "missiles": 0, "torpedoes": 0}, cap_weapons))
-
-
-# ---------------------------------------------------------------------------
-# Per-type WING_ORDNANCE / weapon-table consistency check
-# Each weapon's ordnance counter must be carried by the wing in non-zero
-# quantity (or be "none"). Catches a class of typos in WEAPONS_TABLE entries
-# vs WING_ORDNANCE.
-# ---------------------------------------------------------------------------
-const WING_ORDNANCE := {
-	"SCOUT":         [4,  12,  0],
-	"FIGHTER":       [8,  20,  0],
-	"HEAVY_FIGHTER": [10, 24,  0],
-	"BOMBER":        [0,  16,  6],
-	"GUNSHIP":       [0,  48,  0],
-	"SHUTTLE":       [0,   0,  0],
-	"RECON":         [6,  14,  0],
-	"FRIGATE":       [0,   0,  0],
-	"DESTROYER":     [0,   0,  0],
-	"CRUISER":       [0,   0,  0],
-}
-
-# Drains expected per wing-type, derived from the rework's WEAPONS_TABLE.
-const WING_DRAINS := {
-	"SCOUT":         ["ammo", "missile"],
-	"FIGHTER":       ["ammo", "missile"],
-	"HEAVY_FIGHTER": ["ammo", "missile", "ammo"],
-	"BOMBER":        ["ammo", "torpedo", "ammo"],
-	"GUNSHIP":       ["ammo", "ammo", "ammo", "ammo"],
-	"SHUTTLE":       [],
-	"RECON":         ["ammo", "missile"],
-	"FRIGATE":       ["none", "none"],
-	"DESTROYER":     ["none", "none", "none", "none"],
-	"CRUISER":       ["none", "none", "none", "none", "none", "none"],
-}
-
-
+# Every ordnance counter a hull's hardpoints drain must be a counter that hull
+# actually carries. Both tables are read live — the old copy of WING_ORDNANCE
+# was wrong in six rows and could not have caught anything.
 func _test_wing_ordnance_consistency() -> void:
-	for wt: String in WING_ORDNANCE.keys():
-		var ord: Array = WING_ORDNANCE[wt]
-		var drains: Array = WING_DRAINS[wt]
-		for d: String in drains:
-			match d:
+	for key_v in Weapons.WING_ORDNANCE.keys():
+		var key: String = String(key_v)
+		var ord: Array = Weapons.WING_ORDNANCE[key]
+		eq("%s ordnance row is [missiles, ammo, torpedoes]" % key, ord.size(), 3)
+		var guns: Array = Weapons.WEAPONS_TABLE.get(key, [])
+		for w_v in guns:
+			var w: Dictionary = w_v
+			match String(w.get("ordnance", "none")):
 				"missile":
-					ok("%s carries missiles for missile weapon" % wt, ord[0] > 0)
+					ok("%s carries missiles for its missile rack" % key, int(ord[0]) > 0)
 				"ammo":
-					ok("%s carries ammo for cannon" % wt, ord[1] > 0)
+					ok("%s carries ammo for its cannons" % key, int(ord[1]) > 0)
 				"torpedo":
-					ok("%s carries torpedoes for torpedo weapon" % wt, ord[2] > 0)
+					ok("%s carries torpedoes for its tubes" % key, int(ord[2]) > 0)
 				"none":
-					# Capital — no counter required
 					pass
+	# And every wing airframe has a magazine row at all.
+	for key_v in Weapons.WING_SLOT_CLASS.keys():
+		ok("%s has an ordnance row" % String(key_v),
+			Weapons.WING_ORDNANCE.has(String(key_v)))
 
 
 # ---------------------------------------------------------------------------
-# Capital blind-spot test — Frigate fore (45° half) + aft (45° half) leaves
-# broadside (~90° each side) blind.
+# Cooldowns — the real per-tick decrement inside _update_weapons
+#
+# With both spatial grids empty the weapon pass takes its documented "quiet
+# sector" path: tick every cooldown, fire nothing.
 # ---------------------------------------------------------------------------
-func _test_capital_blind_spot() -> void:
-	var s := Vector2(0, 0)
-	# Frigate fore turret: arc_center 0, half ARC_BROAD (45°)
-	# Aft turret: arc_center PI, half ARC_BROAD
-	var dead_starboard := Vector2(0, 100)   # +y direction with facing 0 = right side
-	ok("frigate fore can't hit dead-starboard",
-		not _in_arc(0.0, s, dead_starboard, 0.0, ARC_BROAD))
-	ok("frigate aft can't hit dead-starboard",
-		not _in_arc(0.0, s, dead_starboard, PI, ARC_BROAD))
-	# But Cruiser broadside (arc_center PI/2, half ARC_BROAD) covers it
-	ok("cruiser starboard turret hits dead-starboard",
-		_in_arc(0.0, s, dead_starboard, PI / 2.0, ARC_BROAD))
-	# Destroyer fore = ARC_QUARTER (30° half = 60° total cone).
-	# 25° off-axis is inside the cone, 35° is outside.
-	var off_25 := Vector2(cos(deg_to_rad(25.0)), sin(deg_to_rad(25.0))) * 100.0
-	ok("destroyer fore (30° half) covers 25° off-axis",
-		_in_arc(0.0, s, off_25, 0.0, ARC_QUARTER))
-	var off_35 := Vector2(cos(deg_to_rad(35.0)), sin(deg_to_rad(35.0))) * 100.0
-	ok("destroyer fore (30° half) does NOT cover 35° off-axis",
-		not _in_arc(0.0, s, off_35, 0.0, ARC_QUARTER))
+
+func _test_cooldown_tick(v: Node) -> void:
+	_stage(v)
+	var u = _craft(v, 1, 0, "FIGHTER", Vector2.ZERO)
+	v._populate_weapons(u)
+	ok("the fighter has hardpoints", not u.weapons.is_empty())
+	for w_v in u.weapons:
+		(w_v as Dictionary)["cd"] = 0.45
+	v._update_weapons(0.1)
+	approx("cd 0.35 after 0.1 s", float((u.weapons[0] as Dictionary)["cd"]), 0.35)
+	v._update_weapons(0.5)
+	approx("cd clamped at 0", float((u.weapons[0] as Dictionary)["cd"]), 0.0)
+	v._update_weapons(1.0)
+	approx("cd stays at 0", float((u.weapons[0] as Dictionary)["cd"]), 0.0)
+	eq("nothing fired in an empty sector", v._tracers.size(), 0)
+
+
+# ---------------------------------------------------------------------------
+# Damage roll — real _roll_damage
+# ---------------------------------------------------------------------------
+
+func _bias_pair(v: Node, w: Dictionary, key: int) -> Array:
+	_stage(v)
+	var attacker = _craft(v, 1, 0, "BOMBER", Vector2.ZERO)
+	attacker.attack_power = 1.30
+	var capital = _craft(v, 2, 1, "cruiser", Vector2(100.0, 0.0), false)
+	var fighter = _craft(v, 3, 1, "FIGHTER", Vector2(100.0, 0.0))
+	return [
+		v._roll_damage(attacker, w, capital, key),
+		v._roll_damage(attacker, w, fighter, key),
+	]
+
+
+func _test_damage_bias_capital(v: Node) -> void:
+	# A bomber's forward heavy cannon: bias_capital 1.6.
+	var w := {"damage_mul": 0.85, "bias_capital": 1.6, "bias_fighter": 1.0}
+	var d := _bias_pair(v, w, 1234)
+	ok("an anti-capital gun hurts a cruiser more than a fighter, same roll key",
+		float(d[0]) > float(d[1]))
+	approx("…by exactly the bias ratio", float(d[0]) / maxf(float(d[1]), 1e-9), 1.6, 0.0001)
+
+
+func _test_damage_bias_fighter(v: Node) -> void:
+	# A bomber's rear turret: bias_fighter 1.5.
+	var w := {"damage_mul": 0.35, "bias_capital": 1.0, "bias_fighter": 1.5}
+	var d := _bias_pair(v, w, 7)
+	ok("an anti-fighter turret hurts a fighter more than a capital, same roll key",
+		float(d[1]) > float(d[0]))
+	approx("…by exactly the bias ratio", float(d[1]) / maxf(float(d[0]), 1e-9), 1.5, 0.0001)
+
+
+# REGRESSION GUARD, changed deliberately: the old mirror computed
+# max(0, att_roll - def_roll). The live formula does NOT subtract defense —
+# defense is evasion and gates hit chance / impact rolls instead. Two
+# defenders of the same class with different defense must take identical
+# damage from the same roll key.
+func _test_damage_ignores_defender_defense(v: Node) -> void:
+	_stage(v)
+	var attacker = _craft(v, 1, 0, "BOMBER", Vector2.ZERO)
+	attacker.attack_power = 1.30
+	var slow = _craft(v, 2, 1, "FIGHTER", Vector2(100.0, 0.0))
+	slow.defense = 0.0
+	var nimble = _craft(v, 3, 1, "FIGHTER", Vector2(100.0, 0.0))
+	nimble.defense = 0.95
+	var w := {"damage_mul": 1.0, "bias_capital": 1.0, "bias_fighter": 1.0}
+	approx("defense does not reduce the damage roll",
+		v._roll_damage(attacker, w, slow, 99),
+		v._roll_damage(attacker, w, nimble, 99), 0.00001)
+	ok("…and the roll is non-zero", v._roll_damage(attacker, w, slow, 99) > 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Projectiles — real _spawn_projectile + _advance_projectiles
+# ---------------------------------------------------------------------------
+
+const _RACK := {"kind": "missile", "damage_mul": 1.0, "bias_capital": 1.0,
+	"bias_fighter": 1.0, "hp_x": 0.0, "hp_y": 0.0}
+
+const _DT := 1.0 / 60.0
+
+
+func _test_missile_homing_hit(v: Node) -> void:
+	_stage(v)
+	var shooter = _craft(v, 1, 0, "FIGHTER", Vector2.ZERO)
+	shooter.attack_power = 1.0
+	var target = _craft(v, 2, 1, "FIGHTER", Vector2(250.0, 30.0))
+	target.defense = 0.0            # never jinks — the impact must register
+	v._spawn_projectile(shooter, _RACK, target, "missile",
+		Weapons.MISSILE_SPEED, Weapons.MISSILE_TTL)
+	eq("one missile in flight", v._projectiles.size(), 1)
+	var steps := 0
+	var cap := int(Weapons.MISSILE_TTL / _DT) + 4
+	while not v._projectiles.is_empty() and steps < cap:
+		v._advance_projectiles(_DT)
+		steps += 1
+	ok("the missile resolved before its TTL ran out", steps < cap)
+	ok("…by hitting: the target lost hull", target.hull < 1.0)
+	ok("…well inside the TTL", float(steps) * _DT < Weapons.MISSILE_TTL)
+	_stage(v)
+
+
+func _test_missile_cannot_catch_a_faster_target(v: Node) -> void:
+	_stage(v)
+	var shooter = _craft(v, 1, 0, "FIGHTER", Vector2.ZERO)
+	shooter.attack_power = 1.0
+	var runner = _craft(v, 2, 1, "FIGHTER", Vector2(0.0, 1200.0))
+	runner.defense = 0.0
+	runner.velocity = Vector2(0.0, Weapons.MISSILE_SPEED * 1.2)
+	v._spawn_projectile(shooter, _RACK, runner, "missile",
+		Weapons.MISSILE_SPEED, Weapons.MISSILE_TTL)
+	var cap := int(Weapons.MISSILE_TTL / _DT) + 4
+	for _i in cap:
+		runner.position += runner.velocity * _DT
+		v._advance_projectiles(_DT)
+	ok("the missile expired", v._projectiles.is_empty())
+	ok("…without ever catching a target faster than it", runner.hull >= 1.0)
+	_stage(v)
+
+
+# The old suite asserted torpedoes fly in a straight line. They do not — they
+# home at TORPEDO_TURN. What is still true is the speed: a torpedo launched at
+# a target dead ahead covers TORPEDO_SPEED px per second with no lateral drift,
+# because homing has nothing to correct.
+func _test_torpedo_tracks_but_flies_its_speed(v: Node) -> void:
+	_stage(v)
+	ok("torpedoes home", Weapons.TORPEDO_TURN > 0.0)
+	ok("…more slowly than missiles", Weapons.TORPEDO_TURN < Weapons.MISSILE_TURN)
+	var shooter = _craft(v, 1, 0, "BOMBER", Vector2.ZERO)
+	shooter.attack_power = 1.0
+	# Far enough that one second of flight cannot reach it.
+	var target = _craft(v, 2, 1, "cruiser", Vector2(2000.0, 0.0), false)
+	target.defense = 0.0
+	var rack := {"kind": "torpedo", "damage_mul": 1.0, "bias_capital": 1.0,
+		"bias_fighter": 1.0, "hp_x": 0.0, "hp_y": 0.0}
+	v._spawn_projectile(shooter, rack, target, "torpedo",
+		Weapons.TORPEDO_SPEED, Weapons.TORPEDO_TTL)
+	for _i in 60:
+		v._advance_projectiles(_DT)
+	eq("the torpedo is still in flight", v._projectiles.size(), 1)
+	if v._projectiles.size() == 1:
+		var p: Dictionary = v._projectiles[0]
+		var pos: Vector2 = p["pos"]
+		approx("it covered TORPEDO_SPEED px in one second", pos.x,
+			Weapons.TORPEDO_SPEED, 5.0)
+		approx("…with no lateral drift toward a target dead ahead", pos.y, 0.0, 1.0)
+	# The design envelope the TTL exists to cover: the longest capital tube.
+	ok("TORPEDO_SPEED * TORPEDO_TTL covers the 1280 px capital tube",
+		Weapons.TORPEDO_SPEED * Weapons.TORPEDO_TTL >= 1280.0)
+	_stage(v)
+
+
+# ---------------------------------------------------------------------------
+# Capital arcs — read off the live WEAPONS_TABLE, resolved with the real
+# _in_arc. The frigate's fore/aft turrets are 30° half-cones (the old mirror
+# assumed 45°), and the frigate mounts a PORT sponson with no starboard twin —
+# dead-starboard is screened by the omni missile rack alone.
+# ---------------------------------------------------------------------------
+
+# How many hardpoints of `hull_key` with kind `kind` bear on a target at
+# `bearing` radians off the nose.
+func _guns_bearing(v: Node, hull_key: String, kind: String, bearing: float) -> int:
+	var n := 0
+	var tgt := Vector2(cos(bearing), sin(bearing)) * 400.0
+	for w_v in Weapons.WEAPONS_TABLE.get(hull_key, []):
+		var w: Dictionary = w_v
+		if String(w.get("kind", "")) != kind:
+			continue
+		if v._in_arc(0.0, Vector2.ZERO, tgt,
+				float(w.get("arc_center", 0.0)), float(w.get("arc_half", 0.0))):
+			n += 1
+	return n
+
+
+func _test_capital_arc_coverage(v: Node) -> void:
+	var fore := 0.0
+	var aft := PI
+	var stbd := PI / 2.0      # +y with facing 0 is the starboard beam
+	var port := -PI / 2.0
+
+	# Frigate — fore and aft only, plus one PORT sponson.
+	ok("a frigate's cannons bear dead ahead",
+		_guns_bearing(v, "FRIGATE", "cannon", fore) >= 1)
+	ok("…and dead astern", _guns_bearing(v, "FRIGATE", "cannon", aft) >= 1)
+	ok("…and to port", _guns_bearing(v, "FRIGATE", "cannon", port) >= 1)
+	eq("…but no cannon bears to starboard — the frigate's blind side",
+		_guns_bearing(v, "FRIGATE", "cannon", stbd), 0)
+	ok("its omni AA rack screens that quadrant instead",
+		_guns_bearing(v, "FRIGATE", "missile", stbd) >= 1)
+
+	# Cruiser — broadsides both sides.
+	ok("a cruiser's port broadside bears",
+		_guns_bearing(v, "CRUISER", "cannon", port) >= 1)
+	ok("…and its starboard broadside",
+		_guns_bearing(v, "CRUISER", "cannon", stbd) >= 1)
+
+	# Destroyer — AA secondaries both beams, main batteries fore and aft.
+	ok("a destroyer's fore battery bears ahead",
+		_guns_bearing(v, "DESTROYER", "cannon", fore) >= 1)
+	ok("…its aft battery astern",
+		_guns_bearing(v, "DESTROYER", "cannon", aft) >= 1)
+	ok("…and its AA secondaries on both beams",
+		_guns_bearing(v, "DESTROYER", "cannon", port) >= 1
+			and _guns_bearing(v, "DESTROYER", "cannon", stbd) >= 1)
+	# Its forward torpedo tubes are a 30° half-cone: 25° off-axis is in, 35° out.
+	ok("the destroyer's torpedo tubes cover 25° off-axis",
+		_guns_bearing(v, "DESTROYER", "torpedo", deg_to_rad(25.0)) >= 1)
+	eq("…and not 35°",
+		_guns_bearing(v, "DESTROYER", "torpedo", deg_to_rad(35.0)), 0)
 
 
 # ---------------------------------------------------------------------------

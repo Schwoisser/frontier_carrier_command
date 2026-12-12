@@ -15,6 +15,37 @@ cheap-and-safe before expensive. Every phase is independently shippable — stop
 
 ## Phase 0 — Make the refactor verifiable (blocks Phase 4 entirely)
 
+> **Status: DONE, 2026-12-12.** All four items landed; suite green (45 suites).
+> The golden baseline is recorded at `tests/fixtures/determinism_golden.json`
+> (3 scenarios x 28 checkpoints) and **verified to catch a 0.001 % change to
+> `DAMAGE_SCALE`**, reporting the first diverging scenario and tick. Phase 4 is
+> unblocked.
+>
+> Re-record only with `FCC_RECORD_GOLDEN=overwrite` plus `FCC_RECORD_REASON`;
+> plain `=1` refuses when a fixture exists. **A red golden check means the sim
+> changed — re-recording to make it green destroys the test.**
+>
+> What the work turned up, beyond the items themselves:
+> - The old determinism scenario **inherited ambient state** (`NetManager.match_seed`
+>   feeds `_sector_seed()`; `GameManager.players` decides which spawn path
+>   `_spawn_all` takes, and so the unit ids). Neither is reset by `new_campaign`,
+>   and four earlier suites write both — the scenario was a function of suite
+>   order. Now pinned and restored explicitly.
+> - The mirror drift was far worse than the audit measured, and not confined to
+>   `TestFogOfWar`: `MISSILE_TTL` 1.8 vs a live 5.4, `WING_ORDNANCE` wrong in 6 of
+>   10 rows, `WING_STATS` mirrored with 6 columns against a live 7, `ENEMY_STATS`
+>   missing `support_carrier` entirely. Several assertions were *inverted*, not
+>   just stale — the fog suite asserted the primary target is revealed for free,
+>   which the real code explicitly removed; `_roll_damage` was mirrored as
+>   `attack - defense` when defense is evasion and never subtracts.
+> - `compute_state_hash` was missing `_mission_time`, which resets to 0 on sector
+>   arrival (`:5164`) and so is NOT derivable from `_sim_tick` — two clients could
+>   share a tick count and disagree about every `*_until > _mission_time` gate.
+> - `stance_cursor` is per-client state living on `TUnit`, a sim object. Folding
+>   it would have manufactured desyncs (it is advanced directly in `_input`,
+>   outside the command it submits). Correct today; unmarked as local.
+
+
 Without these, a sim extraction cannot be proven behaviour-preserving.
 
 | # | Item | Why it blocks |

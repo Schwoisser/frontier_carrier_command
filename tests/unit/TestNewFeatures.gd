@@ -1,379 +1,487 @@
 extends "res://tests/TestBase.gd"
 
+# =============================================================================
+#  TestNewFeatures — carrier rearm economy, fog-of-war memory, fog-aware wing
+#  orders, the RECON sweep, and the capital-wing roster rules.
+#
+#  Rewritten for RefactorPlan 0.2: this file used to carry a hand-copy of
+#  `_consume_carrier_ammo_on_dock`, a second copy of `_update_visibility`
+#  (which still auto-revealed the primary target), and retyped stat/price
+#  tables. Every number here is now READ off the live script or data class, and
+#  every behaviour assertion drives the real function on a mounted
+#  TacticalView.
+# =============================================================================
+
+const TV = preload("res://scripts/ui/TacticalView.gd")
+const TacticalScene = preload("res://scenes/TacticalView.tscn")
+const Weapons = preload("res://scripts/data/Weapons.gd")
+const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+
+const SEED: int = 0x5EED_1F0
+const SECTORS: int = 18
+
+const W_SPEED  := 0
+const W_ACCEL  := 4
+const W_TURN   := 5
+const W_DETECT := 6
+
 
 func _init() -> void:
 	super("NewFeatures")
 
 
 func run() -> void:
-	# Carrier ammo depletion on rearm
-	_test_rearm_consumes_rockets_proportionally()
-	_test_rearm_consumes_munitions_proportionally()
-	_test_rearm_consumes_torps_proportionally()
-	_test_rearm_always_charges_fuel()
-	_test_rearm_no_charge_for_capital_ships()
-	_test_rearm_full_loadout_max_charge()
-	_test_rearm_empty_loadout_no_ordnance_charge()
+	GameManager.new_campaign(SECTORS, SEED)
+	var v := _mount()
 
-	# Fog-of-war last-known
-	_test_last_known_updated_for_visible_enemy()
-	_test_last_known_not_updated_for_invisible_enemy()
-	_test_last_known_pruned_for_dead_enemy()
-	_test_ghost_drawn_for_last_known_not_visible()
-	_test_no_ghost_for_currently_visible()
+	# Carrier ammo depletion on rearm — real _consume_carrier_ammo_on_dock.
+	_test_rearm_consumes_rockets_proportionally(v)
+	_test_rearm_consumes_munitions_proportionally(v)
+	_test_rearm_consumes_torps_proportionally(v)
+	_test_rearm_always_charges_fuel(v)
+	_test_rearm_no_charge_for_capital_ships(v)
+	_test_rearm_full_loadout_max_charge(v)
+	_test_rearm_empty_loadout_no_ordnance_charge(v)
 
-	# INTERCEPT/STRIKE fog awareness
-	_test_intercept_targets_visible_only()
-	_test_strike_uses_last_known_when_invisible()
-	_test_strike_direct_when_visible()
+	# Fog-of-war last-known — real _update_visibility.
+	_test_last_known_updated_for_visible_enemy(v)
+	_test_last_known_not_updated_for_invisible_enemy(v)
+	_test_last_known_survives_loss_of_contact(v)
+	_test_last_known_pruned_after_ghost_linger(v)
 
-	# SCOUT order
-	_test_scout_order_value()
+	# Fog-aware wing orders — real _nearest_visible_enemy / _move_wing.
+	_test_intercept_targets_visible_only(v)
+	_test_strike_uses_last_known_when_invisible(v)
+	_test_strike_closes_on_a_visible_target(v)
+
+	# RECON sweep.
+	_test_recon_order_value()
 	_test_scout_safe_dist()
 	_test_recon_detect_range()
-	_test_recon_retreats_when_enemy_close()
-	_test_non_recon_no_retreat()
+	_test_recon_retreats_when_enemy_close(v)
+	_test_recon_holds_course_when_enemy_is_far(v)
 
-	# New wing types
+	# Capital / new wing types.
 	_test_new_wing_bay_slots()
-	_test_new_wing_ordnance_never_dry()
+	_test_new_wing_ordnance_never_dry(v)
 	_test_cruiser_min_class()
 	_test_shop_costs()
 
-
-# ---------------------------------------------------------------------------
-# Mirror of constants
-# ---------------------------------------------------------------------------
-const RELOAD_ROCKETS    := 0.05
-const RELOAD_MUNITIONS  := 0.03
-const RELOAD_TORPS      := 0.06
-const FUEL_COST_RTB     := 0.01
-const SCOUT_SAFE_DIST   := 520.0
-const RECON_DETECT      := 680.0
-
-# Wing bay slots — capitals consume ESCORT_SLOTS instead of bays.
-const BAY_SLOTS := {
-	"SCOUT": 1, "FIGHTER": 1, "HEAVY_FIGHTER": 2, "BOMBER": 2,
-	"GUNSHIP": 2, "SHUTTLE": 1, "RECON": 1,
-	"FRIGATE": 0, "DESTROYER": 0, "CRUISER": 0,
-}
-
-const ESCORT_SLOTS := {
-	"FRIGATE": 1, "DESTROYER": 2, "CRUISER": 3,
-}
-
-# Carrier escort capacity per class (0=Escort, 1=Fleet, 2=Super)
-const CARRIER_ESCORTS := [2, 4, 6]
-
-# Wing min carrier class (0 = any)
-const WING_MIN_CLASS := {"CRUISER": 1}
-
-# Shop costs
-const WING_COSTS := {
-	"RECON": 300, "FRIGATE": 700, "DESTROYER": 1100, "CRUISER": 2000,
-}
-
-# WingOrder values
-const ORDER_SCOUT := 5
+	_unmount(v)
+	GameManager.new_campaign(SECTORS, SEED)
 
 
 # ---------------------------------------------------------------------------
-# Fake wing unit for rearm tests
-# ---------------------------------------------------------------------------
-func _wing(role: String, missiles: int, max_m: int, ammo: int, max_a: int,
-		torps: int, max_t: int) -> Dictionary:
-	return {
-		"role": role,
-		"missiles": missiles, "max_missiles": max_m,
-		"ammo": ammo, "max_ammo": max_a,
-		"torpedoes": torps, "max_torpedoes": max_t,
-	}
-
-
-# Mirror of _consume_carrier_ammo_on_dock()
-# Returns [fuel_used, rockets_used, torps_used, munitions_used]
-func _calc_rearm_cost(wing: Dictionary) -> Array:
-	var max_m: int = wing["max_missiles"] as int
-	var max_a: int = wing["max_ammo"]     as int
-	var max_t: int = wing["max_torpedoes"] as int
-	if max_m == 0 and max_a == 0 and max_t == 0:
-		return [0.0, 0.0, 0.0, 0.0]
-	var m_frac := float((wing["max_missiles"] as int) - (wing["missiles"] as int)) / float(maxi(max_m, 1))
-	var a_frac := float((wing["max_ammo"]     as int) - (wing["ammo"]     as int)) / float(maxi(max_a, 1))
-	var t_frac := float((wing["max_torpedoes"] as int) - (wing["torpedoes"] as int)) / float(maxi(max_t, 1))
-	return [FUEL_COST_RTB, m_frac * RELOAD_ROCKETS, t_frac * RELOAD_TORPS, a_frac * RELOAD_MUNITIONS]
-
-
-# ---------------------------------------------------------------------------
-# Rearm depletion tests
+# Harness
 # ---------------------------------------------------------------------------
 
-func _test_rearm_consumes_rockets_proportionally() -> void:
-	var w := _wing("FIGHTER", 0, 8, 10, 20, 0, 0)   # all missiles spent
-	var cost := _calc_rearm_cost(w)
-	approx("full missile spend = RELOAD_ROCKETS", cost[1] as float, RELOAD_ROCKETS)
-	var w2 := _wing("FIGHTER", 4, 8, 10, 20, 0, 0)  # half missiles spent
-	var cost2 := _calc_rearm_cost(w2)
-	approx("half missile spend = RELOAD_ROCKETS/2", cost2[1] as float, RELOAD_ROCKETS * 0.5)
+func _mount() -> Node:
+	var view: Node = TacticalScene.instantiate()
+	view.set_process(false)
+	(Engine.get_main_loop() as SceneTree).root.add_child(view)
+	return view
 
 
-func _test_rearm_consumes_munitions_proportionally() -> void:
-	var w := _wing("GUNSHIP", 0, 0, 0, 48, 0, 0)   # all ammo spent
-	var cost := _calc_rearm_cost(w)
-	approx("full ammo spend = RELOAD_MUNITIONS", cost[3] as float, RELOAD_MUNITIONS)
-	var w2 := _wing("GUNSHIP", 0, 0, 24, 48, 0, 0)  # half ammo
-	var cost2 := _calc_rearm_cost(w2)
-	approx("half ammo spend = RELOAD_MUNITIONS/2", cost2[3] as float, RELOAD_MUNITIONS * 0.5)
+func _unmount(view: Node) -> void:
+	(Engine.get_main_loop() as SceneTree).root.remove_child(view)
+	view.free()
 
 
-func _test_rearm_consumes_torps_proportionally() -> void:
-	var w := _wing("BOMBER", 0, 0, 0, 16, 0, 6)   # all torps spent
-	var cost := _calc_rearm_cost(w)
-	approx("full torp spend = RELOAD_TORPS", cost[2] as float, RELOAD_TORPS)
-	var w2 := _wing("BOMBER", 0, 0, 0, 16, 3, 6)  # half torps
-	var cost2 := _calc_rearm_cost(w2)
-	approx("half torp spend = RELOAD_TORPS/2", cost2[2] as float, RELOAD_TORPS * 0.5)
+# A bare TUnit. Real class, production defaults — only what a test needs is set.
+func _unit(id: int, team: int, pos: Vector2, utype: String = "frigate"):
+	var u = TV.TUnit.new()
+	u.id = id
+	u.team = team
+	u.position = pos
+	u.unit_type = utype
+	return u
 
 
-func _test_rearm_always_charges_fuel() -> void:
-	# Even if no ordnance was spent, fuel is still consumed (flight cost)
-	var w := _wing("FIGHTER", 8, 8, 20, 20, 0, 0)  # no ordnance spent
-	var cost := _calc_rearm_cost(w)
-	approx("fuel charged even with full ordnance", cost[0] as float, FUEL_COST_RTB)
+func _wing_unit(id: int, type_key: String, pos: Vector2):
+	var u = _unit(id, 0, pos, type_key)
+	u.is_wing = true
+	u.ai_controlled = false
+	u.craft_idx = 0
+	var s: Array = TV.WING_STATS[type_key]
+	u.speed = float(s[W_SPEED])
+	u.accel = float(s[W_ACCEL])
+	u.turn_rate = float(s[W_TURN])
+	u.detect_range = float(s[W_DETECT])
+	return u
 
 
-func _test_rearm_no_charge_for_capital_ships() -> void:
-	# FRIGATE/DESTROYER/CRUISER have 0/0/0 ordnance → no carrier store draw
-	var w := _wing("FRIGATE", 0, 0, 0, 0, 0, 0)
-	var cost := _calc_rearm_cost(w)
-	approx("frigate: no rockets charge",    cost[1] as float, 0.0)
-	approx("frigate: no torps charge",      cost[2] as float, 0.0)
-	approx("frigate: no munitions charge",  cost[3] as float, 0.0)
-	approx("frigate: no fuel charge",       cost[0] as float, 0.0)
+# Install a controlled unit set and neutralise the other fog inputs.
+func _install(v: Node, units: Array) -> void:
+	v._units.clear()
+	v._wing_index.clear()
+	for u in units:
+		v._units[u.id] = u
+	v._hazards = []
+	v._pings = []
+	v._cloak_revealers = 0
+	v._primary_id = -1
+	v._last_known_by_team = {0: {}, 1: {}}
+	v._mission_time = 0.0
 
 
-func _test_rearm_full_loadout_max_charge() -> void:
-	# Wing fully spent — costs equal to full reload constants
-	var w := _wing("HEAVY_FIGHTER", 0, 10, 0, 24, 0, 0)
-	var cost := _calc_rearm_cost(w)
-	approx("max rockets = RELOAD_ROCKETS",     cost[1] as float, RELOAD_ROCKETS)
-	approx("max munitions = RELOAD_MUNITIONS", cost[3] as float, RELOAD_MUNITIONS)
-	approx("fuel charged",                     cost[0] as float, FUEL_COST_RTB)
-
-
-func _test_rearm_empty_loadout_no_ordnance_charge() -> void:
-	# Wing at full ordnance RTBs — no ordnance cost, just fuel
-	var w := _wing("RECON", 6, 6, 14, 14, 0, 0)
-	var cost := _calc_rearm_cost(w)
-	approx("full recon: no rockets cost",    cost[1] as float, 0.0)
-	approx("full recon: no munitions cost",  cost[3] as float, 0.0)
-	approx("full recon: fuel charged",       cost[0] as float, FUEL_COST_RTB)
+func _fog(v: Node, units: Array) -> void:
+	_install(v, units)
+	v._update_visibility()
 
 
 # ---------------------------------------------------------------------------
-# Fog-of-war last-known tests
-# Mirrors _update_visibility + _last_known maintenance logic
+# Rearm depletion — real _consume_carrier_ammo_on_dock()
 # ---------------------------------------------------------------------------
-func _compute_visibility_with_lk(units: Array, primary_id: int,
-		last_known: Dictionary) -> Dictionary:
-	var visible: Dictionary = {}
-	if primary_id >= 0:
-		for u: Dictionary in units:
-			if u["id"] == primary_id:
-				visible[primary_id] = true
-				break
-	for enemy: Dictionary in units:
-		if enemy["team"] != 1 or enemy["hull"] <= 0.0:
-			continue
-		if visible.has(enemy["id"]):
-			continue
-		for friendly: Dictionary in units:
-			if friendly["team"] != 0 or friendly["hull"] <= 0.0 or friendly["docked"]:
-				continue
-			if friendly["detect_range"] > 0.0 and \
-					(friendly["pos"] as Vector2).distance_to(enemy["pos"] as Vector2) \
-					<= friendly["detect_range"]:
-				visible[enemy["id"]] = true
-				break
-	# Update last_known for visible enemies
-	for id: int in visible:
-		for u: Dictionary in units:
-			if u["id"] == id:
-				last_known[id] = {"pos": u["pos"], "facing": 0.0, "type": u["type"]}
-				break
-	# Prune dead
-	for id: int in last_known.keys():
-		for u: Dictionary in units:
-			if u["id"] == id and u["hull"] <= 0.0:
-				last_known.erase(id)
-				break
-	return visible
+
+func _wing(type_key: String, missiles: int, max_m: int, ammo: int, max_a: int,
+		torps: int, max_t: int):
+	var u = TV.TUnit.new()
+	u.unit_type = type_key
+	u.is_wing = true
+	u.owner_peer_id = GameManager.local_peer_id
+	u.missiles = missiles;  u.max_missiles = max_m
+	u.ammo = ammo;          u.max_ammo = max_a
+	u.torpedoes = torps;    u.max_torpedoes = max_t
+	return u
 
 
-func _unit(id: int, team: int, hull: float, docked: bool, detect: float,
-		pos: Vector2, utype: String) -> Dictionary:
-	return {"id": id, "team": team, "hull": hull, "docked": docked,
-			"detect_range": detect, "pos": pos, "type": utype}
-
-
-func _test_last_known_updated_for_visible_enemy() -> void:
-	var lk: Dictionary = {}
-	var units := [
-		_unit(0, 0, 1.0, false, 500.0, Vector2(0, 0), "wing"),
-		_unit(1, 1, 1.0, false, 0.0, Vector2(200, 0), "frigate"),
+# Run the real dock-consumption path with full carrier stores and return what
+# it drew down: [fuel, rockets, torpedoes, munitions].
+func _rearm_cost(v: Node, wing) -> Array:
+	GameManager.fuel = 1.0
+	GameManager.rockets = 1.0
+	GameManager.torpedoes = 1.0
+	GameManager.munitions = 1.0
+	v._consume_carrier_ammo_on_dock(wing)
+	return [
+		1.0 - GameManager.fuel,
+		1.0 - GameManager.rockets,
+		1.0 - GameManager.torpedoes,
+		1.0 - GameManager.munitions,
 	]
-	_compute_visibility_with_lk(units, -1, lk)
-	ok("last_known has visible enemy", lk.has(1))
-	approx("last_known pos x", (lk[1]["pos"] as Vector2).x, 200.0)
 
 
-func _test_last_known_not_updated_for_invisible_enemy() -> void:
-	var lk: Dictionary = {}
-	var units := [
-		_unit(0, 0, 1.0, false, 500.0, Vector2(0, 0), "wing"),
-		_unit(1, 1, 1.0, false, 0.0, Vector2(800, 0), "destroyer"),  # 800 > 500
-	]
-	_compute_visibility_with_lk(units, -1, lk)
-	ok("invisible enemy not in last_known", not lk.has(1))
+func _test_rearm_consumes_rockets_proportionally(v: Node) -> void:
+	var cost := _rearm_cost(v, _wing("FIGHTER", 0, 8, 10, 20, 0, 0))
+	approx("full missile spend draws RELOAD_ROCKETS",
+		cost[1] as float, Weapons.RELOAD_ROCKETS)
+	var cost2 := _rearm_cost(v, _wing("FIGHTER", 4, 8, 10, 20, 0, 0))
+	approx("half missile spend draws half",
+		cost2[1] as float, Weapons.RELOAD_ROCKETS * 0.5)
 
 
-func _test_last_known_pruned_for_dead_enemy() -> void:
-	var lk: Dictionary = {5: {"pos": Vector2(100, 100), "facing": 0.0, "type": "cruiser"}}
-	var units := [
-		_unit(0, 0, 1.0, false, 500.0, Vector2(0, 0), "wing"),
-		_unit(5, 1, 0.0, false, 0.0, Vector2(100, 100), "cruiser"),  # dead
-	]
-	_compute_visibility_with_lk(units, -1, lk)
-	ok("dead enemy pruned from last_known", not lk.has(5))
+func _test_rearm_consumes_munitions_proportionally(v: Node) -> void:
+	var cost := _rearm_cost(v, _wing("GUNSHIP", 0, 0, 0, 48, 0, 0))
+	approx("full ammo spend draws RELOAD_MUNITIONS",
+		cost[3] as float, Weapons.RELOAD_MUNITIONS)
+	var cost2 := _rearm_cost(v, _wing("GUNSHIP", 0, 0, 24, 48, 0, 0))
+	approx("half ammo spend draws half",
+		cost2[3] as float, Weapons.RELOAD_MUNITIONS * 0.5)
 
 
-func _test_ghost_drawn_for_last_known_not_visible() -> void:
-	# Ghost logic: enemy in last_known but NOT in visible_enemy_ids → draw ghost
-	var visible: Dictionary = {}
-	var last_known := {3: {"pos": Vector2(500, 500), "type": "frigate"}}
-	var should_draw_ghost := last_known.has(3) and not visible.has(3)
-	ok("ghost drawn when enemy in last_known but not visible", should_draw_ghost)
+func _test_rearm_consumes_torps_proportionally(v: Node) -> void:
+	var cost := _rearm_cost(v, _wing("BOMBER", 0, 0, 0, 16, 0, 6))
+	approx("full torp spend draws RELOAD_TORPS",
+		cost[2] as float, Weapons.RELOAD_TORPS)
+	var cost2 := _rearm_cost(v, _wing("BOMBER", 0, 0, 0, 16, 3, 6))
+	approx("half torp spend draws half",
+		cost2[2] as float, Weapons.RELOAD_TORPS * 0.5)
 
 
-func _test_no_ghost_for_currently_visible() -> void:
-	var visible := {3: true}
-	var last_known := {3: {"pos": Vector2(500, 500), "type": "frigate"}}
-	var should_draw_ghost := last_known.has(3) and not visible.has(3)
-	ok("no ghost when enemy currently visible", not should_draw_ghost)
+func _test_rearm_always_charges_fuel(v: Node) -> void:
+	# A wing that spent nothing still burns the sortie's fuel.
+	var cost := _rearm_cost(v, _wing("FIGHTER", 8, 8, 20, 20, 0, 0))
+	approx("fuel charged with full ordnance",
+		cost[0] as float, Weapons.FUEL_COST_RTB)
 
 
-# ---------------------------------------------------------------------------
-# INTERCEPT/STRIKE fog awareness
-# ---------------------------------------------------------------------------
-
-func _test_intercept_targets_visible_only() -> void:
-	# Nearest visible enemy should be preferred over further invisible one
-	var visible := {2: true}  # only id=2 visible
-	var units_map := {
-		1: {"pos": Vector2(50, 0), "hull": 1.0, "type": "destroyer"},   # close but invisible
-		2: {"pos": Vector2(200, 0), "hull": 1.0, "type": "frigate"},    # farther but visible
-	}
-	# Mirror _nearest_visible_enemy logic
-	var best_id := -1
-	var best_d := INF
-	for id: int in units_map:
-		if not visible.has(id):
-			continue
-		var d := Vector2.ZERO.distance_to((units_map[id] as Dictionary)["pos"] as Vector2)
-		if d < best_d:
-			best_d = d
-			best_id = id
-	eq("intercept chooses visible enemy not invisible closer one", best_id, 2)
+func _test_rearm_no_charge_for_capital_ships(v: Node) -> void:
+	# A hull with no magazines at all returns before any charge — fuel included.
+	var cost := _rearm_cost(v, _wing("FRIGATE", 0, 0, 0, 0, 0, 0))
+	approx("frigate: no rockets charge",   cost[1] as float, 0.0)
+	approx("frigate: no torps charge",     cost[2] as float, 0.0)
+	approx("frigate: no munitions charge", cost[3] as float, 0.0)
+	approx("frigate: no fuel charge",      cost[0] as float, 0.0)
 
 
-func _test_strike_uses_last_known_when_invisible() -> void:
-	var visible: Dictionary = {}   # target not visible
-	var last_known := {7: {"pos": Vector2(600, 0), "type": "cruiser"}}
-	var target_id := 7
-	var should_use_lk := not visible.has(target_id) and last_known.has(target_id)
-	ok("strike uses last-known when target invisible", should_use_lk)
+func _test_rearm_full_loadout_max_charge(v: Node) -> void:
+	var cost := _rearm_cost(v, _wing("HEAVY_FIGHTER", 0, 10, 0, 24, 0, 0))
+	approx("max rockets",   cost[1] as float, Weapons.RELOAD_ROCKETS)
+	approx("max munitions", cost[3] as float, Weapons.RELOAD_MUNITIONS)
+	approx("fuel charged",  cost[0] as float, Weapons.FUEL_COST_RTB)
 
 
-func _test_strike_direct_when_visible() -> void:
-	var visible := {7: true}
-	var target_id := 7
-	ok("strike goes direct when target visible", visible.has(target_id))
+func _test_rearm_empty_loadout_no_ordnance_charge(v: Node) -> void:
+	var cost := _rearm_cost(v, _wing("RECON", 6, 6, 14, 14, 0, 0))
+	approx("full recon: no rockets cost",   cost[1] as float, 0.0)
+	approx("full recon: no munitions cost", cost[3] as float, 0.0)
+	approx("full recon: fuel charged",      cost[0] as float, Weapons.FUEL_COST_RTB)
 
 
 # ---------------------------------------------------------------------------
-# SCOUT order
+# Fog-of-war last-known — real _update_visibility()
 # ---------------------------------------------------------------------------
 
-func _test_scout_order_value() -> void:
-	eq("SCOUT order = 5", ORDER_SCOUT, 5)
+func _test_last_known_updated_for_visible_enemy(v: Node) -> void:
+	var scout = _wing_unit(1, "SCOUT", Vector2.ZERO)
+	_fog(v, [scout, _unit(2, 1, Vector2(200.0, 0.0))])
+	var mem: Dictionary = v._last_known_for(0)
+	ok("a visible enemy is remembered", mem.has(2))
+	if mem.has(2):
+		approx("…at the position it was seen",
+			float((mem[2]["pos"] as Vector2).x), 200.0)
+		eq("…with its hull type", String(mem[2]["type"]), "frigate")
+		ok("…and its faction, for the ghost blip", mem[2].has("faction"))
+
+
+func _test_last_known_not_updated_for_invisible_enemy(v: Node) -> void:
+	var scout = _wing_unit(1, "SCOUT", Vector2.ZERO)
+	var far: float = scout.detect_range + 200.0
+	_fog(v, [scout, _unit(2, 1, Vector2(far, 0.0))])
+	ok("an enemy never seen is not remembered", not v._last_known_for(0).has(2))
+
+
+# Losing contact must NOT drop the memory — that memory is what STRIKE flies to
+# and what draws the grey '?' ghost.
+func _test_last_known_survives_loss_of_contact(v: Node) -> void:
+	var scout = _wing_unit(1, "SCOUT", Vector2.ZERO)
+	var foe = _unit(2, 1, Vector2(200.0, 0.0))
+	_fog(v, [scout, foe])
+	ok("contact made", v._vis_set_for(0).has(2))
+
+	foe.position = Vector2(scout.detect_range + 400.0, 0.0)
+	v._update_visibility()
+	ok("contact lost", not v._vis_set_for(0).has(2))
+	ok("…but the last-known entry stays", v._last_known_for(0).has(2))
+	approx("…frozen at the last place it was seen",
+		float((v._last_known_for(0)[2]["pos"] as Vector2).x), 200.0)
+
+
+# A dead enemy is NOT pruned on the tick it dies — the ghost lingers for
+# GHOST_LINGER seconds so the kill registers visually first.
+func _test_last_known_pruned_after_ghost_linger(v: Node) -> void:
+	var scout = _wing_unit(1, "SCOUT", Vector2.ZERO)
+	var foe = _unit(2, 1, Vector2(200.0, 0.0))
+	_fog(v, [scout, foe])
+	ok("contact remembered before the kill", v._last_known_for(0).has(2))
+
+	foe.hull = 0.0
+	v._update_visibility()
+	ok("a fresh kill still shows a ghost", v._last_known_for(0).has(2))
+
+	v._mission_time = TV.GHOST_LINGER + 0.001
+	v._update_visibility()
+	ok("the ghost is dropped once GHOST_LINGER expires",
+		not v._last_known_for(0).has(2))
+
+
+# ---------------------------------------------------------------------------
+# Fog-aware orders
+# ---------------------------------------------------------------------------
+
+# The intercept picker walks the side's visible-opponent array, so a nearer but
+# unseen contact must lose to a farther visible one.
+func _test_intercept_targets_visible_only(v: Node) -> void:
+	var scout = _wing_unit(1, "SCOUT", Vector2.ZERO)
+	var hidden = _unit(2, 1, Vector2(50.0, 0.0))
+	hidden.cloak_until = 100.0
+	hidden.cloak_decloak_until = 0.0
+	var seen = _unit(3, 1, Vector2(200.0, 0.0))
+	_fog(v, [scout, hidden, seen])
+	ok("the cloaked contact is not visible", not v._vis_set_for(0).has(2))
+	var pick = v._nearest_visible_enemy(Vector2.ZERO, [], 0)
+	ok("the picker returned a target", pick != null)
+	if pick != null:
+		eq("intercept takes the visible contact, not the closer hidden one",
+			pick.id, 3)
+
+
+# STRIKE on a target lost to fog flies to the remembered position, not to where
+# the target actually is.
+func _test_strike_uses_last_known_when_invisible(v: Node) -> void:
+	var start := Vector2(8000.0, 6000.0)
+	var seen_at := start + Vector2(600.0, 0.0)
+	var bomber = _wing_unit(1, "BOMBER", start)
+	bomber.detect_range = 1000.0
+	bomber.facing = 0.0
+	var foe = _unit(2, 1, seen_at, "FIGHTER")
+	_fog(v, [bomber, foe])
+	ok("the target was seen once", v._last_known_for(0).has(2))
+
+	# It cloaks and runs — the memory stays at seen_at.
+	foe.cloak_until = 100.0
+	foe.cloak_decloak_until = 0.0
+	foe.position = start + Vector2(0.0, -4000.0)
+	v._update_visibility()
+	ok("the target is now hidden", not v._vis_set_for(0).has(2))
+
+	bomber.order = TV.WingOrder.STRIKE
+	bomber.strike_target_id = 2
+	var d0: float = bomber.position.distance_to(seen_at)
+	for _i in 20:
+		v._move_wing(bomber, TV.SIM_DT)
+	ok("the striker closes on the remembered position",
+		bomber.position.distance_to(seen_at) < d0)
+	ok("…heading that way, not toward the target's real position",
+		bomber.position.x > start.x)
+	ok("…so it gets no further from where the target actually went",
+		bomber.position.distance_to(foe.position) >= 4000.0)
+
+
+func _test_strike_closes_on_a_visible_target(v: Node) -> void:
+	var start := Vector2(8000.0, 6000.0)
+	var bomber = _wing_unit(1, "BOMBER", start)
+	bomber.detect_range = 1000.0
+	bomber.facing = 0.0
+	var foe = _unit(2, 1, start + Vector2(600.0, 0.0), "FIGHTER")
+	_fog(v, [bomber, foe])
+	ok("the target is visible", v._vis_set_for(0).has(2))
+	approx("a visible target's memory tracks its live position",
+		float((v._last_known_for(0)[2]["pos"] as Vector2).x), foe.position.x)
+
+	bomber.order = TV.WingOrder.STRIKE
+	bomber.strike_target_id = 2
+	var d0: float = bomber.position.distance_to(foe.position)
+	for _i in 20:
+		v._move_wing(bomber, TV.SIM_DT)
+	ok("the striker closes on a visible target",
+		bomber.position.distance_to(foe.position) < d0)
+
+
+# ---------------------------------------------------------------------------
+# RECON sweep
+# ---------------------------------------------------------------------------
+
+func _test_recon_order_value() -> void:
+	# The order slot formerly called SCOUT. The enum is the canonical source;
+	# the value matters because it is serialized into CommandData.
+	eq("RECON is order slot 5", int(TV.WingOrder.RECON), 5)
+	eq("…and WAYPOINT follows it", int(TV.WingOrder.WAYPOINT), 6)
 
 
 func _test_scout_safe_dist() -> void:
-	approx("SCOUT_SAFE_DIST = 520", SCOUT_SAFE_DIST, 520.0)
-	ok("safe dist > max enemy detect (460)", SCOUT_SAFE_DIST > 460.0)
+	approx("SCOUT_SAFE_DIST", TV.SCOUT_SAFE_DIST, 520.0)
+	# NOTE: the safe distance is NOT outside every enemy sensor envelope any
+	# more. The enemy frigate picket reaches 620 px, so a sweeping scout
+	# holding "safe" distance from a frigate is already inside its sensors.
+	# Asserted as it is so a deliberate rebalance has to come through here.
+	var frigate: float = float(TV.ENEMY_STATS["frigate"][4])
+	var destroyer: float = float(TV.ENEMY_STATS["destroyer"][4])
+	ok("safe dist clears the destroyer/cruiser envelope",
+		TV.SCOUT_SAFE_DIST > destroyer)
+	ok("safe dist does NOT clear the frigate picket (620)",
+		TV.SCOUT_SAFE_DIST < frigate)
 
 
 func _test_recon_detect_range() -> void:
-	approx("RECON detect_range = 680", RECON_DETECT, 680.0)
-	ok("RECON detect > SCOUT_SAFE_DIST", RECON_DETECT > SCOUT_SAFE_DIST)
-	ok("RECON detect > enemy frigate (460)", RECON_DETECT > 460.0)
+	var recon: float = float(TV.WING_STATS["RECON"][W_DETECT])
+	approx("RECON detect range", recon, 800.0)
+	ok("RECON out-ranges its own safe distance", recon > TV.SCOUT_SAFE_DIST)
+	ok("RECON out-ranges the enemy frigate picket",
+		recon > float(TV.ENEMY_STATS["frigate"][4]))
+	ok("the Scout still out-senses the Recon",
+		float(TV.WING_STATS["SCOUT"][W_DETECT]) > recon)
 
 
-func _test_recon_retreats_when_enemy_close() -> void:
-	# Mirror SCOUT retreat check: enemy within SCOUT_SAFE_DIST → back away
-	var wing_pos := Vector2(400, 0)
-	var enemy_pos := Vector2(500, 0)   # 100 apart, < 520
-	var dist := wing_pos.distance_to(enemy_pos)
-	ok("RECON should retreat when enemy within safe dist", dist < SCOUT_SAFE_DIST)
+# Drives the real RECON sweep in _move_wing. Geometry is picked so the sweep
+# leg and the retreat leg are perpendicular: the orbit pulls +y, the retreat
+# pushes +x. Only the retreat can move the craft along +x.
+func _recon_sweep_drift_x(v: Node, enemy_offset: float) -> float:
+	var at := Vector2(8000.0, 6000.0)
+	var recon = _wing_unit(1, "RECON", at)
+	recon.order = TV.WingOrder.RECON
+	recon.patrol_center = at
+	recon.patrol_angle = PI / 2.0     # sweep destination lies at +y
+	recon.facing = PI / 2.0
+	var foe = _unit(2, 1, at + Vector2(enemy_offset, 0.0))
+	_fog(v, [recon, foe])
+	ok("the sweeping craft can see the contact at %.0f px" % absf(enemy_offset),
+		v._vis_set_for(0).has(2))
+	for _i in 10:
+		v._move_wing(recon, TV.SIM_DT)
+	return recon.position.x - at.x
 
 
-func _test_non_recon_no_retreat() -> void:
-	# Only RECON wings retreat on SCOUT order
-	var unit_type := "FIGHTER"
-	ok("non-RECON wing: no retreat check", unit_type != "RECON")
+func _test_recon_retreats_when_enemy_close(v: Node) -> void:
+	# Enemy 200 px to the -x side: inside SCOUT_SAFE_DIST → push away (+x).
+	var dx := _recon_sweep_drift_x(v, -200.0)
+	ok("a RECON wing backs away from a contact inside SCOUT_SAFE_DIST", dx > 1.0)
+
+
+func _test_recon_holds_course_when_enemy_is_far(v: Node) -> void:
+	# Same contact at 600 px — outside SCOUT_SAFE_DIST (520), still well inside
+	# the Recon's 800 px sensors, so visibility is not what gates the retreat.
+	var dx := _recon_sweep_drift_x(v, -600.0)
+	ok("a contact outside SCOUT_SAFE_DIST does not push the sweep off course",
+		dx <= 1.0)
 
 
 # ---------------------------------------------------------------------------
-# New wing types
+# Capital / new wing types
 # ---------------------------------------------------------------------------
 
 func _test_new_wing_bay_slots() -> void:
-	eq("RECON = 1 bay",            BAY_SLOTS["RECON"]      as int, 1)
+	eq("RECON = 1 bay", int(WingData.BAY_SLOTS[WingData.WingType.RECON]), 1)
 	# Capitals do not occupy hangar bays — they fly alongside the carrier.
-	eq("FRIGATE consumes 0 bays",   BAY_SLOTS["FRIGATE"]   as int, 0)
-	eq("DESTROYER consumes 0 bays", BAY_SLOTS["DESTROYER"] as int, 0)
-	eq("CRUISER consumes 0 bays",   BAY_SLOTS["CRUISER"]   as int, 0)
-	# Escort-slot costs scale with capital size
-	eq("FRIGATE = 1 escort slot",   ESCORT_SLOTS["FRIGATE"]   as int, 1)
-	eq("DESTROYER = 2 escort slots", ESCORT_SLOTS["DESTROYER"] as int, 2)
-	eq("CRUISER = 3 escort slots",  ESCORT_SLOTS["CRUISER"]   as int, 3)
-	# Carrier classes scale escort capacity
-	eq("Escort carrier = 2 escort slots",  CARRIER_ESCORTS[0], 2)
-	eq("Fleet carrier = 4 escort slots",   CARRIER_ESCORTS[1], 4)
-	eq("Super carrier = 6 escort slots",   CARRIER_ESCORTS[2], 6)
+	eq("FRIGATE consumes 0 bays",   int(WingData.BAY_SLOTS[WingData.WingType.FRIGATE]), 0)
+	eq("DESTROYER consumes 0 bays", int(WingData.BAY_SLOTS[WingData.WingType.DESTROYER]), 0)
+	eq("CRUISER consumes 0 bays",   int(WingData.BAY_SLOTS[WingData.WingType.CRUISER]), 0)
+	# Escort-slot costs scale with capital size.
+	eq("FRIGATE = 1 escort slot",
+		int(WingData.ESCORT_SLOTS[WingData.WingType.FRIGATE]), 1)
+	eq("DESTROYER = 2 escort slots",
+		int(WingData.ESCORT_SLOTS[WingData.WingType.DESTROYER]), 2)
+	eq("CRUISER = 3 escort slots",
+		int(WingData.ESCORT_SLOTS[WingData.WingType.CRUISER]), 3)
+	# No small craft may claim an escort slot, and no capital a bay.
+	for wt in WingData.ESCORT_SLOTS.keys():
+		eq("a capital type claims no bay", int(WingData.BAY_SLOTS[wt]), 0)
+	# Carrier classes scale escort capacity.
+	eq("Escort carrier = 2 escort slots",
+		int(GameManager.CARRIER_STATS[GameManager.CarrierClass.ESCORT]["escorts"]), 2)
+	eq("Fleet carrier = 4 escort slots",
+		int(GameManager.CARRIER_STATS[GameManager.CarrierClass.FLEET]["escorts"]), 4)
+	eq("Super carrier = 6 escort slots",
+		int(GameManager.CARRIER_STATS[GameManager.CarrierClass.SUPER]["escorts"]), 6)
 
 
-func _test_new_wing_ordnance_never_dry() -> void:
-	# Capital ships have 0/0/0 ordnance — same as shuttle, never triggers WINCHESTER
-	var cap_types := ["FRIGATE", "DESTROYER", "CRUISER"]
-	for t: String in cap_types:
-		var w := _wing(t, 0, 0, 0, 0, 0, 0)
-		var max_m: int = w["max_missiles"] as int
-		var max_a: int = w["max_ammo"] as int
-		var max_t: int = w["max_torpedoes"] as int
-		ok("%s: all ordnance maxes are 0" % t, max_m == 0 and max_a == 0 and max_t == 0)
+func _test_new_wing_ordnance_never_dry(v: Node) -> void:
+	# Capital wings carry no magazines, so WINCHESTER auto-RTB can never fire
+	# on them. Asserted through the real _wing_is_dry over real hardpoints.
+	for t: String in ["FRIGATE", "DESTROYER", "CRUISER"]:
+		var ord: Array = Weapons.WING_ORDNANCE[t]
+		ok("%s carries no magazines" % t,
+			int(ord[0]) == 0 and int(ord[1]) == 0 and int(ord[2]) == 0)
+		var u = _wing_unit(90, t, Vector2.ZERO)
+		v._populate_weapons(u)
+		ok("%s has hardpoints" % t, not u.weapons.is_empty())
+		ok("%s is never dry" % t, not v._wing_is_dry(u))
+	# The contrast case: a small craft out of everything IS dry.
+	var dry = _wing_unit(91, "FIGHTER", Vector2.ZERO)
+	v._populate_weapons(dry)
+	dry.missiles = 0; dry.ammo = 0; dry.torpedoes = 0
+	ok("an empty fighter is dry", v._wing_is_dry(dry))
 
 
 func _test_cruiser_min_class() -> void:
-	eq("CRUISER requires min class 1 (Fleet)", WING_MIN_CLASS.get("CRUISER", 0) as int, 1)
-	eq("FRIGATE requires no min class", WING_MIN_CLASS.get("FRIGATE", 0) as int, 0)
-	eq("RECON requires no min class",   WING_MIN_CLASS.get("RECON", 0) as int, 0)
+	eq("CRUISER requires min class 1 (Fleet)",
+		int(CampaignCmds.WING_MIN_CLASS.get(WingData.WingType.CRUISER, 0)), 1)
+	eq("FRIGATE requires no min class",
+		int(CampaignCmds.WING_MIN_CLASS.get(WingData.WingType.FRIGATE, 0)), 0)
+	eq("RECON requires no min class",
+		int(CampaignCmds.WING_MIN_CLASS.get(WingData.WingType.RECON, 0)), 0)
 
 
 func _test_shop_costs() -> void:
-	eq("RECON cost = 300",      WING_COSTS["RECON"]      as int, 300)
-	eq("FRIGATE cost = 700",    WING_COSTS["FRIGATE"]    as int, 700)
-	eq("DESTROYER cost = 1100", WING_COSTS["DESTROYER"]  as int, 1100)
-	eq("CRUISER cost = 2000",   WING_COSTS["CRUISER"]    as int, 2000)
-	ok("capital ships cost more than fighters",
-		(WING_COSTS["FRIGATE"] as int) > 250)
+	var costs: Dictionary = CampaignCmds.WING_COSTS
+	eq("RECON cost",     int(costs[WingData.WingType.RECON]), 300)
+	eq("FRIGATE cost",   int(costs[WingData.WingType.FRIGATE]), 700)
+	eq("DESTROYER cost", int(costs[WingData.WingType.DESTROYER]), 1100)
+	eq("CRUISER cost",   int(costs[WingData.WingType.CRUISER]), 2000)
+	ok("capital ships cost more than the fighter they escort",
+		int(costs[WingData.WingType.FRIGATE]) > int(costs[WingData.WingType.FIGHTER]))
+	# Capital prices are strictly ordered by escort-slot cost.
+	ok("DESTROYER outprices FRIGATE",
+		int(costs[WingData.WingType.DESTROYER]) > int(costs[WingData.WingType.FRIGATE]))
+	ok("CRUISER outprices DESTROYER",
+		int(costs[WingData.WingType.CRUISER]) > int(costs[WingData.WingType.DESTROYER]))
