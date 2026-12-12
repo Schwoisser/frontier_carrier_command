@@ -11,6 +11,12 @@ const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
+# The legacy procedural blips — see the forwarder block further down for what
+# stays on this node and why.
+const BlipVisuals = preload("res://scripts/render/BlipVisuals.gd")
+# SVG units are 2x the in-game pixel size. ONE definition, in BlipVisuals:
+# this is an alias, never a second copy (it is sim-visible via _hardpoint_world).
+const _SVG_S = BlipVisuals.SVG_S
 const MainNav = preload("res://scripts/ui/MainNav.gd")
 const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
 const Pal = preload("res://scripts/render/TacticalPalette.gd")
@@ -1455,19 +1461,7 @@ func _sim_step() -> void:
 	if TacticalBotControllerScript.should_decide(_sim_tick):
 		_run_bot_controllers()
 
-	# Expire any active speed boost whose burn window has elapsed. Used by
-	# the Heavy Fighter Dive Boost and the enemy Frigate Phantom Veil — both
-	# stash their reset deadline in dive_until.
-	for unit: TUnit in _units.values():
-		if unit.speed_mul > 1.0 and unit.dive_until > 0.0 and _mission_time >= unit.dive_until:
-			unit.speed_mul = 1.0
-			unit.dive_until = -1.0
-		# Fighter Split-S decay — restore baseline speed and turn_rate when the
-		# 2.5 s window expires. Stamped by _try_passive_split_s.
-		if unit.splits_until > 0.0 and _mission_time >= unit.splits_until:
-			unit.splits_until = -1.0
-			unit.speed_mul = 1.0
-			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
+	_tick_ability_decay()
 
 	# HOOK on_tick — every faction with a unit in this view, ascending id.
 	for f: int in _active_factions:
@@ -1538,12 +1532,69 @@ func _sim_step() -> void:
 	if _carrier_hit_flash > 0.0:
 		_carrier_hit_flash = maxf(0.0, _carrier_hit_flash - delta * 1.8)
 
-	# DEFEND wave timer — mission-only ticker; hard-stops once the mission
-	# resolves so a dismissed-debrief player isn't fed fresh DEFEND waves.
-	# Mechanism A: the first wave is gated on the carrier reaching the bastion
-	# (_mission_engaged_time, set by _mission_contact's station test) so the 8x-map
-	# approach doesn't burn waves before the player arrives — with a wall-clock
-	# ceiling so a player who never closes is still eventually pressured.
+	_tick_defend_waves(delta)
+
+	_tick_scan_nodes(delta)
+
+	_tick_stealth_encounter(delta)
+
+	# Notification timer
+	if _notif_ttl > 0.0:
+		_notif_ttl -= delta
+
+	_tick_base_dock()
+
+	_tick_resupply_docks()
+
+	if _resupply_msg_ttl > 0.0:
+		_resupply_msg_ttl -= delta
+
+	_perf_begin("dock_repair")
+	_tick_docked_repair(delta)
+	_perf_end("dock_repair")
+
+	_tick_auto_scramble(delta)
+
+	_perf_begin("mission")
+	if _mission_state == "active":
+		_tick_carrier_strike_reinforcements()
+		_check_mission()
+	elif _mission_state in ["success", "failure"]:
+		_end_timer -= delta
+		if _end_timer <= 0.0:
+			_resolve_mission()
+	# "resolved": mission is over; no mission tickers, but combat keeps running
+	# (the live-sector loops above already executed regardless of _mission_state).
+	_perf_end("mission")
+
+	_perf_begin("fog")
+	_update_visibility()
+	_perf_end("fog")
+
+
+# Expire any active speed boost whose burn window has elapsed. Used by
+# the Heavy Fighter Dive Boost and the enemy Frigate Phantom Veil — both
+# stash their reset deadline in dive_until.
+func _tick_ability_decay() -> void:
+	for unit: TUnit in _units.values():
+		if unit.speed_mul > 1.0 and unit.dive_until > 0.0 and _mission_time >= unit.dive_until:
+			unit.speed_mul = 1.0
+			unit.dive_until = -1.0
+		# Fighter Split-S decay — restore baseline speed and turn_rate when the
+		# 2.5 s window expires. Stamped by _try_passive_split_s.
+		if unit.splits_until > 0.0 and _mission_time >= unit.splits_until:
+			unit.splits_until = -1.0
+			unit.speed_mul = 1.0
+			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
+
+
+# DEFEND wave timer — mission-only ticker; hard-stops once the mission
+# resolves so a dismissed-debrief player isn't fed fresh DEFEND waves.
+# Mechanism A: the first wave is gated on the carrier reaching the bastion
+# (_mission_engaged_time, set by _mission_contact's station test) so the 8x-map
+# approach doesn't burn waves before the player arrives — with a wall-clock
+# ceiling so a player who never closes is still eventually pressured.
+func _tick_defend_waves(delta: float) -> void:
 	if _mission_state == "active" and not _all_waves_spawned and not _wave_data.is_empty():
 		if _mission_engaged_time >= 0.0 or _mission_time >= DEFEND_WAVE_CEILING:
 			_wave_timer -= delta
@@ -1551,8 +1602,10 @@ func _sim_step() -> void:
 				_wave_timer = WAVE_INTERVAL
 				_spawn_next_wave()
 
-	# RECON scan progress (multi-node) — mission-only ticker; hard-stops on
-	# resolution so nodes can't be scanned after the objective is over.
+
+# RECON scan progress (multi-node) — mission-only ticker; hard-stops on
+# resolution so nodes can't be scanned after the objective is over.
+func _tick_scan_nodes(delta: float) -> void:
 	if _mission_state == "active" and not _scan_nodes.is_empty() and not _scan_done:
 		_update_scan_node_reveals()
 		var all_done := true
@@ -1584,7 +1637,9 @@ func _sim_step() -> void:
 			_scan_done = true
 			_notif("SCAN COMPLETE", 3.0)
 
-	# Stealth encounter timer
+
+# Stealth encounter timer
+func _tick_stealth_encounter(delta: float) -> void:
 	if _jump_points.size() > 0 and _mission_state == "active":
 		_encounter_timer -= delta
 		if _encounter_timer <= 0.0:
@@ -1597,19 +1652,17 @@ func _sim_step() -> void:
 					_current_sector_idx]), 0.03):
 				_maybe_stealth_encounter()
 
-	# Notification timer
-	if _notif_ttl > 0.0:
-		_notif_ttl -= delta
 
-	# Base dock (Part 6) — when a human commander's carrier first parks at ITS
-	# OWN SIDE's base, replenish THAT commander's WINGS for free (refill
-	# craft / replace KIA pilots / model maintenance). The carrier HULL is NOT
-	# healed here — drydock-only repair, at the cost of war ticks (decision #7).
-	# Edge-flagged per commander so it fires once per dock and rearms when the
-	# carrier leaves the dock zone. Every commander on this map, ascending id,
-	# keyed off its own carrier (§11.9 hazard 7) — never the viewer's. The gate
-	# is side-relative, so this one loop serves both sides' commanders: in a
-	# sector either side holds, only that side's humans dock here.
+# Base dock (Part 6) — when a human commander's carrier first parks at ITS
+# OWN SIDE's base, replenish THAT commander's WINGS for free (refill
+# craft / replace KIA pilots / model maintenance). The carrier HULL is NOT
+# healed here — drydock-only repair, at the cost of war ticks (decision #7).
+# Edge-flagged per commander so it fires once per dock and rearms when the
+# carrier leaves the dock zone. Every commander on this map, ascending id,
+# keyed off its own carrier (§11.9 hazard 7) — never the viewer's. The gate
+# is side-relative, so this one loop serves both sides' commanders: in a
+# sector either side holds, only that side's humans dock here.
+func _tick_base_dock() -> void:
 	if _base_pos != Vector2.ZERO or not _docked_at_base.is_empty():
 		for dpid: int in _instance_human_ids():
 			var at_base_now: bool = _commander_at_friendly_base(dpid)
@@ -1620,8 +1673,10 @@ func _sim_step() -> void:
 			elif not at_base_now and was_docked:
 				_docked_at_base.erase(dpid)
 
-	# Resupply dock check — each commander's transport docks with THAT
-	# commander's carrier (§11.9 hazard 3), in ascending owner order.
+
+# Resupply dock check — each commander's transport docks with THAT
+# commander's carrier (§11.9 hazard 3), in ascending owner order.
+func _tick_resupply_docks() -> void:
 	var run_pids: Array = _resupply_runs.keys()
 	run_pids.sort()
 	for rpid: int in run_pids:
@@ -1639,11 +1694,9 @@ func _sim_step() -> void:
 			_resupply_msg     = "TRANSPORT DESTROYED"
 			_resupply_msg_ttl = 3.0
 
-	if _resupply_msg_ttl > 0.0:
-		_resupply_msg_ttl -= delta
 
-	_perf_begin("dock_repair")
-	# Tick rearm timers and repair hull for docked wings
+# Tick rearm timers and repair hull for docked wings
+func _tick_docked_repair(delta: float) -> void:
 	for unit: TUnit in _units.values():
 		if unit.is_wing and unit.docked and unit.hull > 0.0 and unit.dock_timer > 0.0:
 			unit.dock_timer = maxf(0.0, unit.dock_timer - delta)
@@ -1657,13 +1710,14 @@ func _sim_step() -> void:
 		if unit.docked:
 			continue
 		unit.hull = minf(1.0, unit.hull + Weapons.CAP_REPAIR_RATE * delta)
-	_perf_end("dock_repair")
 
-	# Auto-scramble: if a human commander's carrier just took damage, launch
-	# every ready wing THAT commander owns (§11.9 hazard 3 — per owner, not per
-	# viewer). A combat-survivability reflex (not a mission ticker) — keep it
-	# live while the mission is active OR resolved (combat continues in the
-	# persistent sector). Bot commanders are driven by TacticalBotController.
+
+# Auto-scramble: if a human commander's carrier just took damage, launch
+# every ready wing THAT commander owns (§11.9 hazard 3 — per owner, not per
+# viewer). A combat-survivability reflex (not a mission ticker) — keep it
+# live while the mission is active OR resolved (combat continues in the
+# persistent sector). Bot commanders are driven by TacticalBotController.
+func _tick_auto_scramble(delta: float) -> void:
 	if _scramble_cooldown > 0.0:
 		_scramble_cooldown = maxf(0.0, _scramble_cooldown - delta)
 	if _can_navigate():
@@ -1675,22 +1729,6 @@ func _sim_step() -> void:
 			if ch < float(_carrier_prev_hulls.get(spid, 1.0)) - 0.0001:
 				_scramble_ready_wings(spid)
 			_carrier_prev_hulls[spid] = ch
-
-	_perf_begin("mission")
-	if _mission_state == "active":
-		_tick_carrier_strike_reinforcements()
-		_check_mission()
-	elif _mission_state in ["success", "failure"]:
-		_end_timer -= delta
-		if _end_timer <= 0.0:
-			_resolve_mission()
-	# "resolved": mission is over; no mission tickers, but combat keeps running
-	# (the live-sector loops above already executed regardless of _mission_state).
-	_perf_end("mission")
-
-	_perf_begin("fog")
-	_update_visibility()
-	_perf_end("fog")
 
 
 
@@ -2432,7 +2470,8 @@ func _draw_world() -> void:
 		]
 		var small_br: bool = br_px < 11.0
 		var dash: float = 2.0 if small_br else 3.0
-		_svg_dashed_poly(ghost_sp, _CAP_FWD, _CAP_PERP, bracket,
+		BlipVisuals.svg_dashed_poly(self, ghost_sp,
+			BlipVisuals.CAP_FWD, BlipVisuals.CAP_PERP, bracket,
 			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.5), 1.0 if small_br else 1.2, dash, dash)
 		# "?" marker beside ghost + "LAST KNOWN T-MM:SS" sublabel (§11). The
 		# sublabel only reads close in; zoomed out the "?" alone marks it.
@@ -11335,580 +11374,42 @@ const _GHOST_HULL_TYPES: Array = [
 	"FIGHTER", "HEAVY_FIGHTER", "BOMBER"]
 
 
-# The procedural Federation blip for a hull — the last step of
-# ShipVisuals.draw_ship (scripts/render/ShipVisuals.gd), which is the one entry
-# point every ship is drawn through. Never call a _blip_* ship function from a
-# draw site; add or swap a look in ShipVisuals instead.
-func _draw_federation_ship(unit_type: String, carrier_class: int, pos: Vector2,
-		facing: float, col: Color, hull: float, variant: String) -> void:
-	match unit_type:
-		"CARRIER":         _blip_player_carrier(pos, col, hull, carrier_class, facing)
-		"transport":       _blip_transport(pos, col, variant == "decoy")
-		"station":         _blip_station(pos, col)
-		"carrier":         _blip_enemy_carrier(pos, col, facing)
-		"support_carrier": _blip_support_carrier(pos, col, facing)
-		"cruiser":         _blip_cruiser(pos, col, facing)
-		"destroyer":       _blip_destroyer(pos, col, facing)
-		"frigate":         _blip_frigate(pos, col, facing, variant == "stealth")
-		_:                 _blip_wing(pos, facing, unit_type, col)
-
-
-# Wing blip shapes
+# ---------------------------------------------------------------------------
+# Procedural blips (BlipVisuals) — forwarders
+# ---------------------------------------------------------------------------
 #
-# All silhouettes mirror the SVG sprite sheet (Frontier Carrier Command
-# Sprites.html). SVG convention: nose points up (-y), +x is right of nose.
-# SVG units are 2× the in-game pixel size, so we render at scale 0.5.
+# The blip silhouettes themselves live in scripts/render/BlipVisuals.gd
+# (RefactorPlan Phase 4 step 4). What stays here is the small surface other
+# code reaches by name:
+#
+#   _draw_federation_ship  ShipVisuals' last fallback is a duck-typed
+#                          `canvas.call("_draw_federation_ship", ...)`, so the
+#                          NAME has to exist on this node. _pulse is the one
+#                          view value the blips read, so it is passed in here.
+#   _SVG_S / _svg_pt       NOT render-only: _hardpoint_world maps a hardpoint
+#                          through them to get a projectile's spawn position,
+#                          and that is hashed. They are DEFINED once, in
+#                          BlipVisuals; the _SVG_S alias (declared with the
+#                          preloads at the top of this file) and the forwarder
+#                          below are the sim side's handle on that one
+#                          definition — never a second copy.
+#                          tests/unit/TestStaticDraw.gd asserts they agree.
 
-const _SVG_S := 0.5
-
-# Capital sprites render 2× larger than small craft to make the size hierarchy
-# read at a glance. Applied by pre-scaling the (fwd, perp) basis vectors fed
-# into _svg_pt before drawing — every _svg_*-helper call inherits the scale.
-# draw_circle radii and dashed-poly dash widths in capital blip functions are
-# multiplied by this constant manually since they don't go through the basis.
-const _CAP_SPRITE_SCALE := 2.0
-
-
-# Map an SVG point into world space at center sp, given facing and forward/perp
-# basis vectors. SVG -y → +fwd; SVG +x → +perp.
+# Map an SVG point into world space at center sp (nose-up authoring
+# convention). Sim-visible through _hardpoint_world — see the note above.
 func _svg_pt(sp: Vector2, fwd: Vector2, perp: Vector2,
 		sx: float, sy: float) -> Vector2:
-	return sp + perp * (sx * _SVG_S) - fwd * (sy * _SVG_S)
+	return BlipVisuals.svg_pt(sp, fwd, perp, sx, sy)
 
 
-# Compute a draw_circle radius in capital-blip world space. draw_circle radii
-# bypass the (fwd, perp) basis (which is already pre-scaled by _CAP_SPRITE_SCALE
-# in capital blip functions), so the SVG-authored radius is multiplied by the
-# SVG-to-pixel ratio AND the capital scale. The literal `* 2.0` mirrors the
-# 2× capital-render convention shared with the basis pre-scale.
-func _cap_radius(r: float) -> float:
-	return r * _SVG_S * 2.0 * _CAP_SPRITE_SCALE
-
-
-# Stroke a closed polygon defined by SVG points. Optional translucent fill.
-func _svg_poly(sp: Vector2, fwd: Vector2, perp: Vector2,
-		svg_pts: Array, col: Color, stroke_w: float, fill: Color = Color(0,0,0,0)) -> void:
-	var pts := PackedVector2Array()
-	for p in svg_pts:
-		var v: Vector2 = p
-		pts.append(_svg_pt(sp, fwd, perp, v.x, v.y))
-	if fill.a > 0.0:
-		draw_colored_polygon(pts, fill)
-	pts.append(pts[0])
-	draw_polyline(pts, col, stroke_w)
-
-
-# Stroke a single line between two SVG points.
-func _svg_line(sp: Vector2, fwd: Vector2, perp: Vector2,
-		ax: float, ay: float, bx: float, by: float,
-		col: Color, w: float) -> void:
-	draw_line(
-		_svg_pt(sp, fwd, perp, ax, ay),
-		_svg_pt(sp, fwd, perp, bx, by),
-		col, w)
-
-
-func _blip_wing(sp: Vector2, facing: float, wtype: String, col: Color) -> void:
-	var fwd  := Vector2(cos(facing), sin(facing))
-	var perp := Vector2(-sin(facing), cos(facing))
-	# Player capitals share this dispatcher with small craft but render at the
-	# capital sprite scale — pre-scale the basis so every routed _svg_pt point
-	# doubles in world space (matches the enemy capital silhouette size).
-	if wtype == "FRIGATE" or wtype == "DESTROYER" or wtype == "CRUISER":
-		fwd *= _CAP_SPRITE_SCALE
-		perp *= _CAP_SPRITE_SCALE
-	var fill_30 := Color(col.r, col.g, col.b, 0.30)
-	var fill_10 := Color(col.r, col.g, col.b, 0.10)
-
-	match wtype:
-		"SCOUT":
-			# 6-dot fading tail behind nose, then center dot, then nose tick
-			for i in 6:
-				var p := _svg_pt(sp, fwd, perp, 0.0, 4.0 + float(i) * 3.5)
-				var r: float = (1.6 - float(i) * 0.18) * _SVG_S
-				var a: float = 0.85 - float(i) * 0.13
-				draw_circle(p, r, Color(col.r, col.g, col.b, a))
-			draw_circle(sp, 2.6 * _SVG_S, col)
-			_svg_line(sp, fwd, perp, 0, -3, 0, -6, col, 0.8)
-
-		"FIGHTER":
-			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -12), Vector2(10, 8), Vector2(-10, 8)
-			], col, 1.2)
-			_svg_line(sp, fwd, perp, 0, -12, 0, -16, col, 1.0)
-
-		"HEAVY_FIGHTER":
-			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -15), Vector2(12, 11), Vector2(-12, 11)
-			], col, 1.2)
-			_svg_line(sp, fwd, perp, -12, 11, -18, 11, col, 1.2)
-			_svg_line(sp, fwd, perp,  12, 11,  18, 11, col, 1.2)
-			_svg_line(sp, fwd, perp, 0, -15, 0, -19, col, 1.0)
-
-		"BOMBER":
-			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -10), Vector2(16, 10), Vector2(-16, 10)
-			], col, 1.2, fill_30)
-			# Cockpit detail
-			_svg_line(sp, fwd, perp, -6, -7, 6, -7,
-				Color(col.r, col.g, col.b, 0.6), 0.8)
-			_svg_line(sp, fwd, perp, 0, -10, 0, -14, col, 1.0)
-
-		"GUNSHIP":
-			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -12), Vector2(12, 0), Vector2(0, 12), Vector2(-12, 0)
-			], col, 1.2)
-			# Outward ticks at each diamond vertex
-			_svg_line(sp, fwd, perp, 0, -12, 0, -17, col, 1.0)
-			_svg_line(sp, fwd, perp, 0,  12, 0,  17, col, 1.0)
-			_svg_line(sp, fwd, perp, -12, 0, -17, 0, col, 1.0)
-			_svg_line(sp, fwd, perp,  12, 0,  17, 0, col, 1.0)
-
-		"SHUTTLE":
-			# Rounded square (approximated as a plain rect at this scale)
-			_svg_poly(sp, fwd, perp, [
-				Vector2(-10, -10), Vector2(10, -10),
-				Vector2(10, 10),   Vector2(-10, 10)
-			], col, 1.2)
-			# Faint horizontal bisect
-			_svg_line(sp, fwd, perp, -6, 0, 6, 0,
-				Color(col.r, col.g, col.b, 0.5), 0.6)
-
-		"RECON":
-			_svg_line(sp, fwd, perp, 0, -12, 0, 12, col, 1.2)
-			_svg_line(sp, fwd, perp, -12, 0, 12, 0, col, 1.2)
-			draw_circle(sp, 1.8 * _SVG_S, col)
-
-		"FRIGATE":
-			# Elongated hex hull, central spine, hardpoint pips, engine bloom
-			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -20), Vector2(7, -13), Vector2(7, 13),
-				Vector2(0,  20), Vector2(-7, 13), Vector2(-7, -13)
-			], col, 1.4, fill_10)
-			_svg_line(sp, fwd, perp, 0, -17, 0, 17, col, 1.0)
-			_svg_line(sp, fwd, perp, 0, -20, 0, -25, col, 1.0)
-			_svg_line(sp, fwd, perp,  7, 0,  10, 0, col, 0.9)
-			_svg_line(sp, fwd, perp, -7, 0, -10, 0, col, 0.9)
-			draw_circle(_svg_pt(sp, fwd, perp,  2.5, 18), _cap_radius(1.2), col)
-			draw_circle(_svg_pt(sp, fwd, perp, -2.5, 18), _cap_radius(1.2), col)
-
-		"DESTROYER":
-			# Chamfered octagon hull, spine, deck divider, 4 turret pips, bridge
-			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -28), Vector2(8, -22), Vector2(11, -12),
-				Vector2(11,  12), Vector2(8,  22), Vector2(0,  28),
-				Vector2(-8,  22), Vector2(-11, 12), Vector2(-11, -12),
-				Vector2(-8, -22)
-			], col, 1.6, fill_10)
-			_svg_line(sp, fwd, perp, 0, -25, 0, 25, col, 1.0)
-			_svg_line(sp, fwd, perp, -11, 0, 11, 0, col, 0.9)
-			_svg_line(sp, fwd, perp, 0, -28, 0, -34, col, 1.0)
-			draw_circle(_svg_pt(sp, fwd, perp,  6, -12), _cap_radius(1.6), col)
-			draw_circle(_svg_pt(sp, fwd, perp, -6, -12), _cap_radius(1.6), col)
-			draw_circle(_svg_pt(sp, fwd, perp,  6,  12), _cap_radius(1.6), col)
-			draw_circle(_svg_pt(sp, fwd, perp, -6,  12), _cap_radius(1.6), col)
-			_svg_poly(sp, fwd, perp, [
-				Vector2(-2, -3), Vector2(2, -3),
-				Vector2(2,  3),  Vector2(-2, 3)
-			], col, 0.8, col)
-
-		"CRUISER":
-			# Long chamfered octagon, thick spine, 2 deck dividers,
-			# 6 turret pips, bridge bar — apex friendly escort
-			_svg_poly(sp, fwd, perp, [
-				Vector2(0, -38), Vector2(10, -30), Vector2(15, -18),
-				Vector2(15,  18), Vector2(10,  30), Vector2(0,  38),
-				Vector2(-10, 30), Vector2(-15, 18), Vector2(-15, -18),
-				Vector2(-10, -30)
-			], col, 1.6, fill_10)
-			_svg_line(sp, fwd, perp, 0, -34, 0, 34, col, 1.4)
-			_svg_line(sp, fwd, perp, -15, -12, 15, -12, col, 0.9)
-			_svg_line(sp, fwd, perp, -15,  12, 15,  12, col, 0.9)
-			_svg_line(sp, fwd, perp, 0, -38, 0, -44, col, 1.2)
-			draw_circle(_svg_pt(sp, fwd, perp,  8, -22), _cap_radius(1.8), col)
-			draw_circle(_svg_pt(sp, fwd, perp, -8, -22), _cap_radius(1.8), col)
-			draw_circle(_svg_pt(sp, fwd, perp,  8,   0), _cap_radius(1.8), col)
-			draw_circle(_svg_pt(sp, fwd, perp, -8,   0), _cap_radius(1.8), col)
-			draw_circle(_svg_pt(sp, fwd, perp,  8,  22), _cap_radius(1.8), col)
-			draw_circle(_svg_pt(sp, fwd, perp, -8,  22), _cap_radius(1.8), col)
-			_svg_poly(sp, fwd, perp, [
-				Vector2(-3, -5), Vector2(3, -5),
-				Vector2(3,  5),  Vector2(-3, 5)
-			], col, 0.8, col)
-
-		_:
-			draw_circle(sp, 5.0, col)
-
-
-# Capital ship blips
-#
-# Geometry mirrors the SVG sprite sheet. Capital ships use a fixed orientation
-# (no facing rotation) — fwd/perp are world-aligned.
-
-const _CAP_FWD  := Vector2(0, -1)   # SVG -y → world up
-const _CAP_PERP := Vector2(1,  0)   # SVG +x → world right
-
-
-# Stroke a single edge between two SVG points with a dash pattern.
-# dash_on/dash_off are SVG units (matches stroke-dasharray="N M").
-func _svg_dashed_edge(sp: Vector2, fwd: Vector2, perp: Vector2,
-		ax: float, ay: float, bx: float, by: float,
-		col: Color, w: float, dash_on: float, dash_off: float) -> void:
-	var a := _svg_pt(sp, fwd, perp, ax, ay)
-	var b := _svg_pt(sp, fwd, perp, bx, by)
-	var total := a.distance_to(b)
-	if total <= 0.0:
-		return
-	var dir := (b - a) / total
-	var step: float = (dash_on + dash_off) * _SVG_S
-	var on_len: float = dash_on * _SVG_S
-	var t: float = 0.0
-	while t < total:
-		var seg_end: float = minf(t + on_len, total)
-		draw_line(a + dir * t, a + dir * seg_end, col, w)
-		t += step
-
-
-# Stroke the perimeter of a polygon with a dash pattern (SVG units).
-func _svg_dashed_poly(sp: Vector2, fwd: Vector2, perp: Vector2,
-		svg_pts: Array, col: Color, w: float,
-		dash_on: float, dash_off: float) -> void:
-	var n: int = svg_pts.size()
-	for i in n:
-		var a: Vector2 = svg_pts[i]
-		var b: Vector2 = svg_pts[(i + 1) % n]
-		_svg_dashed_edge(sp, fwd, perp, a.x, a.y, b.x, b.y, col, w, dash_on, dash_off)
-
-
-# Player carrier — sized by class (Escort / Fleet / Super), with deck lines,
-# dock notches, optional superstructure / antenna, hull-damage cracks, and
-# venting flicker dots.
-func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, facing: float) -> void:
-	# Player-carrier sprite has SVG +x as the long axis (forward); rotate the
-	# basis so SVG +x aligns with `facing` and SVG -y is 90° left of nose.
-	var c := cos(facing)
-	var s := sin(facing)
-	var perp := Vector2(c, s) * _CAP_SPRITE_SCALE
-	var fwd  := Vector2(s, -c) * _CAP_SPRITE_SCALE
-
-	# Class config: width × height in SVG units, deck line count, notch count
-	var cfg: Array
-	match class_idx:
-		1:  cfg = [100.0, 56.0, 1, 6, true,  false]   # Fleet
-		2:  cfg = [128.0, 68.0, 2, 8, true,  true]    # Super
-		_:  cfg = [72.0,  44.0, 1, 4, false, false]   # Escort
-
-	var w: float = cfg[0]
-	var h: float = cfg[1]
-	var decks: int = cfg[2]
-	var notches: int = cfg[3]
-	var supr: bool = cfg[4]
-	var antenna: bool = cfg[5]
-
-	var fill_12 := Color(col.r, col.g, col.b, 0.12 * col.a)
-
-	# Hull rectangle
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-w * 0.5, -h * 0.5), Vector2( w * 0.5, -h * 0.5),
-		Vector2( w * 0.5,  h * 0.5), Vector2(-w * 0.5,  h * 0.5),
-	], col, 1.4, fill_12)
-
-	# Deck lines — horizontal strips inset 2 SVG units from each edge
-	for i in decks:
-		var y: float = -h * 0.5 + float(i + 1) * (h / float(decks + 1))
-		_svg_line(sp, fwd, perp, -w * 0.5 + 2.0, y, w * 0.5 - 2.0, y, col, 0.9)
-
-	# Dock notches — short ticks projecting from the top edge
-	for i in notches:
-		var x: float = -w * 0.5 + float(i + 1) * (w / float(notches + 1))
-		_svg_line(sp, fwd, perp, x, -h * 0.5, x, -h * 0.5 + 4.0, col, 1.0)
-
-	# Superstructure block
-	if supr:
-		var supr_col := Color(col.r, col.g, col.b, 0.5 * col.a)
-		_svg_poly(sp, fwd, perp, [
-			Vector2(w * 0.5 - 12.0, h * 0.5 - 2.0),
-			Vector2(w * 0.5 - 2.0,  h * 0.5 - 2.0),
-			Vector2(w * 0.5 - 2.0,  h * 0.5 + 4.0),
-			Vector2(w * 0.5 - 12.0, h * 0.5 + 4.0),
-		], col, 0.6, supr_col)
-
-	# Antenna mast (Supercarrier only)
-	if antenna:
-		_svg_line(sp, fwd, perp, -w * 0.5 + 4.0, -h * 0.5,
-			-w * 0.5 + 4.0, -h * 0.5 - 8.0, col, 0.8)
-		_svg_line(sp, fwd, perp, -w * 0.5 + 4.0, -h * 0.5 - 8.0,
-			-w * 0.5 + 1.0, -h * 0.5 - 10.0, col, 0.8)
-		_svg_line(sp, fwd, perp, -w * 0.5 + 4.0, -h * 0.5 - 8.0,
-			-w * 0.5 + 7.0, -h * 0.5 - 10.0, col, 0.8)
-
-	# Hull-damage cracks (red zigzags, hull < 0.6)
-	if hull < 0.6:
-		var crack_col := C_ENEMY
-		var p0 := _svg_pt(sp, fwd, perp, -w * 0.5 +  6.0,  0.0)
-		var p1 := _svg_pt(sp, fwd, perp, -w * 0.5 + 10.0, -3.0)
-		var p2 := _svg_pt(sp, fwd, perp, -w * 0.5 + 14.0,  2.0)
-		var p3 := _svg_pt(sp, fwd, perp, -w * 0.5 + 18.0, -2.0)
-		draw_polyline(PackedVector2Array([p0, p1, p2, p3]), crack_col, 1.0)
-		var q0 := _svg_pt(sp, fwd, perp, 0.0, -h * 0.5 + 4.0)
-		var q1 := _svg_pt(sp, fwd, perp, 4.0, -h * 0.5 + 8.0)
-		var q2 := _svg_pt(sp, fwd, perp, -2.0, -h * 0.5 + 12.0)
-		draw_polyline(PackedVector2Array([q0, q1, q2]), crack_col, 1.0)
-
-	# Venting flicker dots (hull < 0.3)
-	if hull < 0.3:
-		var flick: float = 0.4 + 0.6 * float(abs(sin(_pulse * 3.5 + sp.x * 0.01)))
-		var dot := Color(C_ENEMY.r, C_ENEMY.g, C_ENEMY.b, flick)
-		draw_circle(_svg_pt(sp, fwd, perp,  w * 0.5 - 4.0, -3.0), _cap_radius(1.0), dot)
-		draw_circle(_svg_pt(sp, fwd, perp, -w * 0.5 + 4.0,  6.0), _cap_radius(1.0), dot)
-		draw_circle(_svg_pt(sp, fwd, perp,  0.0, h * 0.5 - 2.0),  _cap_radius(1.0), dot)
-
-
-# Capital-ship facing → SVG basis: SVG -y is forward (nose), SVG +x is right of
-# nose. `facing` is the in-world heading angle (radians); 0 = +x. Pre-scaled by
-# `_CAP_SPRITE_SCALE` so every _svg_pt call routed through this basis renders
-# capitals 2× larger than small craft (which use unit basis vectors).
-func _cap_basis(facing: float) -> Array:
-	var fwd  := Vector2(cos(facing),  sin(facing)) * _CAP_SPRITE_SCALE
-	var perp := Vector2(-sin(facing), cos(facing)) * _CAP_SPRITE_SCALE
-	return [fwd, perp]
-
-
-# Enemy carrier — boss silhouette with tapered prow and broad rear flight deck.
-# 80 SVG long × 56 SVG wide → 40×28 px in-game. Heavily asymmetric so the
-# heading reads instantly: pointed nose, four corner gun pips, stern hangar
-# slit, central spine and cross-bar.
-func _blip_enemy_carrier(sp: Vector2, col: Color, facing: float) -> void:
-	var basis := _cap_basis(facing)
-	var fwd: Vector2 = basis[0]
-	var perp: Vector2 = basis[1]
-	var fill_20 := Color(col.r, col.g, col.b, 0.20 * col.a)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(0, -40), Vector2(16, -28), Vector2(28, -10),
-		Vector2(28,  24), Vector2(20,  34),
-		Vector2(-20, 34), Vector2(-28, 24),
-		Vector2(-28, -10), Vector2(-16, -28),
-	], col, 1.6, fill_20)
-	# Central spine (forward to mid-stern)
-	_svg_line(sp, fwd, perp, 0, -36, 0, 30, col, 1.4)
-	# Bulkhead crossbars
-	_svg_line(sp, fwd, perp, -28,  -12, 28,  -12, col, 1.0)
-	_svg_line(sp, fwd, perp, -28,    8, 28,    8, col, 1.2)
-	_svg_line(sp, fwd, perp, -24,   22, 24,   22, col, 1.0)
-	# 4 corner turret squares
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-22, -22), Vector2(-18, -22),
-		Vector2(-18, -18), Vector2(-22, -18),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2( 18, -22), Vector2( 22, -22),
-		Vector2( 22, -18), Vector2( 18, -18),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-22,  18), Vector2(-18,  18),
-		Vector2(-18,  22), Vector2(-22,  22),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2( 18,  18), Vector2( 22,  18),
-		Vector2( 22,  22), Vector2( 18,  22),
-	], col, 0.8, col)
-	# Stern hangar slit
-	_svg_line(sp, fwd, perp, -12, 30, 12, 30, col, 1.2)
-	# Forward sensor tick beyond the prow
-	_svg_line(sp, fwd, perp, 0, -40, 0, -48, col, 1.2)
-
-
-# Support carrier — compact mini-carrier (~70 % of the fleet carrier).
-# 56 SVG long × 36 wide → 28×18 px in-game. Tapered prow, two stern-corner
-# turret pips, smaller hangar slit, central spine. Reads as "hangar boss
-# escorting the line", not a fleet flagship.
-func _blip_support_carrier(sp: Vector2, col: Color, facing: float) -> void:
-	var basis := _cap_basis(facing)
-	var fwd: Vector2 = basis[0]
-	var perp: Vector2 = basis[1]
-	var fill_20 := Color(col.r, col.g, col.b, 0.20 * col.a)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(0, -28), Vector2(12, -20), Vector2(18, -8),
-		Vector2(18,  16), Vector2(14,  24),
-		Vector2(-14, 24), Vector2(-18, 16),
-		Vector2(-18, -8), Vector2(-12, -20),
-	], col, 1.4, fill_20)
-	# Central spine
-	_svg_line(sp, fwd, perp, 0, -24, 0, 20, col, 1.2)
-	# Single bulkhead crossbar
-	_svg_line(sp, fwd, perp, -18, 4, 18, 4, col, 1.0)
-	# Two stern-corner turret pips
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-16, 12), Vector2(-12, 12),
-		Vector2(-12, 16), Vector2(-16, 16),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2( 12, 12), Vector2( 16, 12),
-		Vector2( 16, 16), Vector2( 12, 16),
-	], col, 0.8, col)
-	# Stern hangar slit (narrower than fleet carrier)
-	_svg_line(sp, fwd, perp, -8, 22, 8, 22, col, 1.1)
-	# Forward sensor tick
-	_svg_line(sp, fwd, perp, 0, -28, 0, -34, col, 1.0)
-
-
-# Enemy cruiser — long predatory hull with pointed prow, splayed sponsons,
-# and bulkhead-divided compartments. 88 SVG long × 52 wide → 44×26 px in-game
-# (was 22×32 vertical fortress; reoriented so the long axis aligns with motion).
-func _blip_cruiser(sp: Vector2, col: Color, facing: float) -> void:
-	var basis := _cap_basis(facing)
-	var fwd: Vector2 = basis[0]
-	var perp: Vector2 = basis[1]
-	var fill_20 := Color(col.r, col.g, col.b, 0.20 * col.a)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(0, -44), Vector2(12, -32), Vector2(22, -12),
-		Vector2(26,   6), Vector2(24,  22), Vector2(16,  32),
-		Vector2(-16, 32), Vector2(-24, 22), Vector2(-26, 6),
-		Vector2(-22, -12), Vector2(-12, -32),
-	], col, 1.6, fill_20)
-	# Bulkhead dividers — fore / mid / aft compartments
-	_svg_line(sp, fwd, perp, -22, -16, 22, -16, col, 1.0)
-	_svg_line(sp, fwd, perp, -26,   4, 26,   4, col, 1.2)
-	_svg_line(sp, fwd, perp, -22,  24, 22,  24, col, 1.0)
-	# Central spine (prow → stern)
-	_svg_line(sp, fwd, perp, 0, -40, 0, 30, col, 1.4)
-	# Bridge fill (forward, just behind prow)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-4, -20), Vector2(4, -20),
-		Vector2(4,  -12), Vector2(-4, -12),
-	], col, 0.8, col)
-	# 6 turret pips — fore-corner, mid-sponson, aft-corner per side
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-22, -24), Vector2(-18, -24),
-		Vector2(-18, -20), Vector2(-22, -20),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2( 18, -24), Vector2( 22, -24),
-		Vector2( 22, -20), Vector2( 18, -20),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-26,  10), Vector2(-22,  10),
-		Vector2(-22,  14), Vector2(-26,  14),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2( 22,  10), Vector2( 26,  10),
-		Vector2( 26,  14), Vector2( 22,  14),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-18,  26), Vector2(-14,  26),
-		Vector2(-14,  30), Vector2(-18,  30),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2( 14,  26), Vector2( 18,  26),
-		Vector2( 18,  30), Vector2( 14,  30),
-	], col, 0.8, col)
-	# Forward sensor tick
-	_svg_line(sp, fwd, perp, 0, -44, 0, -52, col, 1.2)
-
-
-# Enemy destroyer — pointed gunship hull: sharp prow, broad shoulders, tapered
-# stern with twin engine pips. 72 SVG long × 32 wide → 36×16 px in-game
-# (was 56×26 SVG → 28×13).
-func _blip_destroyer(sp: Vector2, col: Color, facing: float) -> void:
-	var basis := _cap_basis(facing)
-	var fwd: Vector2 = basis[0]
-	var perp: Vector2 = basis[1]
-	var fill_18 := Color(col.r, col.g, col.b, 0.18 * col.a)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(0, -36), Vector2(10, -22), Vector2(16,  -4),
-		Vector2(14,  18), Vector2(8,  28),
-		Vector2(-8, 28), Vector2(-14, 18),
-		Vector2(-16, -4), Vector2(-10, -22),
-	], col, 1.5, fill_18)
-	# Spine
-	_svg_line(sp, fwd, perp, 0, -30, 0, 24, col, 1.0)
-	# Forward bridge fill
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-3, -14), Vector2(3, -14),
-		Vector2(3,   -8), Vector2(-3, -8),
-	], col, 0.8, col)
-	# 2 turret pips per side, fore + aft of the bridge
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-12, 2), Vector2(-8, 2),
-		Vector2(-8,  6), Vector2(-12, 6),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(  8, 2), Vector2( 12, 2),
-		Vector2( 12, 6), Vector2(  8, 6),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(-10, 16), Vector2(-6, 16),
-		Vector2(-6,  20), Vector2(-10, 20),
-	], col, 0.8, col)
-	_svg_poly(sp, fwd, perp, [
-		Vector2(  6, 16), Vector2( 10, 16),
-		Vector2( 10, 20), Vector2(  6, 20),
-	], col, 0.8, col)
-	# Twin stern engine pips
-	draw_circle(_svg_pt(sp, fwd, perp, -4, 26), _cap_radius(1.2), col)
-	draw_circle(_svg_pt(sp, fwd, perp,  4, 26), _cap_radius(1.2), col)
-	# Forward sensor tick
-	_svg_line(sp, fwd, perp, 0, -36, 0, -42, col, 1.0)
-
-
-# Enemy frigate — sleek dart silhouette, dashed (stealth-capable). Asymmetric
-# arrowhead with flared aft wings, twin stern engine pips, central crosshair.
-# 50 SVG long × 22 wide → 25×11 px in-game (was 40×18 → 20×9).
-# Stealth mode: visibility cycles in and out of phase, so the silhouette
-# flickers between fully visible and gone.
-func _blip_frigate(sp: Vector2, col: Color, facing: float, stealth: bool = false) -> void:
-	var basis := _cap_basis(facing)
-	var fwd: Vector2 = basis[0]
-	var perp: Vector2 = basis[1]
-	var dart := [
-		Vector2(0, -25), Vector2(8, -8), Vector2(11,  10),
-		Vector2(5,  22), Vector2(-5, 22), Vector2(-11, 10),
-		Vector2(-8, -8),
-	]
-	if stealth:
-		var stealth_phase: float = float(sin(_pulse * 0.65 + sp.y * 0.004))
-		if stealth_phase < -0.25:
-			return   # off-phase — invisible
-		var flicker: float = float(abs(sin(_pulse * 2.4 + sp.x * 0.007))) \
-			* (0.5 + stealth_phase * 0.5)
-		var fc := Color(col.r, col.g, col.b, 0.20 + flicker * 0.55)
-		_svg_dashed_poly(sp, fwd, perp, dart, fc, 1.2,
-			3.0 * _CAP_SPRITE_SCALE, 3.0 * _CAP_SPRITE_SCALE)
-		_svg_line(sp, fwd, perp, 0, -22, 0, 20, fc, 0.9)
-		_svg_line(sp, fwd, perp, -3, -2, 3, -2, fc, 0.9)
-		_svg_line(sp, fwd, perp, 0, -25, 0, -30, fc, 0.9)
-		return
-	_svg_dashed_poly(sp, fwd, perp, dart, col, 1.4,
-		3.0 * _CAP_SPRITE_SCALE, 3.0 * _CAP_SPRITE_SCALE)
-	_svg_line(sp, fwd, perp, 0, -22, 0, 20, col, 1.0)
-	_svg_line(sp, fwd, perp, -3, -2, 3, -2, col, 0.9)
-	# Twin stern engine pips
-	draw_circle(_svg_pt(sp, fwd, perp, -3, 19), _cap_radius(1.0), col)
-	draw_circle(_svg_pt(sp, fwd, perp,  3, 19), _cap_radius(1.0), col)
-	# Forward sensor tick
-	_svg_line(sp, fwd, perp, 0, -25, 0, -30, col, 1.0)
-
-
-func _blip_transport(sp: Vector2, col: Color = C_TRANSPORT, decoy: bool = false) -> void:
-	var sz := 9.0
-	# DECOY tell: desaturate the hull toward C_DIM and drop the solid centre dot
-	# (hollow signature) — a faint "this one reads wrong" cue that's learnable at
-	# blip range without a blaring label. Real transports keep the bright fill+dot.
-	var blip_col := col
-	if decoy:
-		blip_col = Color(col.r, col.g, col.b).lerp(C_DIM, 0.55)
-	# Hollow square (shuttle-style)
-	draw_rect(Rect2(sp - Vector2(sz, sz) * 0.5, Vector2(sz, sz)),
-		Color(blip_col.r, blip_col.g, blip_col.b, 0.12 if decoy else 0.25))
-	draw_rect(Rect2(sp - Vector2(sz, sz) * 0.5, Vector2(sz, sz)),
-		blip_col, false, 1.4)
-	# Centre dot — solid for a real transport, omitted for a decoy (the read).
-	if not decoy:
-		draw_circle(sp, 2.0, blip_col)
-	# "S" label
-	draw_string(ThemeDB.fallback_font, sp + Vector2(8, 4),
-		"SUPPLY", HORIZONTAL_ALIGNMENT_LEFT, -1, 8,
-		Color(blip_col.r, blip_col.g, blip_col.b, 0.85))
+# The procedural Federation blip for a hull — the last step of
+# ShipVisuals.draw_ship, which is the one entry point every ship is drawn
+# through. Never call a blip function from a draw site; add or swap a look in
+# ShipVisuals instead.
+func _draw_federation_ship(unit_type: String, carrier_class: int, pos: Vector2,
+		facing: float, col: Color, hull: float, variant: String) -> void:
+	BlipVisuals.draw_federation_ship(self, unit_type, carrier_class, pos,
+		facing, col, hull, variant, _pulse)
 
 
 # ---------------------------------------------------------------------------
@@ -15916,22 +15417,6 @@ func _notif(msg: String, ttl: float) -> void:
 	elif msg.begins_with("SCAN COMPLETE"):
 		SoundManager.scan_complete()
 
-
-# ---------------------------------------------------------------------------
-# Station blip
-# ---------------------------------------------------------------------------
-
-func _blip_station(sp: Vector2, col: Color) -> void:
-	# Outer hexagonal ring
-	draw_arc(sp, 16.0, 0.0, TAU, 6, col, 1.8)
-	# Inner ring
-	draw_arc(sp, 8.0, 0.0, TAU, 6, col.darkened(0.3), 1.2)
-	# Crosshairs
-	draw_line(sp + Vector2(-12, 0), sp + Vector2(12, 0), col, 1.0)
-	draw_line(sp + Vector2(0, -12), sp + Vector2(0, 12), col, 1.0)
-	# Label
-	draw_string(ThemeDB.fallback_font, sp + Vector2(18, 4),
-		"STN", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, col)
 
 
 # ---------------------------------------------------------------------------

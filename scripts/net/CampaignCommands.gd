@@ -21,8 +21,8 @@ extends RefCounted
 # own state — never trusted from the wire — so a command issued against a stale
 # overlay (non-pausing in a match) is rejected on every client identically.
 #
-# Preloaded (no class_name) per docs/conventions.md — LoadoutScreen and
-# TacticalView both reach it through `const CampaignCmds = preload(...)`.
+# Preloaded (no class_name) per docs/conventions.md — LoadoutScreen, ShopPanel
+# and TacticalView all reach it through `const CampaignCmds = preload(...)`.
 
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
@@ -30,7 +30,7 @@ const Weapons = preload("res://scripts/data/Weapons.gd")
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 
 # ── Shop prices (moved from LoadoutScreen so the apply path and the UI share
-# one table; LoadoutScreen re-exports WING_COSTS) ──────────────
+# one table; ShopPanel reads them straight from here) ──────────────
 const WING_COSTS: Dictionary = {
 	WingData.WingType.SCOUT:         150,
 	WingData.WingType.FIGHTER:       250,
@@ -44,7 +44,7 @@ const WING_COSTS: Dictionary = {
 }
 
 # Minimum carrier class required to buy (0=any, 1=Fleet+, 2=Super only).
-# Enforced by buy_wing; LoadoutScreen re-exports it for the shop row display.
+# Enforced by buy_wing; ShopPanel reads it for the shop row's gating reason.
 const WING_MIN_CLASS: Dictionary = {
 	WingData.WingType.CRUISER: 1,   # Fleet Carrier or better
 }
@@ -60,6 +60,10 @@ const COST_CAPTAIN_REPLACE  := 200    # senior officer for empty capital slot
 const REFIT_REFILL := "refill"
 const REFIT_MODEL  := "model"
 const REFIT_PILOT  := "pilot"
+# The kinds available_refits offers, in the order the shop lists them. A new
+# refit kind is added here and priced in refit_cost; nothing else enumerates
+# them.
+const REFIT_KINDS: Array = [REFIT_REFILL, REFIT_MODEL, REFIT_PILOT]
 
 # Loadout slot states (CommandData.i1 of LOADOUT_SET_WING)
 const SLOT_STANDBY := 0
@@ -375,6 +379,36 @@ static func refit_cost(w: WingData, kind: String) -> int:
 			if w.pilot == null:
 				return COST_CAPTAIN_REPLACE if w.is_capital() else COST_PILOT_REPLACE
 	return -1
+
+
+# Every refit on offer to `target` right now, in a fixed order: by roster
+# index, then REFIT_KINDS order within a wing. One entry per (wing, kind) the
+# wing can actually take — i.e. exactly the (wing, kind) pairs refit_cost
+# prices, which is the same gate `refit` itself applies.
+#
+# This IS the availability rule (RefactorPlan 5.2). The shop used to re-derive
+# it — `craft_count < max_craft`, `model_variant > 0`, `pilot == null` — in
+# parallel with refit_cost's own match, so a change to one (a faction that
+# refills differently, a new refit kind) silently left the other listing rows
+# the apply path refuses, or hiding rows it would accept. Deriving the list
+# FROM the price keeps the two in step by construction: a kind is offered iff
+# it is priced.
+#
+# Affordability is deliberately NOT filtered here: the shop lists refits the
+# commander cannot yet pay for, greyed out with the price, and `refit` is the
+# one that rejects the spend. Entries carry {wing_idx, kind, cost}; the label
+# is the caller's, since it is presentation (ShopPanel._refit_label).
+static func available_refits(target: Object) -> Array:
+	var out: Array = []
+	var wings: Array = target.wings
+	for i in wings.size():
+		var w: WingData = wings[i]
+		for kind: String in REFIT_KINDS:
+			var cost: int = refit_cost(w, kind)
+			if cost < 0:
+				continue
+			out.append({"wing_idx": i, "kind": kind, "cost": cost})
+	return out
 
 
 static func refit(target: Object, wing_idx: int, kind: String, pilot_key: int) -> bool:

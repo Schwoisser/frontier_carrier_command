@@ -672,23 +672,37 @@ func carrier_escort_count() -> int:
 
 # Pre-fill deployed_wing_indices with all operational wings that fit in the bay.
 # Used as the default loadout when no saved deploy/reserve set survives load.
+# Mutates the index arrays IN PLACE: push_local_to_state shares them by
+# reference with the local PlayerState, so reassigning would break that alias.
 func set_default_loadout() -> void:
 	deployed_wing_indices.clear()
 	reserve_wing_indices.clear()
+	deployed_wing_indices.append_array(
+		_default_deploy_indices(wings, carrier_bay_count(), carrier_escort_count()))
+
+
+# The one default-deploy rule: walk the roster in order and take every
+# operational wing that still fits the budget — capitals against the escort
+# slots, every small-craft wing against the bays. Shared by set_default_loadout
+# (flat fields, current carrier class) and _assign_default_loadout (a
+# PlayerState at campaign boot).
+func _default_deploy_indices(roster: Array, bays: int, escorts: int) -> Array:
+	var out: Array = []
 	var bays_used := 0
 	var escorts_used := 0
-	for i in wings.size():
-		var w: WingData = wings[i]
+	for i in roster.size():
+		var w: WingData = roster[i]
 		if not w.is_operational():
 			continue
 		if w.is_capital():
-			if escorts_used + w.escort_slots_used() <= carrier_escort_count():
-				deployed_wing_indices.append(i)
+			if escorts_used + w.escort_slots_used() <= escorts:
+				out.append(i)
 				escorts_used += w.escort_slots_used()
 		else:
-			if bays_used + w.bay_slots_used() <= carrier_bay_count():
-				deployed_wing_indices.append(i)
+			if bays_used + w.bay_slots_used() <= bays:
+				out.append(i)
 				bays_used += w.bay_slots_used()
+	return out
 
 
 func can_upgrade_carrier() -> bool:
@@ -864,9 +878,24 @@ func starting_loadout(wing_faction: int) -> Array:
 
 
 func _build_starting_wings(seed_val: int, wing_faction: int = 0) -> Array:
+	return _build_roster(seed_val, 0, wing_faction)
+
+
+# The one roster builder, shared by the campaign and the skirmish generator.
+#
+# `slot` salts the seed so two players' rosters read apart; slot 0 leaves the
+# seed at the campaign's historical `seed_val ^ 0xDEADBEEF` (x ^ 0 == x), so the
+# campaign roster is byte-identical to the pre-collapse one — a lockstep input,
+# do not reorder the rng draws below.
+#
+# `pin_skill` > 0 overrides every pilot's rolled skill (skirmish pins it; the
+# campaign keeps the roll). The pin is applied AFTER _new_pilot so the rng
+# stream is the same either way.
+func _build_roster(seed_val: int, slot: int, wing_faction: int,
+		pin_skill: int = 0) -> Array:
 	var out: Array = []
 	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_val ^ 0xDEADBEEF
+	rng.seed = seed_val ^ 0xDEADBEEF ^ (slot * 0x9E3779B9)
 
 	var used_callsigns: Dictionary = {}
 	var used_names: Dictionary = {}
@@ -886,32 +915,23 @@ func _build_starting_wings(seed_val: int, wing_faction: int = 0) -> Array:
 		w.max_craft   = fixed
 
 		w.pilot = _new_pilot(rng, used_names, used_callsigns)
+		if pin_skill > 0:
+			w.pilot.skill_level = pin_skill
 		out.append(w)
 	return out
 
 
-# Pre-fill a commander's deploy set with all operational wings that fit in an
-# Escort Carrier's bay/escort budget — the per-PlayerState mirror of
-# set_default_loadout (which edits the flat fields for the local human).
+# Pre-fill a commander's deploy set with all operational wings that fit its
+# carrier's bay/escort budget — the per-PlayerState mirror of
+# set_default_loadout (which edits the flat fields for the local human). Called
+# at campaign boot right after reset_defaults, so carrier_class is always ESCORT
+# there; reading it rather than hardcoding ESCORT keeps the two sides of the
+# shared rule honest if a commander is ever seeded on a bigger hull.
 func _assign_default_loadout(ps: PlayerState) -> void:
-	ps.deployed_wing_indices = []
+	var stats: Dictionary = CARRIER_STATS[ps.carrier_class]
+	ps.deployed_wing_indices = _default_deploy_indices(
+		ps.wings, int(stats["bays"]), int(stats["escorts"]))
 	ps.reserve_wing_indices = []
-	var bays: int = CARRIER_STATS[CarrierClass.ESCORT]["bays"]
-	var escorts: int = CARRIER_STATS[CarrierClass.ESCORT]["escorts"]
-	var bays_used := 0
-	var escorts_used := 0
-	for i in ps.wings.size():
-		var w: WingData = ps.wings[i]
-		if not w.is_operational():
-			continue
-		if w.is_capital():
-			if escorts_used + w.escort_slots_used() <= escorts:
-				ps.deployed_wing_indices.append(i)
-				escorts_used += w.escort_slots_used()
-		else:
-			if bays_used + w.bay_slots_used() <= bays:
-				ps.deployed_wing_indices.append(i)
-				bays_used += w.bay_slots_used()
 
 
 # ---------------------------------------------------------------------------
@@ -929,29 +949,12 @@ func _assign_default_loadout(ps: PlayerState) -> void:
 # untouched) — only skirmish normalises.
 const SKIRMISH_PILOT_SKILL: int = 3
 
+# `slot` is distinct per player so names differ; the seed is derived from the
+# shared match seed so every client generates the identical roster for every
+# slot. Same builder as the campaign — only the slot salt and the skill pin
+# differ.
 func generate_skirmish_roster(seed_val: int, slot: int, wing_faction: int = 0) -> Array:
-	var rng := RandomNumberGenerator.new()
-	# Distinct per slot so names differ; derived from the shared match seed so
-	# every client generates the identical roster for every slot.
-	rng.seed = seed_val ^ 0xDEADBEEF ^ (slot * 0x9E3779B9)
-	var used_callsigns: Dictionary = {}
-	var used_names: Dictionary = {}
-	var loadout: Array = starting_loadout(wing_faction)
-	var out: Array = []
-	var bay_cursor := 0
-	for wtype in loadout:
-		var w := WingData.new()
-		w.wing_type = wtype
-		w.faction   = wing_faction
-		w.bay_index = bay_cursor
-		bay_cursor += WingData.BAY_SLOTS[wtype]
-		var fixed: int = WingData.FIXED_CRAFT[wtype]
-		w.craft_count = fixed
-		w.max_craft   = fixed
-		w.pilot = _new_pilot(rng, used_names, used_callsigns)
-		w.pilot.skill_level = SKIRMISH_PILOT_SKILL
-		out.append(w)
-	return out
+	return _build_roster(seed_val, slot, wing_faction, SKIRMISH_PILOT_SKILL)
 
 
 # Populate every peer's PlayerState with a deterministic skirmish roster +

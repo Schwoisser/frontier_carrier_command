@@ -27,8 +27,12 @@ extends "res://tests/TestBase.gd"
 #  NOT reachable this way, and deliberately left out rather than mirrored: the
 #  SHOP tab's own rows (refit list, mod chips, wing buy buttons) and the
 #  loadout panel's budget readout. Their hit-rects are built inside
-#  _draw_shop_panel / _draw_right_panel, which need a real draw pass; the
-#  purchase RULES they submit are covered here through CampaignCommands.
+#  ShopPanel.draw_panel / _draw_right_panel, which need a real draw pass; the
+#  purchase RULES they submit are covered here through CampaignCommands, and
+#  the refit-availability rule the shop lists from — moved out of the screen
+#  in RefactorPlan 5.2 — is CampaignCommands.available_refits, covered in
+#  TestCampaignCommands. What IS asserted here is the seam: the screen owns a
+#  ShopPanel and that panel submits through the screen's own command path.
 # =============================================================================
 
 const LoadoutScene = preload("res://scenes/LoadoutScreen.tscn")
@@ -78,6 +82,8 @@ func run() -> void:
 	_test_row_click_blocked_when_no_bay_space()
 	_test_row_click_ignores_an_inoperational_wing()
 	_test_set_wing_slot_reserve_and_rejections()
+
+	_test_shop_panel_is_wired_to_the_screen()
 
 	_test_launch_needs_a_wing()
 	_test_back_closes_without_launching()
@@ -306,6 +312,33 @@ func _test_set_wing_slot_reserve_and_rejections() -> void:
 	(GameManager.wings[1] as WingData).craft_count = 0
 	ok("slot: an inoperational wing is rejected",
 		not CampaignCmds.set_wing_slot(GameManager, 1, CampaignCmds.SLOT_DEPLOY))
+
+
+# ── The SHOP panel seam (RefactorPlan 5.2) ──────────────────────────────────
+#
+# SHOP is a right-panel MODE, not a page: the panel draws onto this screen's
+# canvas and this screen keeps routing the page's input. The one thing that
+# must hold without a draw pass is the command path — a purchase has to leave
+# through the screen's own _submit, which is what TacticalView replaces with
+# submit_command when the screen is hosted. A panel holding its own sink would
+# bypass lockstep in a campaign match and desync it.
+func _test_shop_panel_is_wired_to_the_screen() -> void:
+	if _screen == null:
+		return
+	var shop: RefCounted = _screen._shop
+	ok("shop: the screen owns a ShopPanel", shop != null)
+	if shop == null:
+		return
+	ok("shop: purchases route through the screen's own command path",
+		shop.command_sink == Callable(_screen, "_submit"))
+	# Nothing drawn yet in this suite, so no row exists to hit: the router must
+	# say so rather than submitting a command on a stale rect.
+	_fixture([WT_FIGHTER])
+	GameManager.score = 99999
+	ok("shop: a click with no rows submits nothing",
+		not shop.handle_click(Vector2(1000, 400)))
+	eq("shop: and spends nothing", GameManager.score, 99999)
+	eq("shop: and mints nothing", GameManager.wings.size(), 1)
 
 
 # ── Bottom bar ──────────────────────────────────────────────────────────────

@@ -14,6 +14,8 @@ func run() -> void:
 	_test_add_score()
 	_test_apply_wing_result()
 	_test_commander_views()
+	_test_roster_builders_agree()
+	_test_default_deploy_rule()
 
 
 func _make_gm() -> Node:
@@ -191,4 +193,103 @@ func _test_commander_views() -> void:
 	# Empty registry -> empty list (callers draw nothing); still no minting.
 	gm.players = {}
 	eq("empty registry yields no views", (gm.commander_views() as Array).size(), 0)
+	gm.free()
+
+
+# ── Roster generation (one builder behind both entry points) ────────────────
+# _build_starting_wings and generate_skirmish_roster share _build_roster. The
+# collapse rests on two properties: slot 0 is a seed no-op (so the campaign
+# roster is unchanged — it feeds campaign boot and the lockstep match seed),
+# and the only thing skirmish changes is the pinned pilot skill.
+func _test_roster_builders_agree() -> void:
+	var gm: Node = _make_gm()
+	var rseed: int = 12345
+
+	var campaign: Array = gm._build_starting_wings(rseed, 0)
+	var skirmish: Array = gm.generate_skirmish_roster(rseed, 0, 0)
+	ok("campaign roster is non-empty", campaign.size() > 0)
+	eq("same composition at slot 0", skirmish.size(), campaign.size())
+	for i in campaign.size():
+		var c: WingData = campaign[i]
+		var s: WingData = skirmish[i]
+		eq("wing %d same airframe" % i, s.wing_type, c.wing_type)
+		eq("wing %d same bay index" % i, s.bay_index, c.bay_index)
+		eq("wing %d same craft count" % i, s.craft_count, c.craft_count)
+		# Slot 0 makes the salt a no-op, so both draw off the identical rng
+		# stream — names and callsigns must match draw for draw.
+		eq("wing %d same pilot name" % i, s.pilot.pilot_name, c.pilot.pilot_name)
+		eq("wing %d same callsign" % i, s.pilot.callsign, c.pilot.callsign)
+		# ...and the ONLY divergence is the skill pin.
+		eq("wing %d skirmish skill pinned to 3" % i, s.pilot.skill_level, 3)
+		ok("wing %d campaign skill still rolled 1-2" % i,
+			c.pilot.skill_level >= 1 and c.pilot.skill_level <= 2)
+
+	# Same inputs, same roster — the lockstep guarantee.
+	var repeat: Array = gm._build_starting_wings(rseed, 0)
+	eq("campaign roster is reproducible",
+		(repeat[0] as WingData).pilot.callsign, (campaign[0] as WingData).pilot.callsign)
+
+	# A non-zero slot must actually move the stream, or two players in a match
+	# would fly identically-named fleets.
+	var slot1: Array = gm.generate_skirmish_roster(rseed, 1, 0)
+	var a: WingData = slot1[0]
+	var b: WingData = skirmish[0]
+	ok("slot salt varies the roster",
+		a.pilot.callsign != b.pilot.callsign or a.pilot.pilot_name != b.pilot.pilot_name)
+	gm.free()
+
+
+# ── Default loadout (one deploy rule behind both entry points) ──────────────
+func _test_default_deploy_rule() -> void:
+	var gm: Node = _make_gm()
+	gm.carrier_class = 0   # ESCORT — 6 bays, 2 escorts
+	gm.wings = gm._build_starting_wings(999, 0)
+	gm.set_default_loadout()
+	eq("escort carrier deploys the whole starting roster",
+		gm.deployed_wing_indices.size(), gm.wings.size())
+	eq("nothing starts in reserve", gm.reserve_wing_indices.size(), 0)
+
+	# The PlayerState mirror used at campaign boot must pick the same set.
+	var ps := PlayerState.new()
+	ps.reset_defaults()
+	ps.wings = gm.wings
+	gm._assign_default_loadout(ps)
+	eq("PlayerState mirror agrees with the flat default",
+		ps.deployed_wing_indices, gm.deployed_wing_indices)
+	eq("PlayerState mirror leaves reserve empty", ps.reserve_wing_indices.size(), 0)
+
+	# set_default_loadout must mutate the index arrays IN PLACE:
+	# push_local_to_state shares them by reference with the registry, so a
+	# reassign would silently unlink the local commander's mirror.
+	gm.local_peer_id = 0
+	gm.push_local_to_state(0)
+	var mirrored: PlayerState = gm.player(0)
+	gm.set_default_loadout()
+	ok("deploy array identity survives a re-default",
+		is_same(mirrored.deployed_wing_indices, gm.deployed_wing_indices))
+	ok("reserve array identity survives a re-default",
+		is_same(mirrored.reserve_wing_indices, gm.reserve_wing_indices))
+
+	# Bay budget: only the two 1-slot fighters fit in 2 bays; the 2-slot heavy
+	# fighter and bomber are skipped (the walk never resumes past them here).
+	eq("tight bay budget takes only what fits",
+		gm._default_deploy_indices(gm.wings, 2, 0), [0, 1])
+
+	# Capitals draw on the ESCORT budget, never on bays.
+	var cap := WingData.new()
+	cap.wing_type = WingData.WingType.DESTROYER   # 0 bay slots, 2 escort slots
+	cap.craft_count = 1
+	cap.max_craft = 1
+	cap.pilot = PilotData.new()
+	var mixed: Array = [cap, gm.wings[0]]
+	eq("capital fits on escort slots with a 1-bay budget",
+		gm._default_deploy_indices(mixed, 1, 2), [0, 1])
+	eq("capital rejected when the escort budget is short",
+		gm._default_deploy_indices(mixed, 1, 1), [1])
+
+	# Non-operational wings never deploy.
+	var dead: WingData = gm.wings[0]
+	dead.craft_count = 0
+	ok("wiped wing is not deployed",
+		not (gm._default_deploy_indices(gm.wings, 6, 2) as Array).has(0))
 	gm.free()

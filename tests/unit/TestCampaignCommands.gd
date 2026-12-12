@@ -36,6 +36,7 @@ func run() -> void:
 	_test_shop_buy_wing()
 	_test_shop_buy_mod()
 	_test_shop_refit()
+	_test_available_refits()
 	_test_armory_apply()
 	_test_armory_apply_validates_the_payload()
 	_test_carrier_upgrade()
@@ -275,6 +276,63 @@ func _test_shop_refit() -> void:
 	v._apply_command(_as(CommandDataScript.shop_refit(0, CampaignCmds.REFIT_REFILL), HUMAN))
 	eq("human wing refilled", hw.craft_count, hw.max_craft)
 	eq("human registry score mirrored", GameManager.player(HUMAN).score, 5000 - cost)
+	_unmount(v)
+
+
+# available_refits (RefactorPlan 5.2) is the canonical refit-availability rule:
+# the shop used to re-derive it row by row next to refit_cost's own match. The
+# statement that matters is that the list and the GATE are one rule — every
+# entry it offers is an entry `refit` accepts, and once they are taken there is
+# nothing left to offer.
+func _test_available_refits() -> void:
+	var v := _mount()
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	# A roster in perfect shape: full craft, current model, every seat filled.
+	for w_v: Variant in ally.wings:
+		var w: WingData = w_v
+		w.craft_count = w.max_craft
+		w.model_variant = 0
+		if w.pilot == null:
+			var fresh := PilotData.new()
+			fresh.pilot_name = "Test Pilot"
+			fresh.callsign = "TEST"
+			w.pilot = fresh
+	eq("refits: a roster in perfect shape offers nothing",
+		CampaignCmds.available_refits(ally).size(), 0)
+
+	# One wing short of craft, one model behind, and with an empty seat.
+	var aw: WingData = ally.wings[0]
+	aw.craft_count = maxi(0, aw.max_craft - 2)
+	aw.model_variant = 1
+	aw.pilot = null
+	ally.score = 0
+	var items: Array = CampaignCmds.available_refits(ally)
+	eq("refits: three kinds on offer for the one broken wing", items.size(), 3)
+	var kinds: Array = []
+	var on_wing_0 := true
+	for it_v: Variant in items:
+		var it: Dictionary = it_v
+		kinds.append(String(it["kind"]))
+		if int(it["wing_idx"]) != 0:
+			on_wing_0 = false
+	eq("refits: listed in REFIT_KINDS order", kinds, CampaignCmds.REFIT_KINDS)
+	ok("refits: every entry names the wing it belongs to", on_wing_0)
+	eq("refits: the price is refit_cost's, not a second table",
+		int((items[0] as Dictionary)["cost"]),
+		CampaignCmds.refit_cost(aw, CampaignCmds.REFIT_REFILL))
+	ok("refits: availability is not affordability — a broke commander still "
+		+ "sees the rows", ally.score == 0 and not items.is_empty())
+
+	# The apply path accepts exactly what was listed.
+	ally.score = 50000
+	var applied := 0
+	for it_v: Variant in items:
+		var it: Dictionary = it_v
+		if CampaignCmds.refit(ally, int(it["wing_idx"]), String(it["kind"]), 11):
+			applied += 1
+	eq("refits: every listed refit is accepted by the apply path", applied, 3)
+	eq("refits: and the list empties once they are taken",
+		CampaignCmds.available_refits(ally).size(), 0)
 	_unmount(v)
 
 

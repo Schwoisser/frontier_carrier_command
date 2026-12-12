@@ -5,10 +5,9 @@ const Pal = preload("res://scripts/render/TacticalPalette.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
-const Factions = preload("res://scripts/data/Factions.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
-const Weapons = preload("res://scripts/data/Weapons.gd")
 const ArmoryScreenScript = preload("res://scripts/ui/ArmoryScreen.gd")
+const ShopPanelScript = preload("res://scripts/ui/ShopPanel.gd")
 
 # Emitted when the player leaves this screen.  `launched == true` means the
 # LAUNCH button was pressed (commit the loadout); `false` means BACK (cancel).
@@ -28,16 +27,21 @@ var command_sink: Callable = Callable()
 #  Flow: BRIEFING → LOADOUT → JUMP
 #
 #  Left panel  : scrollable wing roster with toggle rows
-#  Right panel : bay budget gauge, selected summary, mission note
+#  Right panel : tab strip over one of three modes —
+#                  LOADOUT  bay budget gauge, selected summary, mission note
+#                  SHOP     ShopPanel.gd (RefactorPlan 5.2)
+#                  UPGRADE  carrier class, when one is unlocked
 #  Bottom bar  : LAUNCH  |  BACK
+#  Over all of it: ArmoryScreen.gd (RefactorPlan 5.1), a full page.
 # =============================================================================
 
 # ---------------------------------------------------------------------------
 # Palette — tokens from TacticalPalette (RefactorPlan Phase 3). Every value
 # this file declared was already byte-identical to the canonical token, so
 # aliasing them is a no-op on screen. The local names stay: ~400 references
-# below, and C_GOOD / C_BTN_* / C_LCH_BDR are this screen's names for shared
-# colours (accent green, the button ladder, the warn amber).
+# below, and C_BTN_* / C_LCH_BDR are this screen's names for shared colours
+# (the button ladder, the warn amber). C_GOOD / C_INTEL left with the shop —
+# the OWNED tick and the BUY button were their only readers here.
 # ---------------------------------------------------------------------------
 const C_BG        := Pal.C_BG
 const C_BORDER    := Pal.C_BORDER
@@ -45,7 +49,6 @@ const C_HEADER    := Pal.C_HEADER
 const C_TEXT      := Pal.C_TEXT
 const C_DIM       := Pal.C_DIM_MENU
 const C_ACCENT    := Pal.C_ACCENT
-const C_GOOD      := Pal.C_GOOD
 const C_WARN      := Pal.C_WARN
 const C_DANGER    := Pal.C_DANGER
 const C_UNAVAIL   := Pal.C_UNAVAIL
@@ -59,10 +62,9 @@ const C_LCH_BDR   := Pal.C_WARN
 const C_LCH_IDLE  := Color(0.14, 0.10, 0.03)
 const C_LCH_HOV   := Color(0.38, 0.26, 0.06)
 const C_LCH_TXT   := Color(1.00, 0.92, 0.28)
-# ── Session-2 design-system additions (elevation fills + intel cyan) ──
+# ── Session-2 design-system additions (elevation fills) ──
 const C_PANEL    := Pal.C_PANEL      # base panel fill (tier 1)
 const C_PANEL_HI := Pal.C_PANEL_HI   # raised / selected fill (tier 2)
-const C_INTEL    := Pal.C_INTEL      # purchase / scan / info cyan
 const C_STEEL    := Pal.C_STEEL      # standby state-rail (neutral)
 
 # ---------------------------------------------------------------------------
@@ -78,26 +80,10 @@ const RIGHT_W     := 500.0
 const ROW_H       := 72.0
 const ROW_PAD     := 4.0
 
-# ---------------------------------------------------------------------------
-# Wing shop — cost in score points
-# ---------------------------------------------------------------------------
-# Canonical table (and the refit costs) live in CampaignCommands, shared with
-# the command apply path.
-const WING_COSTS: Dictionary = CampaignCmds.WING_COSTS
-
-const WING_MIN_CLASS: Dictionary = CampaignCmds.WING_MIN_CLASS
-
-const WING_ROLE: Dictionary = {
-	WingData.WingType.SCOUT:         "Sensor scout · reveals stealth",
-	WingData.WingType.FIGHTER:       "Anti-fighter · missiles",
-	WingData.WingType.HEAVY_FIGHTER: "Dual role · strike+escort",
-	WingData.WingType.BOMBER:        "Anti-capital · torpedoes",
-	WingData.WingType.GUNSHIP:       "Suppression · area denial",
-	WingData.WingType.RECON:         "Stealth strike · cloaked deep-strike infiltrator",
-	WingData.WingType.FRIGATE:       "Escort capital · anti-fighter screen",
-	WingData.WingType.DESTROYER:     "Escort capital · anti-wing firepower",
-	WingData.WingType.CRUISER:       "Heavy escort · fleet carrier only",
-}
+# The wing-price, carrier-class and role-blurb tables the shop reads are not
+# here any more: the prices and the class gate are CampaignCommands' (shared
+# with the apply path) and the blurbs went to ShopPanel with the purchase
+# cards. This screen's own panels need none of them.
 
 # ---------------------------------------------------------------------------
 # State
@@ -108,30 +94,19 @@ var _pulse   := 0.0
 # Wing row click rects (indexed by wing index in GameManager.wings)
 var _row_rects: Dictionary = {}    # wing_idx → Rect2
 
-# Shop state
+# Which right-panel mode is up. The tab strip is this screen's, so the mode
+# flag stays here; everything the SHOP mode then draws and clicks lives in
+# ShopPanel (see _shop).
 var _shop_mode    := false
 var _upgrade_mode := false                   # third tab — only when upgrade unlocked
 var _tab_loadout  := Rect2()
 var _tab_shop     := Rect2()
 var _tab_upgrade  := Rect2()
-var _buy_btn_rects: Dictionary = {}   # WingData.WingType (int) → Rect2
-var _buy_hover:    int         = -1
-var _shop_scroll:      float = 0.0
-var _shop_max_scroll:  float = 0.0
-var _shop_visible_rect:  Rect2 = Rect2()
 
 # Wing-list scroll state — viewport spans LIST_Y down to the bottom-bar gap.
 var _list_scroll:       float = 0.0
 var _list_max_scroll:   float = 0.0
 var _list_visible_rect: Rect2 = Rect2()
-
-# Refit (per-wing upgrade) row hit-rects in the shop tab
-var _refit_btn_rects: Array = []   # [{rect: Rect2, item: Dictionary}]
-var _refit_hover:    int    = -1
-
-# Frame mod buy hit-rects in the shop tab
-var _mod_btn_rects: Array = []   # [{rect: Rect2, mod_id: String, cost: int}]
-var _mod_hover:    int    = -1
 
 # Upgrade-tab state
 var _upgrade_accept_btn := Rect2()
@@ -154,6 +129,16 @@ const CARRIER_LABEL := ["ESCORT CARRIER", "FLEET CARRIER", "SUPERCARRIER"]
 # on `_armory.is_open()`, and repaints when it signals `closed`.
 var _armory: ArmoryScreenScript = null
 
+# ── SHOP right-panel mode ─────────────────────────────────────────────────
+# The shop is a PANEL, not a page (RefactorPlan 5.2): it fills the right panel
+# under the tab strip while the title bar, the wing list and the bottom bar
+# stay live around it. It is therefore a plain RefCounted that draws onto THIS
+# canvas and is driven from here — draw_panel from _draw_right_panel, and the
+# three gestures from _input — rather than a child Node2D with its own _draw /
+# _input like the armory page. It owns the shop's hit-rects, hovers and
+# scroll; it borrows our command path.
+var _shop: ShopPanelScript = null
+
 # ARMORY buttons in the WING LIST (this screen's rects, not the armory's).
 var _armory_btn_rects: Dictionary = {}   # wing_idx → Rect2 (in main list)
 # Hover index for ARMORY buttons in the wing list (-1 = none).
@@ -163,6 +148,10 @@ var _armory_btn_hover: int        = -1
 func _ready() -> void:
 	_mission = GameManager.current_mission
 	set_process_input(true)
+	# The SHOP right-panel mode. Not a node: it draws onto this canvas and is
+	# driven from our _draw / _input (see _shop).
+	_shop = ShopPanelScript.new()
+	_shop.command_sink = _submit
 	# Host the armory page (docs/conventions.md § Overlays). It is a child of
 	# this Node2D rather than a CanvasLayer of its own: this screen is already
 	# on TacticalView's overlay layer and the armory page is opaque and
@@ -244,10 +233,6 @@ func _draw_title(font: Font) -> void:
 
 
 func _draw_wing_list(font: Font) -> void:
-	var bays_total    := GameManager.carrier_bay_count()
-	var bays_used     := _bays_used()
-	var escorts_total := GameManager.carrier_escort_count()
-	var escorts_used  := _escorts_used()
 	_row_rects.clear()
 	_armory_btn_rects.clear()
 
@@ -277,13 +262,12 @@ func _draw_wing_list(font: Font) -> void:
 		var deployed  := GameManager.deployed_wing_indices.has(i)
 		var reserve   := GameManager.reserve_wing_indices.has(i)
 		var available := w.is_operational()
-		var fits: bool
-		if w.is_capital():
-			fits = deployed or reserve or \
-				(escorts_used + w.escort_slots_used() <= escorts_total)
-		else:
-			fits = deployed or reserve or \
-				(bays_used + w.bay_slots_used() <= bays_total)
+		# A wing already in DEPLOY / RESERVE is counted INTO the used budget,
+		# so it only has to fit when it is not in one yet. Beyond that the
+		# question is the apply path's own (CampaignCommands.fits, the gate
+		# set_wing_slot applies), not a third copy of the arithmetic.
+		var fits: bool = deployed or reserve \
+			or CampaignCmds.fits(GameManager, w)
 
 		# Only render rows fully inside the viewport. Scroll snaps to ROW_H so
 		# rows never appear half-clipped at the top or bottom edge.
@@ -484,7 +468,10 @@ func _draw_right_panel(font: Font) -> void:
 	if _upgrade_mode and has_upgrade:
 		_draw_upgrade_panel(font, rx, ry)
 	elif _shop_mode:
-		_draw_shop_panel(font, rx, ry)
+		# The panel's content area: under the tab strip, down to the panel's
+		# bottom edge. Passing the rect keeps the page layout here.
+		_shop.draw_panel(self, font,
+			Rect2(rx, ry, RIGHT_W, LIST_Y + ph - ry))
 	else:
 		_draw_loadout_panel(font, rx, ry)
 
@@ -752,274 +739,6 @@ func _draw_loadout_carrier_blip(cx: float, cy: float, cls: int, col: Color) -> v
 			draw_line(Vector2(cx, cy - sz * 0.48), Vector2(cx, cy + sz * 0.48), col, 1.4)
 
 
-func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
-	_buy_btn_rects.clear()
-	_refit_btn_rects.clear()
-	_mod_btn_rects.clear()
-	var bays_total    := GameManager.carrier_bay_count()
-	var bays_free     := bays_total - _bays_used()
-	var escorts_total := GameManager.carrier_escort_count()
-	var escorts_free  := escorts_total - _escorts_used()
-
-	# Header band + status zebra rows (score / free bays / free escorts).
-	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "WING SHOP")
-	ry += 24.0
-	UIChrome.draw_zebra_row(self, Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), 0)
-	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "SCORE",
-		"%d PTS" % GameManager.score, C_ACCENT)
-	ry += 16.0
-	UIChrome.draw_zebra_row(self, Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), 1)
-	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE BAYS",
-		"%d / %d" % [bays_free, bays_total],
-		C_WARN if bays_free == 0 else C_TEXT)
-	ry += 16.0
-	UIChrome.draw_zebra_row(self, Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), 2)
-	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE ESCORTS",
-		"%d / %d" % [escorts_free, escorts_total],
-		C_WARN if escorts_free == 0 else C_TEXT)
-	ry += 22.0
-
-	# REFIT & UPGRADES — per-wing maintenance buys (refill, model, +cap, pilot)
-	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "REFIT & UPGRADES")
-	ry += 24.0
-	var refit_items := _build_refit_items()
-	const REFIT_ROW_H := 26.0
-	const REFIT_MAX_ROWS := 6
-	if refit_items.is_empty():
-		draw_string(font, Vector2(rx + 12, ry + 14),
-			"// NO UPGRADES AVAILABLE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-		ry += 22.0
-	else:
-		var shown: int = mini(refit_items.size(), REFIT_MAX_ROWS)
-		for i in shown:
-			var item: Dictionary = refit_items[i]
-			var cost: int  = item["cost"]
-			var afford     := GameManager.score >= cost
-			var hovered    := _refit_hover == i
-			var rrow := Rect2(rx + 6, ry, RIGHT_W - 12, REFIT_ROW_H - 2)
-			var rbg: Color
-			var rbdr: Color
-			if hovered and afford:
-				rbg  = Color(0.10, 0.38, 0.22, 0.22); rbdr = C_ACCENT
-			elif afford:
-				rbg  = Color(0.04, 0.08, 0.06, 0.85); rbdr = C_BORDER
-			else:
-				rbg  = Color(0.03, 0.05, 0.04, 0.7)
-				rbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.35)
-			draw_rect(rrow, rbg)
-			draw_rect(rrow, rbdr, false, 0.8)
-			if hovered and afford:
-				draw_rect(Rect2(rrow.position.x, rrow.position.y, 2.0, rrow.size.y),
-					C_ACCENT)
-			var ttxt := C_TEXT if afford else C_DIM
-			draw_string(font, Vector2(rx + 12, ry + 16),
-				str(item["label"]), HORIZONTAL_ALIGNMENT_LEFT,
-				int(RIGHT_W - 110), 10, ttxt)
-			var cost_str := "%d" % cost
-			var cost_col := C_ACCENT if afford else C_DIM
-			var cs_size := font.get_string_size(cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-			draw_string(font, Vector2(rx + RIGHT_W - 38 - cs_size.x, ry + 17),
-				cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, cost_col)
-			draw_string(font, Vector2(rx + RIGHT_W - 36, ry + 17),
-				"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-			_refit_btn_rects.append({"rect": rrow, "item": item})
-			ry += REFIT_ROW_H
-		if refit_items.size() > shown:
-			draw_string(font, Vector2(rx + 12, ry + 12),
-				"// +%d more" % (refit_items.size() - shown),
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-			ry += 14.0
-		ry += 6.0
-
-	# FRAME MODS — bought once into GameManager.owned_mods, then slotted in
-	# the per-wing armory.
-	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "FRAME MODS")
-	ry += 24.0
-	const MOD_ROW_H := 24.0
-	var mod_keys: Array = Weapons.MOD_DEFS.keys()
-	for mi in mod_keys.size():
-		var mid: String = mod_keys[mi]
-		var mdef: Dictionary = Weapons.MOD_DEFS[mid]
-		var mcost: int = CampaignCmds.armory_price(GameManager, int(mdef.get("cost", 0)))
-		var owned := GameManager.owned_mods.has(mid)
-		var afford := GameManager.score >= mcost
-		var hovered := _mod_hover == mi
-		var mrow := Rect2(rx + 6, ry, RIGHT_W - 12, MOD_ROW_H - 2)
-		var mbg: Color
-		var mbdr: Color
-		if owned:
-			mbg = Color(0.04, 0.12, 0.06, 0.7); mbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.6)
-		elif hovered and afford:
-			mbg = Color(0.10, 0.38, 0.22, 0.22); mbdr = C_ACCENT
-		elif afford:
-			mbg = Color(0.04, 0.08, 0.06, 0.85); mbdr = C_BORDER
-		else:
-			mbg = Color(0.03, 0.05, 0.04, 0.7)
-			mbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.35)
-		draw_rect(mrow, mbg)
-		draw_rect(mrow, mbdr, false, 0.8)
-		if hovered and afford and not owned:
-			draw_rect(Rect2(mrow.position.x, mrow.position.y, 2.0, mrow.size.y),
-				C_ACCENT)
-		var ttxt := C_TEXT if (afford or owned) else C_DIM
-		if owned:
-			ttxt = C_DIM
-		draw_string(font, Vector2(rx + 12, ry + 10),
-			String(mdef["name"]).to_upper(),
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, ttxt)
-		draw_string(font, Vector2(rx + 12, ry + 21),
-			String(mdef.get("desc", "")),
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-		if owned:
-			var owned_lbl := "OWNED"
-			var ow_w: float = font.get_string_size(owned_lbl,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
-			draw_string(font, Vector2(rx + RIGHT_W - 18 - ow_w, ry + 16),
-				owned_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_GOOD)
-		else:
-			var cost_str := "%d" % mcost
-			var cost_col := C_ACCENT if afford else C_DIM
-			var cs_size := font.get_string_size(cost_str,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-			draw_string(font, Vector2(rx + RIGHT_W - 38 - cs_size.x, ry + 16),
-				cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, cost_col)
-			draw_string(font, Vector2(rx + RIGHT_W - 36, ry + 16),
-				"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-		_mod_btn_rects.append({"rect": mrow, "mod_id": mid, "cost": mcost})
-		ry += MOD_ROW_H
-	ry += 6.0
-
-	# PURCHASE WINGS header — separates refit list from new-wing cards
-	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "PURCHASE WINGS")
-	ry += 24.0
-
-	# Visible scroll viewport spans from here down to the panel bottom edge.
-	const SHOP_ROW_H := 72.0
-	var panel_bottom: float = LIST_Y + (720.0 - TITLE_H - BOTTOM_H - 8.0)
-	var view_top:     float = ry
-	var view_h:       float = panel_bottom - view_top
-	_shop_visible_rect = Rect2(rx, view_top, RIGHT_W, view_h)
-
-	# The shop offers only the roles the local commander's faction rosters.
-	var shop_faction: int = GameManager.faction
-	var shop_types: Array = CampaignCmds.shop_wing_types(shop_faction)
-	var content_h: float = SHOP_ROW_H * float(shop_types.size())
-	# Snap max scroll to a row boundary so the bottom row lands flush at the
-	# bottom of the viewport when scrolled all the way down.
-	var visible_rows: int = int(floor(view_h / SHOP_ROW_H))
-	var hidden_rows:  int = maxi(0, shop_types.size() - visible_rows)
-	_shop_max_scroll = float(hidden_rows) * SHOP_ROW_H
-	_shop_scroll = clampf(_shop_scroll, 0.0, _shop_max_scroll)
-
-	# One row per wing type, offset by scroll
-	var row_idx := 0
-	for wtype: int in shop_types:
-		var row_y: float = view_top + float(row_idx) * SHOP_ROW_H - _shop_scroll
-		row_idx += 1
-
-		var cost: int  = CampaignCmds.wing_cost(shop_faction, wtype)
-		var is_cap     := WingData.ESCORT_SLOTS.has(wtype)
-		var slots: int = WingData.ESCORT_SLOTS.get(wtype, 0) if is_cap \
-			else WingData.BAY_SLOTS.get(wtype, 1)
-		var min_class: int = WING_MIN_CLASS.get(wtype, 0)
-		var class_ok   := int(GameManager.carrier_class) >= min_class
-		var can_afford := GameManager.score >= cost
-		var has_bays   := (escorts_free >= slots) if is_cap else (bays_free >= slots)
-		var can_buy    := can_afford and has_bays and class_ok
-
-		# Only render rows fully inside the viewport. Scroll step is one row,
-		# so partial rows never appear.
-		if row_y < view_top - 0.5 or row_y + SHOP_ROW_H - 4.0 > panel_bottom + 0.5:
-			continue
-
-		var row := Rect2(rx + 6, row_y, RIGHT_W - 12, SHOP_ROW_H - 4)
-		var is_hov := _buy_hover == wtype
-
-		# shop-item card chrome — subtle by default, accent on hover when buyable
-		var rbg: Color
-		var rbdr: Color
-		if is_hov and can_buy:
-			rbg  = Color(0.10, 0.38, 0.22, 0.22)
-			rbdr = C_ACCENT
-		elif can_buy:
-			rbg  = Color(0.04, 0.08, 0.06, 0.85)
-			rbdr = C_BORDER
-		else:
-			rbg  = Color(0.03, 0.05, 0.04, 0.7)
-			rbdr = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.35)
-		draw_rect(row, rbg)
-		draw_rect(row, rbdr, false, 0.8)
-		# left accent stripe when hovered+buyable
-		if is_hov and can_buy:
-			draw_rect(Rect2(row.position.x, row.position.y, 2.0, row.size.y), C_ACCENT)
-
-		# Ship icon
-		var icon_col := C_ACCENT if can_buy else C_UNAVAIL
-		ShipVisuals.draw_icon(self, shop_faction, _wing_type_key(wtype), 1,
-			Vector2(rx + 22, row_y + SHOP_ROW_H * 0.5 - 2), icon_col, 26.0)
-
-		# Name + role
-		var txt_col := C_TEXT if can_buy else C_UNAVAIL
-		var wname: String = Factions.hull_name(shop_faction, _wing_type_key(wtype))
-		draw_string(font, Vector2(rx + 40, row_y + 18),
-			wname.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, txt_col)
-		draw_string(font, Vector2(rx + 40, row_y + 32),
-			WING_ROLE.get(wtype, ""),
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-		var slot_unit := "ESCORT" if is_cap else "BAY"
-		draw_string(font, Vector2(rx + 40, row_y + 46),
-			"%d %s%s" % [slots, slot_unit, "S" if slots > 1 else ""],
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-
-		# Cost — right-aligned, hero numeric (size 22), colour-coded by
-		# affordability; the BUY button / gating reason sit in the slot below.
-		var cost_col := C_DANGER if not can_afford else (C_WARN if not has_bays else C_ACCENT)
-		var cost_str := "%d" % cost
-		var cost_size := font.get_string_size(cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 22)
-		draw_string(font, Vector2(rx + RIGHT_W - 28 - cost_size.x, row_y + 30),
-			cost_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, cost_col)
-		draw_string(font, Vector2(rx + RIGHT_W - 26, row_y + 30),
-			"PTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-
-		# BUY button slot — affordable: C_INTEL transaction button; gated rows
-		# render the FULL-SIZE reason in the same slot.
-		var slot := Rect2(rx + RIGHT_W - 168.0, row_y + SHOP_ROW_H - 30.0, 154.0, 22.0)
-		if can_buy:
-			_buy_btn_rects[wtype] = row
-			var buy_state: int = 1 if is_hov else 0
-			_draw_button(font, slot, "[ BUY ]", buy_state, C_INTEL, "", 11)
-		else:
-			var reason := ""
-			var reason_col := C_WARN
-			if not class_ok:
-				reason = "REQUIRES FLEET CARRIER"; reason_col = C_WARN
-			elif not has_bays and can_afford:
-				reason = "NO ESCORT SPACE" if is_cap else "NO BAY SPACE"
-				reason_col = C_WARN
-			else:
-				reason = "%d PTS SHORT" % (cost - GameManager.score)
-				reason_col = C_DANGER
-			# Render as a static disabled-state slab carrying its reason.
-			draw_rect(slot, Color(reason_col.r * 0.12, reason_col.g * 0.12,
-				reason_col.b * 0.12, 1.0))
-			draw_rect(slot, Color(reason_col.r, reason_col.g, reason_col.b, 0.55),
-				false, 1.0)
-			var rsz := font.get_string_size(reason, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
-			draw_string(font,
-				Vector2(slot.position.x + (slot.size.x - rsz.x) * 0.5,
-					slot.position.y + 15.0),
-				reason, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, reason_col)
-
-	# Scrollbar indicator
-	if _shop_max_scroll > 0.0:
-		var sb_x: float = rx + RIGHT_W - 5.0
-		var sb_track_h: float = view_h
-		draw_rect(Rect2(sb_x, view_top, 3.0, sb_track_h), Color(0.06, 0.10, 0.07))
-		var thumb_h: float = maxf(20.0, sb_track_h * (view_h / content_h))
-		var thumb_y: float = view_top + (sb_track_h - thumb_h) * (_shop_scroll / _shop_max_scroll)
-		draw_rect(Rect2(sb_x, thumb_y, 3.0, thumb_h), C_ACCENT)
-
-
 func _draw_bottom_bar(font: Font) -> void:
 	var by := 720.0 - BOTTOM_H
 	draw_rect(Rect2(0, by, 1280, BOTTOM_H), Color(0.03, 0.05, 0.04, 0.95))
@@ -1149,29 +868,13 @@ func _input(event: InputEvent) -> void:
 		var p: Vector2 = event.position
 		var prev_lh := _launch_hover
 		var prev_bh := _back_hover
-		var prev_bh2 := _buy_hover
 		var prev_uh := _upgrade_accept_hover
 		_launch_hover = _btn_launch.has_point(p)
 		_back_hover   = _btn_back.has_point(p)
 		_upgrade_accept_hover = _upgrade_mode \
 			and _upgrade_accept_btn.has_point(p)
-		_buy_hover = -1
-		for wtype: int in _buy_btn_rects:
-			if (_buy_btn_rects[wtype] as Rect2).has_point(p):
-				_buy_hover = wtype
-				break
-		var prev_rh := _refit_hover
-		_refit_hover = -1
-		for ri in _refit_btn_rects.size():
-			if ((_refit_btn_rects[ri] as Dictionary)["rect"] as Rect2).has_point(p):
-				_refit_hover = ri
-				break
-		var prev_mh := _mod_hover
-		_mod_hover = -1
-		for mi in _mod_btn_rects.size():
-			if ((_mod_btn_rects[mi] as Dictionary)["rect"] as Rect2).has_point(p):
-				_mod_hover = mi
-				break
+		# The shop's buy / refit / mod rows re-hover themselves.
+		var shop_hover_changed: bool = _shop.handle_motion(p)
 		var prev_ah := _armory_btn_hover
 		_armory_btn_hover = -1
 		for wing_idx: int in _armory_btn_rects:
@@ -1179,21 +882,14 @@ func _input(event: InputEvent) -> void:
 				_armory_btn_hover = wing_idx
 				break
 		if prev_lh != _launch_hover or prev_bh != _back_hover \
-				or prev_bh2 != _buy_hover or prev_uh != _upgrade_accept_hover \
-				or prev_rh != _refit_hover or prev_mh != _mod_hover \
+				or prev_uh != _upgrade_accept_hover or shop_hover_changed \
 				or prev_ah != _armory_btn_hover:
 			queue_redraw()
 
 	if event is InputEventMouseButton and event.pressed and _shop_mode \
-			and _shop_visible_rect.has_point(event.position):
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_shop_scroll = maxf(0.0, _shop_scroll - 72.0)
-			queue_redraw()
-			return
-		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_shop_scroll = minf(_shop_max_scroll, _shop_scroll + 72.0)
-			queue_redraw()
-			return
+			and _shop.handle_wheel(event.button_index, event.position):
+		queue_redraw()
+		return
 
 	if event is InputEventMouseButton and event.pressed \
 			and _list_visible_rect.has_point(event.position):
@@ -1236,7 +932,8 @@ func _input(event: InputEvent) -> void:
 		elif _upgrade_mode:
 			pass   # clicks inside upgrade panel handled above
 		elif _shop_mode:
-			_handle_shop_click(p)
+			if _shop.handle_click(p):
+				queue_redraw()
 		else:
 			_handle_row_click(p)
 
@@ -1267,34 +964,6 @@ func _handle_row_click(p: Vector2) -> void:
 		return
 
 
-func _handle_shop_click(p: Vector2) -> void:
-	# Refit rows take priority — they sit above the wing-purchase scroll area.
-	for ri in _refit_btn_rects.size():
-		var entry: Dictionary = _refit_btn_rects[ri]
-		if (entry["rect"] as Rect2).has_point(p):
-			var item: Dictionary = entry["item"]
-			_submit(CommandDataScript.shop_refit(
-				int(item["wing_idx"]), String(item["kind"])))
-			queue_redraw()
-			return
-	# Frame mod buy rows
-	for mi in _mod_btn_rects.size():
-		var mentry: Dictionary = _mod_btn_rects[mi]
-		if not (mentry["rect"] as Rect2).has_point(p):
-			continue
-		# Ownership / price are checked by the apply path.
-		_submit(CommandDataScript.shop_buy_mod(String(mentry["mod_id"])))
-		queue_redraw()
-		return
-	for wtype: int in _buy_btn_rects:
-		if not (_buy_btn_rects[wtype] as Rect2).has_point(p):
-			continue
-		# Price / bay budget are checked by the apply path.
-		_submit(CommandDataScript.shop_buy_wing(wtype))
-		queue_redraw()
-		return
-
-
 # Route a state-mutating action through the host's command path (see
 # command_sink). Without a host, apply it for the local commander directly.
 func _submit(cmd) -> void:
@@ -1307,40 +976,6 @@ func _submit(cmd) -> void:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-func _build_refit_items() -> Array:
-	# One row per available refit action — refill missing craft, restore model
-	# variant, raise max-craft cap, replace KIA pilot.
-	var items: Array = []
-	for i in GameManager.wings.size():
-		var w: WingData = GameManager.wings[i]
-		# Refill craft (cost scales with missing count)
-		if w.craft_count < w.max_craft:
-			items.append({
-				"kind": CampaignCmds.REFIT_REFILL, "wing_idx": i,
-				"label": "[%s] Refill %d->%d craft" % [
-					w.type_label(), w.craft_count, w.max_craft],
-				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_REFILL),
-			})
-		# Model upgrade
-		if w.model_variant > 0:
-			var to_lbl: String = "Current" if w.model_variant == 1 else "Outdated"
-			items.append({
-				"kind": CampaignCmds.REFIT_MODEL, "wing_idx": i,
-				"label": "[%s] Model: %s -> %s" % [
-					w.type_label(), w.model_label(), to_lbl],
-				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_MODEL),
-			})
-		# Replacement pilot/captain (capitals cost more — senior officer)
-		if w.pilot == null:
-			var role_lbl: String = "captain" if w.is_capital() else "pilot"
-			items.append({
-				"kind": CampaignCmds.REFIT_PILOT, "wing_idx": i,
-				"label": "[%s] Assign replacement %s" % [w.type_label(), role_lbl],
-				"cost": CampaignCmds.refit_cost(w, CampaignCmds.REFIT_PILOT),
-			})
-	return items
-
 
 func _bays_used() -> int:
 	return CampaignCmds.bays_used(GameManager)
@@ -1373,7 +1008,7 @@ func _draw_kv_row(x: float, y: float, w: float, key: String, value: String,
 # ---------------------------------------------------------------------------
 
 # BUTTON — idle / hover / active(selected) / disabled. `accent` recolours the
-# stroke + label hue (C_ACCENT default, pass C_INTEL for buy, C_DANGER etc.).
+# stroke + label hue (C_ACCENT default, C_DANGER for a destructive action).
 # `hint` draws a second small line below the label (e.g. disabled reason).
 # Returns nothing — callers store the rect themselves.
 func _draw_button(font: Font, rect: Rect2, label: String,

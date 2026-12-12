@@ -77,7 +77,10 @@ extends "res://tests/TestBase.gd"
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
+const BlipVisuals = preload("res://scripts/render/BlipVisuals.gd")
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
+# Reached for its constants only (the class-constant map), never mounted.
+const TacticalViewScript = preload("res://scripts/ui/TacticalView.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
@@ -150,6 +153,7 @@ func run() -> void:
 	_test_fallback_path()
 	_test_fx_returns()
 	_test_backdrop_drew()
+	_test_svg_map_is_single_sourced()
 	_test_every_entry_point_covered()
 	_cleanup()
 
@@ -453,6 +457,92 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 	FxVisuals.draw_shield_hit(c, Vector2(1060, 500), 24.0, 1.0)
 	FxVisuals.draw_shield_hit(c, Vector2(1100, 500), 90.0, 0.1)
 
+	# ── BlipVisuals ─────────────────────────────────────────────────────
+	# The legacy procedural blips (Phase 4 step 4). A hull with a sprite never
+	# reaches these; a hull without one does, so they are live code. Branch
+	# spread: every wing silhouette including the default, all three carrier
+	# classes across the hull tiers that add cracks and venting, the frigate's
+	# stealth phases, the transport's decoy tell, and every arm of the
+	# draw_federation_ship dispatch.
+	c.mark("BlipVisuals.draw_federation_ship")
+	var hulls: Array = ["CARRIER", "transport", "station", "carrier",
+		"support_carrier", "cruiser", "destroyer", "frigate", "FIGHTER",
+		"no_such_hull"]
+	for hi in hulls.size():
+		var hull_key: String = String(hulls[hi])
+		BlipVisuals.draw_federation_ship(c, hull_key, 1,
+			Vector2(80.0 + float(hi) * 60.0, 180.0), float(hi) * 0.6,
+			Color(0.22, 0.92, 0.48), 1.0, "", 0.0)
+	# The two variants the dispatch forwards, and the pulse it threads through.
+	BlipVisuals.draw_federation_ship(c, "frigate", 1, Vector2(700, 180), 0.4,
+		Color(0.90, 0.22, 0.22), 0.8, "stealth", 1.3)
+	BlipVisuals.draw_federation_ship(c, "transport", 1, Vector2(760, 180), 0.0,
+		Color(0.38, 0.72, 1.00), 1.0, "decoy", 0.0)
+
+	c.mark("BlipVisuals.blip_wing")
+	var wings: Array = ["SCOUT", "FIGHTER", "HEAVY_FIGHTER", "BOMBER",
+		"GUNSHIP", "SHUTTLE", "RECON", "FRIGATE", "DESTROYER", "CRUISER",
+		"no_such_wing"]
+	for wi in wings.size():
+		BlipVisuals.blip_wing(c, Vector2(60.0 + float(wi) * 50.0, 240.0),
+			float(wi) * 0.5, String(wings[wi]), Color(0.22, 0.92, 0.48))
+
+	c.mark("BlipVisuals.blip_player_carrier")
+	# Classes 0/1/2 (escort / fleet / super) x healthy / cracked / venting.
+	for cls: int in 3:
+		BlipVisuals.blip_player_carrier(c, Vector2(120.0 + float(cls) * 90.0, 300.0),
+			Color(0.22, 0.92, 0.48), 1.0, cls, 0.0)
+		BlipVisuals.blip_player_carrier(c, Vector2(120.0 + float(cls) * 90.0, 340.0),
+			Color(0.22, 0.92, 0.48), 0.5, cls, 1.2, 2.5)
+		BlipVisuals.blip_player_carrier(c, Vector2(120.0 + float(cls) * 90.0, 380.0),
+			Color(0.22, 0.92, 0.48), 0.1, cls, -2.0, 7.3)
+
+	c.mark("BlipVisuals.blip_enemy_carrier")
+	BlipVisuals.blip_enemy_carrier(c, Vector2(420, 300), Color(0.90, 0.22, 0.22), 0.0)
+	BlipVisuals.blip_enemy_carrier(c, Vector2(460, 300),
+		Color(0.90, 0.22, 0.22, 0.5), PI * 0.75)
+	c.mark("BlipVisuals.blip_support_carrier")
+	BlipVisuals.blip_support_carrier(c, Vector2(500, 300), Color(0.90, 0.22, 0.22), 0.3)
+	c.mark("BlipVisuals.blip_cruiser")
+	BlipVisuals.blip_cruiser(c, Vector2(540, 300), Color(0.90, 0.22, 0.22), -1.1)
+	c.mark("BlipVisuals.blip_destroyer")
+	BlipVisuals.blip_destroyer(c, Vector2(580, 300), Color(0.90, 0.22, 0.22), 2.2)
+	c.mark("BlipVisuals.blip_frigate")
+	# Plain, then both stealth phases: pulse 0 is in phase (it draws), pulse 6
+	# puts sin(0.65 * pulse) under -0.25, the off-phase early return.
+	BlipVisuals.blip_frigate(c, Vector2(620, 300), Color(0.90, 0.22, 0.22), 0.8)
+	BlipVisuals.blip_frigate(c, Vector2(660, 300), Color(0.90, 0.22, 0.22), 0.8, true, 0.0)
+	BlipVisuals.blip_frigate(c, Vector2(700, 300), Color(0.90, 0.22, 0.22), 0.8, true, 6.0)
+	c.mark("BlipVisuals.blip_transport")
+	BlipVisuals.blip_transport(c, Vector2(740, 300))
+	BlipVisuals.blip_transport(c, Vector2(780, 300), Color(0.38, 0.72, 1.00), true)
+	c.mark("BlipVisuals.blip_station")
+	BlipVisuals.blip_station(c, Vector2(820, 300), Color(0.22, 0.92, 0.48))
+
+	# The SVG helpers, called directly: the fill / no-fill arms of svg_poly and
+	# a zero-length dashed edge (the early-out).
+	var cap: Array = BlipVisuals.cap_basis(0.4)
+	var cfwd: Vector2 = cap[0]
+	var cperp: Vector2 = cap[1]
+	var tri: Array = [Vector2(0, -12), Vector2(10, 8), Vector2(-10, 8)]
+	c.mark("BlipVisuals.svg_poly")
+	BlipVisuals.svg_poly(c, Vector2(880, 300), cfwd, cperp, tri,
+		Color(0.22, 0.92, 0.48), 1.2)
+	BlipVisuals.svg_poly(c, Vector2(920, 300), cfwd, cperp, tri,
+		Color(0.22, 0.92, 0.48), 1.2, Color(0.22, 0.92, 0.48, 0.3))
+	c.mark("BlipVisuals.svg_line")
+	BlipVisuals.svg_line(c, Vector2(960, 300), cfwd, cperp, 0, -12, 0, 12,
+		Color(0.22, 0.92, 0.48), 1.0)
+	c.mark("BlipVisuals.svg_dashed_edge")
+	BlipVisuals.svg_dashed_edge(c, Vector2(1000, 300), cfwd, cperp,
+		0, -20, 0, 20, Color(0.35, 0.52, 0.43), 1.0, 3.0, 3.0)
+	BlipVisuals.svg_dashed_edge(c, Vector2(1000, 300), cfwd, cperp,
+		4, 4, 4, 4, Color(0.35, 0.52, 0.43), 1.0, 3.0, 3.0)
+	c.mark("BlipVisuals.svg_dashed_poly")
+	BlipVisuals.svg_dashed_poly(c, Vector2(1040, 300),
+		BlipVisuals.CAP_FWD, BlipVisuals.CAP_PERP, tri,
+		Color(0.35, 0.52, 0.43), 1.2, 3.0, 3.0)
+
 	# ── UIChrome ────────────────────────────────────────────────────────
 	c.mark("UIChrome.draw_panel_chrome")
 	UIChrome.draw_panel_chrome(c, 20, 20, 240, 120)
@@ -654,6 +744,52 @@ func _test_backdrop_drew() -> void:
 	SpaceBackdrop.enabled = true
 	ok("the master switch is back on", SpaceBackdrop.enabled)
 	off.free()
+
+
+# The one part of BlipVisuals that is NOT render-only: TacticalView maps a
+# hardpoint through _svg_pt / _SVG_S to get a projectile's spawn position, and
+# that position is hashed by the lockstep state hash. The constant and the
+# function therefore have exactly ONE definition (this module); the view holds
+# an alias and a forwarder. A second copy would not show up as a wrong pixel —
+# it would desync a match — so this asserts there is no second copy: the
+# constant is the same value, and the view's _svg_pt body is a forward, not a
+# retyped formula.
+func _test_svg_map_is_single_sourced() -> void:
+	# Script-typed local: a preload const resolves to the CLASS, so calling a
+	# non-static Script method off it is a parse error — and a parse error in a
+	# test file aborts the whole TestRunner. See docs/conventions.md.
+	var tv_script: Script = TacticalViewScript
+	var consts: Dictionary = tv_script.get_script_constant_map()
+	ok("TacticalView still exposes _SVG_S to the sim side", consts.has("_SVG_S"))
+	eq("TacticalView._SVG_S is BlipVisuals.SVG_S",
+		float(consts.get("_SVG_S", -1.0)), float(BlipVisuals.SVG_S))
+	# svg_pt is pure, so the module's own answer is checkable directly.
+	var fwd := Vector2(cos(0.7), sin(0.7))
+	var perp := Vector2(-sin(0.7), cos(0.7))
+	var got: Vector2 = BlipVisuals.svg_pt(Vector2(100, 50), fwd, perp, 12.0, -8.0)
+	var want: Vector2 = Vector2(100, 50) + perp * (12.0 * BlipVisuals.SVG_S) \
+		- fwd * (-8.0 * BlipVisuals.SVG_S)
+	ok("BlipVisuals.svg_pt maps SVG -y to +fwd and +x to +perp",
+		got.distance_to(want) < 0.0001)
+	# The view's forwarder: present, and no arithmetic of its own.
+	var src: String = FileAccess.get_file_as_string("res://scripts/ui/TacticalView.gd")
+	var lines: PackedStringArray = src.split("\n")
+	var body: Array = []
+	var depth: int = -1
+	for i in lines.size():
+		var line: String = lines[i]
+		if line.begins_with("func _svg_pt("):
+			depth = i
+			continue
+		if depth >= 0:
+			if line.begins_with("func ") or line.begins_with("static func "):
+				break
+			var t: String = line.strip_edges()
+			if t != "" and not t.begins_with("#") and not t.ends_with("-> Vector2:"):
+				body.append(t)
+	ok("TacticalView._svg_pt exists", depth >= 0)
+	eq("TacticalView._svg_pt is a one-line forward, not a second formula",
+		str(body), str(["return BlipVisuals.svg_pt(sp, fwd, perp, sx, sy)"]))
 
 
 # Every public static draw entry point under scripts/render and scripts/ui
