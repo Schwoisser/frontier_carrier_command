@@ -16,7 +16,7 @@ Real-time strategy, top-down 2D. Ships are moving from procedural radar blips to
 - **The sim never reads sprite data.** Hit radii, hardpoint positions, ranges and sizes come from data tables, never from a texture's size or pixels (lockstep determinism).
 - **Still procedural for now:** HUD, overlays, the war map, weapon and jump effects, trails. They use the `draw_*` API until their rework is decided. Audio stays procedural.
 
-`SPRITES.md`, `docs/rendering.md` and `Frontier Carrier Command Sprites.html` describe the old procedural blips. They stay valid for the fallback blips and the HUD, not as the target look for ships.
+`SPRITES.md` and `docs/rendering.md` describe the old procedural blips. They stay valid for the fallback blips and the HUD, not as the target look for ships. (The `Frontier Carrier Command Sprites.html` sprite sheet they were drawn from is gone — `SPRITES.md`, whose sections it mirrored, is now the only source.)
 
 ## Core Loop
 
@@ -27,7 +27,7 @@ Persistent tactical hub — **no scene chain**. The campaign boots straight into
 		▲ STRATEGIC / SHOP / DRYDOCK / LOADOUT / DEBRIEF overlays ▲
 ```
 
-Strategic map, loadout/shop, drydock, and debrief are **in-tactical overlays** hosted on a child CanvasLayer by an overlay manager in `TacticalView.gd` (`open_overlay` / `close_overlay` / `_overlay_active`; force-pause, scrim, Esc-to-close, one at a time — `OverlayKind {NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF}`). Context buttons STRATEGIC / SHOP / DRYDOCK / JUMP sit on the top-bar; SHOP and DRYDOCK enable only while docked at a friendly base. War ticks fire via `WarStateManager.advance_war(n, reason)` — 1 per jump, `ticks_for_repair()` on drydock repair, optional periodic (off by default). Carrier repair is **drydock-only** (costs war ticks); wings heal and refill **free** on docking at a friendly base.
+Strategic map, loadout/shop, drydock, and debrief are **in-tactical overlays** hosted on a child CanvasLayer by an overlay manager in `TacticalView.gd` (`open_overlay` / `close_overlay` / `_overlay_active`; force-pause, scrim, Esc-to-close, one at a time — `OverlayKind {NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF}`). Context buttons STRATEGIC / SHOP / DRYDOCK / JUMP sit on the top-bar; SHOP and DRYDOCK enable only while docked at a friendly base. War ticks fire via `WarStateManager.advance_war(n, reason)` — 1 per strategic round on the real-time strategic clock (`StrategicConductor.advance_strategic_round`, driven every `STRATEGIC_TICK_INTERVAL = 600` sim ticks by `SectorSimDriver.sim_step_once`), plus `ticks_for_repair()` on drydock repair. A jump no longer ticks the war: `GameManager.tick_war_for_jump` only settles the leaving sector's casualties, moves the carrier and saves. Carrier repair is **drydock-only** (costs war ticks); wings heal and refill **free** on docking at a friendly base.
 
 Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (alongside LOADOUT/SHOP) whenever `GameManager.can_upgrade_carrier()` returns true — `LoadoutScreen` is now an in-tactical overlay reached near a friendly base, not a standalone screen. The player accepts or skips the upgrade in the same loadout overlay.
 
@@ -37,12 +37,14 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 |---|---|
 | `GameManager` | Global state, carrier stats, wings, scene transitions, score |
 | `WarStateManager` | Dynamic war simulation, sector map, supply tier |
+| `StrategicConductor` | The strategic round — bot-commander actions, occupied-sector rebuild, one `advance_war` per round |
 | `MissionGenerator` | Generates `MissionData` from war state |
-| `SectorMapGenerator` | Procedural sector map (syllable names, adjacency graph) |
 | `SaveManager` | JSON save/load (`user://save.json`) |
 | `SoundManager` | Procedural audio via `AudioStreamGenerator` — no audio files |
 | `NetManager` | ENet transport, lobby roster, team assignment, match seed (multiplayer) |
 | `LockstepEngine` | Deterministic lockstep tick barrier + command sync (multiplayer) |
+
+`SectorMapGenerator` (`scripts/autoloads/SectorMapGenerator.gd`) sits in the same folder but is **not** registered in `project.godot` — it's a `class_name`-only static helper called from `WarStateManager.start_campaign`.
 
 ## Scene / Script Map
 
@@ -56,8 +58,9 @@ Carrier upgrade is offered as a conditional UPGRADE tab inside `LoadoutScreen` (
 | *(overlay)* | `DebriefScreen.gd` | Hosted overlay — mission debrief and war update; emits `dismissed` (refit/shop lives in LoadoutScreen) |
 | *(node)* | `WarMapDisplay.gd` | Reusable war map renderer (used by StrategicOverlay) |
 | `LobbyScreen.tscn` | `LobbyScreen.gd` | Multiplayer pre-match lobby — host/join, mode, co-op difficulty, ready handshake |
+| `MatchSetup.tscn` | `MatchSetup.gd` | Single-player multi-commander setup — map size, campaign seed, per-side bot counts, factions; builds the seat array and boots `GameManager.start_multi_commander_campaign` |
 
-> The old scene-chain screens (`BaseScreen`, `BriefingScreen`, `JumpTransition`) were **deleted** in the dead-flow cleanup — `GameManager.State` is now `{ MENU, TACTICAL, LOBBY }` (LOBBY is the multiplayer pre-match screen; a match loads the SAME `TACTICAL` scene, not a fork); loadout/shop/drydock/debrief are in-tactical overlays, and in-sector jumps use the `JUMP_FX_LIFE` TTL transient.
+> The old scene-chain screens (`BaseScreen`, `BriefingScreen`, `JumpTransition`) were **deleted** in the dead-flow cleanup — `GameManager.State` is now `{ MENU, TACTICAL, LOBBY, MATCH_SETUP }` (LOBBY is the multiplayer pre-match screen, MATCH_SETUP the single-player multi-commander setup screen; a match loads the SAME `TACTICAL` scene, not a fork); loadout/shop/drydock/debrief are in-tactical overlays, and in-sector jumps use the `JUMP_FX_LIFE` TTL transient.
 
 ## Data Classes
 

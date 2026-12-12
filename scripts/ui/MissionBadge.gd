@@ -1,7 +1,7 @@
 extends RefCounted
 
 # Draws the circular mission-type badge described in SPRITES.md §5
-# (and rendered in Frontier Carrier Command Sprites.html, badges M1–M7).
+# ("Mission Type Icons", badges M1–M7).
 # Each badge is a dark circular medallion with a 1 px accent border, a glyph
 # at the center, and a threat-tier corner stripe.
 #

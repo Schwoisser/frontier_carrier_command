@@ -77,7 +77,7 @@ to advance the sim at the same rate). Constants and state live in
 | | |
 |---|---|
 | Arm | Click the WARP chip, or press **[J]**. **Esc** disarms. |
-| Commit | The next left-click on empty world space is the destination. Issued as the networked `CMD_CARRIER_JUMP` command, so it executes on the same sim tick on every client. |
+| Commit | The next left-click on empty world space is the destination. Issued as the networked `CommandData.Kind.CARRIER_JUMP` command (built by `CommandData.carrier_jump`), so it executes on the same sim tick on every client. |
 | Channel | `CARRIER_INSYS_JUMP_CHANNEL = 10 s`, **uninterruptible**. Taking fire neither pauses nor cancels it — **only the carrier's death does**. |
 | Reach | `CARRIER_INSYS_JUMP_RANGE = 7000 px`. A click past the ring is **clamped onto it**, not rejected. |
 | Cooldown | `CARRIER_INSYS_JUMP_COOLDOWN = 60 s`, per carrier. |
@@ -103,18 +103,18 @@ The persistent-hub refactor folds the former standalone screens (strategic map, 
 - `close_overlay()` — frees the hosted node + its `CanvasLayer` and restores the pre-overlay pause state.
 - `_overlay_active()` — true while `_overlay_kind != OverlayKind.NONE` (`enum OverlayKind { NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF }`).
 
-While an overlay is open: the world + HUD are dimmed behind a scrim; the sim is paused; camera pan/zoom and all world selection/rosette input are suppressed (`_input` swallows everything except Esc); the periodic war tick is gated off. **Esc** closes the overlay (the DEBRIEF overlay routes Esc through `_on_debrief_dismissed` so the resolved mission is cleared, not just the panel torn down).
+While an overlay is open: the world + HUD are dimmed behind a scrim; the sim is paused; camera pan/zoom and all world selection/rosette input are suppressed (`_input` swallows everything except Esc); the strategic clock stops with the sim, since the strategic round is driven from the sim step. **Esc** closes the overlay (the DEBRIEF overlay routes Esc through `_on_debrief_dismissed` so the resolved mission is cleared, not just the panel torn down).
 
 | Overlay | Host | Purpose |
 |---|---|---|
 | STRATEGIC | `StrategicOverlay` (mounts its own `WarMapDisplay` + regenerates 3 candidates) | View the war map and sector intel; pick one of 3 mission candidates and **DESIGNATE** it (`designated` → `GameManager.designate_mission`). CLOSE / Esc dismisses with no change. No scene swap — the player then flies to the target via travel jump points. (Designation no longer routes through a BASE → BRIEFING flow; `BaseScreen` is retired by this overlay.) |
 | SHOP | `LoadoutScreen.tscn` (verbatim) | Loadout (DEPLOY / RESERVE / STANDBY), buy wings, armory, carrier upgrade — reachable only at a friendly base. On LAUNCH (`closed(true)`) the live sector's player wings are reconciled to the edited loadout; BACK (`closed(false)`) cancels. Healing is *not* done here — base-docking already replenished wings. |
-| DRYDOCK | `DrydockOverlay` | Repair the carrier hull. Discrete target-hull options (`DRYDOCK_TARGETS = [0.25, 0.50, 0.75, 1.0]`) with a live `+N TICKS` readout via `WarStateManager.ticks_for_repair(current, target)`. **Repairing costs war ticks** (the only carrier-repair path) — CONFIRM (`confirmed(target_hull)`) raises the hull and advances the war; CANCEL / Esc closes with no change. |
+| DRYDOCK | `DrydockOverlay` | Repair the carrier hull. Discrete target-hull options (`DrydockOverlay.TARGETS = [0.25, 0.50, 0.75, 1.0]` — the overlay owns the list; `TacticalView.DRYDOCK_TARGETS` is a stale mirror nothing reads) with a live `+N TICKS` readout via `WarStateManager.ticks_for_repair(current, target)`. **Repairing costs war ticks** (the only carrier-repair path) — CONFIRM (`confirmed(target_hull)`) raises the hull and advances the war; CANCEL / Esc closes with no change. |
 | DEBRIEF | `DebriefScreen.tscn` | Mission outcome + war update. The Continue button reads `[ RESUME — STILL IN SECTOR ]` and emits `dismissed`; dismissing closes the overlay and leaves the player in the live sector with the resolved mission cleared. No auto-repair — the debrief surfaces the carrier hull % and a `// REPAIR AT DRYDOCK (FRIENDLY BASE)` hint. |
 
 ## Jump Points & Friendly Base
 
-- **Travel jump points** (`_travel_jps`, `TRAVEL_JP_RADIUS = 90`) — one per adjacent sector, rebuilt on every sector load (`_setup_travel_jps`). Each is a world ring tinted by the *destination* sector's control color (friendly green / contested amber / enemy red) with the destination name. Fly the carrier onto a JP and press JUMP (or it highlights `[ JUMP READY ]`); the next-hop JP toward the designated target gets a `C_PRIMARY` ring + `OBJECTIVE` tag. Jumping spends `JUMP_FUEL_COST` fuel, plays departure jump FX, and triggers a war tick before the destination sector loads.
+- **Travel jump points** (`_travel_jps`, `TRAVEL_JP_RADIUS = 90`) — one per adjacent sector, rebuilt on every sector load (`_setup_travel_jps`). Each is a world ring tinted by the *destination* sector's control color (friendly green / contested amber / enemy red) with the destination name. Fly the carrier onto a JP and press JUMP (or it highlights `[ JUMP READY ]`); the next-hop JP toward the designated target gets a `C_PRIMARY` ring + `OBJECTIVE` tag. Jumping spends `JUMP_FUEL_COST` fuel and plays departure jump FX; it settles the leaving sector's casualties and saves (`GameManager.tick_war_for_jump`) but does **not** advance the war — that runs on the strategic clock.
 - **Mission abandonment** uses the travel JPs too — there is no separate exit/retreat jump node (it was removed). Jumping out of a sector with a live designated mission resolves it as a withdrawal (see § Tactical HUD).
 - **Friendly base** — sectors with `has_friendly_base()` spawn a dockable base station (`_base_pos`, `DOCK_RADIUS = 90`). Parking within `DOCK_RADIUS` of `_base_pos` (`_carrier_at_friendly_base()`) docks the carrier: it heals + refills wings for free (once per dock via the `_docked_at_base` edge flag) and enables the SHOP / DRYDOCK context buttons. Carrier **hull** is repaired only via DRYDOCK (which costs war ticks). The base draws as a hexagon station glyph with a dock-zone ring; when docked it shows a `[ DOCKED — SHOP / DRYDOCK ]` prompt.
 
@@ -142,7 +142,7 @@ When a docked wing is selected, a bottom panel appears with:
 - Hull and rearm progress bars (aggregated — bars track the slowest-docking surviving craft so the wing relaunches as one)
 - `[LAUNCH]` button — only clickable once **every** surviving craft of the wing has `dock_timer <= 0`
 
-**Dock cycle** — each craft individually computes `dock_timer = REARM_TIME + damage * REPAIR_TIME_SCALE` where `REARM_TIME = 12 s` (base ordnance reload) and `REPAIR_TIME_SCALE = 48 s` (extra per 100% damage; max ~60s total). Hull repairs linearly back to 1.0 across the dock duration (`repair_rate = damage / dock_timer`). Reserve wings start with `dock_timer = 0` (immediately launchable). **Dead craft do not respawn mid-mission** — a wing that lost 2 craft RTBs as 3, redocks, relaunches as 3 (with full hulls and full ordnance). Refilling to full craft count happens free when the carrier docks at a friendly base (`replenish_wings_only`, once per dock — see § Jump Points & Friendly Base), or via the REFIT rows in the SHOP overlay.
+**Dock cycle** — each craft individually computes `dock_timer = REARM_TIME + damage * REPAIR_TIME_SCALE` where `REARM_TIME = 12 s` (base ordnance reload) and `REPAIR_TIME_SCALE = 48 s` (extra per 100% damage; max ~60s total). Hull repairs linearly back to 1.0 across the dock duration (`repair_rate = damage / dock_timer`). Reserve wings start with `dock_timer = 0` (immediately launchable). **Dead craft do not respawn mid-mission** — a wing that lost 2 craft RTBs as 3, redocks, relaunches as 3 (with full hulls and full ordnance). Refilling to full craft count happens free when the carrier docks at a friendly base (`_replenish_commander_at_base` → `GameManager.replenish_roster_at_base`, once per dock — see § Jump Points & Friendly Base), or via the REFIT rows in the SHOP overlay.
 
 The panel also shows ability charge / cooldown state via the inspect tooltip when a wing is double-clicked or right-click-hovered (see § Inspect Tooltip).
 
@@ -182,11 +182,11 @@ In-mission feedback surfaces in three layers:
 | Layer | Examples | Source |
 |---|---|---|
 | Top-bar text (3s fade) | `RESUPPLY COMPLETE`, `TRANSPORT DESTROYED` | `_resupply_msg` / `_resupply_msg_ttl` |
-| General notification chip | wave incoming, encounter alarms, WINCHESTER ordnance dry | central `_general_notification` (`§11 chip` in `_draw`) |
-| War-tick chip stack | `WAR ADVANCED (jump)`, `SECTOR <name> → <control>`, `+N MORE SECTOR CHANGES` | `_wartick_chips`, fed by the `war_advanced` / `sector_control_changed` subscriptions; drawn below the general chip band (`_draw_wartick_chips`, `WARTICK_CHIP_LIFE = 4.5`, capped at `WARTICK_CHIP_MAX_VISIBLE`) |
+| General notification chip | wave incoming, encounter alarms, WINCHESTER ordnance dry | `_notif(msg, ttl)` → `_notif_msg` / `_notif_ttl`, drawn as the `§11 chip` in `_draw` |
+| War-tick chip stack | `WAR ADVANCED (REALTIME)`, `SECTOR <name> → <control>`, `+N MORE SECTOR CHANGES` | `_wartick_chips`, fed by the `war_advanced` / `sector_control_changed` subscriptions; drawn below the general chip band (`_draw_wartick_chips`, `WARTICK_CHIP_LIFE = 4.5`, capped at `WARTICK_CHIP_MAX_VISIBLE`) |
 | Sound only (no text) | jump tone on inter-sector travel, scan complete on RECON sweep | `SoundManager` presets (see § Audio) |
 
-War-tick chips fire whenever the war advances (`advance_war`, triggered by jump / drydock / periodic tick). Per-tick sector flips are buffered (`_wartick_pending_flips`) and flushed when `war_advanced` fires: up to `WARTICK_FLIP_CHIPS = 3` explicit per-sector flip chips, then a `+N MORE` rollup.
+War-tick chips fire whenever the war advances (`advance_war`, triggered by the strategic round or a drydock repair; the chip's suffix is the uppercased `reason` tag). Per-tick sector flips are buffered (`_wartick_pending_flips`) and flushed when `war_advanced` fires: up to `WARTICK_FLIP_CHIPS = 3` explicit per-sector flip chips, then a `+N MORE` rollup.
 
 WINCHESTER fires when `_wing_is_dry()` returns true for a wing (every hardpoint cannot fire); the wing auto-RTBs and the chip plus a red `WINCHESTER` label on the wing panel row are shown.
 

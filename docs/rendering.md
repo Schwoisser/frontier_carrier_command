@@ -4,7 +4,7 @@
 
 Procedural draw rules. The game uses **no sprites and no textures** — every blip, HUD element, and effect is composed from Godot `draw_*` calls. The aesthetic is monochrome radar: dark background, geometric blips, dashed route lines, soft glows.
 
-The blip silhouette geometry, palette, and effect rules are specified in `SPRITES.md` and visualised in `Frontier Carrier Command Sprites.html` (a Claude-Design-generated SVG sprite sheet). When adding or revising a blip, **mirror the SVG geometry from that sheet directly into `draw_*` calls** — the sheet is the design source of truth, but rendering stays procedural.
+The blip silhouette geometry, palette, and effect rules are specified in `SPRITES.md`. When adding or revising a blip, **mirror the geometry described there directly into `draw_*` calls** — `SPRITES.md` is the design source of truth, and rendering stays procedural. (It was once visualised by a generated SVG sprite sheet, `Frontier Carrier Command Sprites.html`; that file no longer exists, so the section numbering in `SPRITES.md` is all that remains of it.)
 
 ## Ship sprites
 

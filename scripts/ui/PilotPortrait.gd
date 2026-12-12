@@ -1,7 +1,7 @@
 extends RefCounted
 
-# Draws the pilot portrait monogram tile per SPRITES.md §08
-# (Frontier Carrier Command Sprites.html → "08 // PILOT PORTRAIT GLYPHS").
+# Draws the pilot portrait monogram tile per SPRITES.md §8
+# ("Pilot Portrait Glyphs").
 # A 32-px square box with a 1-px accent border and a 2-letter monogram
 # centered inside. Border colour shifts by pilot status:
 #   ACTIVE  → accent green

@@ -168,10 +168,10 @@ There is **no unit-vs-unit separation** — units may overlap freely. Why: the r
 
 **Engagement geometry** — `_engage_target(wing, target, delta)` dispatches on `ENGAGE_PROFILE[wing.unit_type]`. Per-airframe agents register a profile dict with a `kind` field; absent entries fall through to `pursuit`.
 
-- **`pursuit`** (default, `_engage_pursuit`) — close to within `1.1 × max_engage_range`, then `_orbit_target` at `0.85 × max_engage_range`. Orbit direction alternates by `wing_idx` parity so a flight doesn't stack on the same arc. Used by dogfighters and AA screens that want to keep the target inside their forward cannon cone.
+- **`pursuit`** (default, `_engage_pursuit`) — a three-line fly-through: steer at `_pursuit_aim_point(wing, target, side)` every tick, where `side` alternates by `wing_idx` parity so a flight doesn't stack on the same arc. The aim point is the target's linearly-predicted position (`lead_t = clampf(d / 600, 0, 0.4)`) plus a perpendicular offset of `clampf(70 - d × 0.35, 14, 55)` px — tight at long range for maximum time-on-target through the fore cone, wider close in so the attacker breaks past instead of ramming. There is **no ring to hold and no range term**: pursuit never consults weapon range, so it is the attack geometry for dogfighters and AA screens that simply want the target inside their forward cannon cone.
 - **`kite`** (`_engage_kite`) — orbit at the profile's `kite_range`; if the target closes inside `break_dist`, break perpendicular to the engagement vector to re-establish range; close back in when range exceeds `kite_range × 1.1`. Used by strike-class wings (Bomber, Heavy Fighter, Stealth Fighter, capital long-lance platforms) that want to fight at torpedo range without diving inside enemy gun range.
 
-`max_engage_range` (used by `pursuit`) is the longest weapon range on the wing — for strike wings that's the torpedo range; for cannon-only wings it's the longest cannon. Turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
+Standoff distance is therefore a `kite`-only dial (`kite_range` / `break_dist` per profile in `ENGAGE_PROFILE`) — tuning how close a pursuing wing comes means editing `_pursuit_aim_point`'s offset curve, not a range multiplier. Turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
 
 `velocity`, `accel`, `turn_rate` are mission-only state — not persisted in saves. `_launch_wing` zeroes `velocity` so a relaunched wing doesn't carry pre-dock momentum.
 
