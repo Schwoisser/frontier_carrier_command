@@ -96,11 +96,11 @@ class FakeFaction extends FactionBase:
 			"CRUISER": {"weapons": "frigate"},
 		}
 
-	func on_spawn(_view, u) -> void:
+	func on_spawn(_view, u: TUnitScript) -> void:
 		_hit("on_spawn")
 		u.fstate["spawned"] = true
 
-	func on_weapons(_view, _u) -> void:
+	func on_weapons(_view, _u: TUnitScript) -> void:
 		_hit("on_weapons")
 
 	func on_tick(_view, _dt: float) -> void:
@@ -109,34 +109,38 @@ class FakeFaction extends FactionBase:
 	func on_visibility(_view) -> void:
 		_hit("on_visibility")
 
-	func outgoing_damage(_view, _attacker, _w: Dictionary, _defender, dmg: float) -> float:
+	func outgoing_damage(_view, _attacker: TUnitScript, _w: Dictionary,
+			_defender: TUnitScript, dmg: float) -> float:
 		_hit("outgoing_damage")
 		return dmg * out_mul
 
-	func incoming_damage(_view, _attacker, _defender, dmg: float, kind: String) -> float:
+	func incoming_damage(_view, _attacker: TUnitScript, _defender: TUnitScript,
+			dmg: float, kind: String) -> float:
 		_hit("incoming_damage")
 		last_kind = kind
 		return 0.0 if absorb else dmg
 
-	func target_evasion(_view, _attacker, _w: Dictionary, _defender, evasion: float) -> float:
+	func target_evasion(_view, _attacker: TUnitScript, _w: Dictionary,
+			_defender: TUnitScript, evasion: float) -> float:
 		_hit("target_evasion")
 		return 100.0 if evade_all else evasion
 
-	func on_kill(_view, _attacker, _victim) -> void:
+	func on_kill(_view, _attacker: TUnitScript, _victim: TUnitScript) -> void:
 		_hit("on_kill")
 
-	func on_death(_view, _victim, _attacker) -> void:
+	func on_death(_view, _victim: TUnitScript, _attacker: TUnitScript) -> void:
 		_hit("on_death")
 
-	func dock_time(_view, _u, seconds: float) -> float:
+	func dock_time(_view, _u: TUnitScript, seconds: float) -> float:
 		_hit("dock_time")
 		return seconds * dock_mul
 
-	func shot_ordnance(_view, _u, _w: Dictionary, ordnance: String) -> String:
+	func shot_ordnance(_view, _u: TUnitScript, _w: Dictionary, ordnance: String) -> String:
 		_hit("shot_ordnance")
 		return "none" if free_shots else ordnance
 
-	func shot_kind(_view, _attacker, _w: Dictionary, _target, kind: String) -> String:
+	func shot_kind(_view, _attacker: TUnitScript, _w: Dictionary,
+			_target: TUnitScript, kind: String) -> String:
 		_hit("shot_kind")
 		return kind if shot_as == "keep" else shot_as
 

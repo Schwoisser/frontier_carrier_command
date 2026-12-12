@@ -275,18 +275,19 @@ func trait_constants() -> Dictionary:
 # ── Lance beams ─────────────────────────────────────────────────────────────
 
 # Each hardpoint copy learns its own index, so focus can be tracked per beam.
-func on_weapons(_view, u) -> void:
+func on_weapons(_view, u: TUnitScript) -> void:
 	for i in u.weapons.size():
 		(u.weapons[i] as Dictionary)[_W_INDEX] = i
 
 
 # A beam ignores half the target's evasion.
-func target_evasion(_view, _attacker, _w: Dictionary, _defender, evasion: float) -> float:
+func target_evasion(_view, _attacker: TUnitScript, _w: Dictionary,
+		_defender: TUnitScript, evasion: float) -> float:
 	return evasion * BEAM_EVASION_MUL
 
 
 # A beam draws no ammunition, whatever the hardpoint row says.
-func shot_ordnance(_view, _u, _w: Dictionary, _ordnance: String) -> String:
+func shot_ordnance(_view, _u: TUnitScript, _w: Dictionary, _ordnance: String) -> String:
 	return "none"
 
 
@@ -312,7 +313,8 @@ func focus_on(view, u, w: Dictionary, target_id: int) -> float:
 # Every shot: keep or restart the hold. The ramp restarts when the beam moves
 # to another target or stopped firing for longer than its cooldown plus the
 # grace. `w["cd"]` was just set to the real time until the next shot.
-func shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String:
+func shot_kind(view, attacker: TUnitScript, w: Dictionary,
+		target: TUnitScript, kind: String) -> String:
 	var i: int = int(w.get(_W_INDEX, -1))
 	if i < 0 or i >= FOCUS_SLOTS or target == null:
 		return kind
@@ -328,7 +330,8 @@ func shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String:
 
 
 # A hit: apply the focus the beam has built on this target.
-func outgoing_damage(view, attacker, w: Dictionary, defender, dmg: float) -> float:
+func outgoing_damage(view, attacker: TUnitScript, w: Dictionary,
+		defender: TUnitScript, dmg: float) -> float:
 	if not w.has(_W_INDEX):
 		return dmg
 	var bonus: float = focus_on(view, attacker, w, defender.id)
@@ -344,7 +347,7 @@ func outgoing_damage(view, attacker, w: Dictionary, defender, dmg: float) -> flo
 
 # ── Turnaround ──────────────────────────────────────────────────────────────
 
-func dock_time(_view, _u, seconds: float) -> float:
+func dock_time(_view, _u: TUnitScript, seconds: float) -> float:
 	return seconds * DOCK_TIME_MUL
 
 

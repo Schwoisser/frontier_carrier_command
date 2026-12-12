@@ -330,7 +330,7 @@ static func shield_fraction(u) -> float:
 # ── Sim hooks ───────────────────────────────────────────────────────────────
 
 # Aegis: every ship starts with a full shield.
-func on_spawn(_view, u) -> void:
+func on_spawn(_view, u: TUnitScript) -> void:
 	var cap: float = SHIELD_FRAC_CAPITAL if is_anchor(u) else SHIELD_FRAC
 	u.fstate[K_SHIELD_MAX] = cap
 	u.fstate[K_SHIELD] = cap
@@ -383,7 +383,8 @@ func on_tick(view, dt: float) -> void:
 
 # Plasma, then zeal and rout. A bolt is rolled as the cannon that fired it, a
 # plasma torpedo as a torpedo; a missile is an ordinary missile.
-func outgoing_damage(view, attacker, w: Dictionary, defender, dmg: float) -> float:
+func outgoing_damage(view, attacker: TUnitScript, w: Dictionary,
+		defender: TUnitScript, dmg: float) -> float:
 	var kind: String = String(w.get("kind", ""))
 	if kind == "cannon" or kind == "torpedo":
 		dmg *= PLASMA_DAMAGE_MUL
@@ -401,7 +402,8 @@ func outgoing_damage(view, attacker, w: Dictionary, defender, dmg: float) -> flo
 # as fast; what a breaking shield could not hold reaches the hull at the
 # ordinary rate. Any damage restarts the recharge delay; a break locks the
 # shield down for longer.
-func incoming_damage(view, _attacker, defender, dmg: float, kind: String) -> float:
+func incoming_damage(view, _attacker: TUnitScript, defender: TUnitScript,
+		dmg: float, kind: String) -> float:
 	if dmg <= 0.0:
 		return dmg
 	var fs: Dictionary = defender.fstate
@@ -427,7 +429,7 @@ func incoming_damage(view, _attacker, defender, dmg: float, kind: String) -> flo
 # Rout: a carrier or a Basilica died. Litany small craft of its side inside
 # range lose heart; a craft sitting in a hangar saw nothing. A second death
 # restarts the clock, it does not stack.
-func on_death(view, victim, _attacker) -> void:
+func on_death(view, victim: TUnitScript, _attacker: TUnitScript) -> void:
 	if not (victim.is_carrier or _ROUT_TYPES.has(victim.unit_type)):
 		return
 	var r2: float = ROUT_RANGE * ROUT_RANGE
@@ -442,7 +444,7 @@ func on_death(view, victim, _attacker) -> void:
 
 
 # A craft that docks comes back out with a full shield.
-func dock_time(_view, u, seconds: float) -> float:
+func dock_time(_view, u: TUnitScript, seconds: float) -> float:
 	var cap: float = u.fstate.get(K_SHIELD_MAX, 0.0)
 	if cap > 0.0:
 		u.fstate[K_SHIELD] = cap
@@ -454,7 +456,8 @@ func dock_time(_view, u, seconds: float) -> float:
 # arrival (TacticalView._spawn_bolt) — and a torpedo is launched as a plasma
 # torpedo: an ordinary guided torpedo to the sim, so point defence and
 # interceptors engage it like any other, with its own look.
-func shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String:
+func shot_kind(view, attacker: TUnitScript, w: Dictionary,
+		target: TUnitScript, kind: String) -> String:
 	if kind == "cannon":
 		view._spawn_bolt(attacker, w, target, BOLT_SPEED)
 		return ""
@@ -471,7 +474,7 @@ func shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String:
 # Shield and rout cues around a unit. The ring is the shield: a full circle
 # when full, an arc as long as what is left, four ticks when it is down, and
 # pulsing while it recharges.
-func draw_status(view, u, sp: Vector2) -> void:
+func draw_status(view, u: TUnitScript, sp: Vector2) -> void:
 	if u.hull <= 0.0:
 		return
 	var fs: Dictionary = u.fstate
@@ -504,7 +507,7 @@ func draw_status(view, u, sp: Vector2) -> void:
 
 
 # Shield, zeal and rout for the inspect panel, right under the hull line.
-func inspect_lines(view, u) -> Array:
+func inspect_lines(view, u: TUnitScript) -> Array:
 	var fs: Dictionary = u.fstate
 	var lines: Array = []
 	var cap: float = fs.get(K_SHIELD_MAX, 0.0)

@@ -251,58 +251,132 @@ static func draw_pill_right(ci: CanvasItem, font: Font,
 # ---------------------------------------------------------------------------
 # Button ladder
 #
-# Existing copies (4): LoadoutScreen._draw_button (the 4-state ladder,
-# taken as canonical because it is the only one that covers all four states),
-# TacticalView._draw_button_state + _draw_button_disabled (the
-# same ladder split across two functions), StrategicOverlay's DESIGNATE /
-# CLOSE pair (inlined in its _draw), and DrydockOverlay's CONFIRM / CANCEL
-# pair (likewise inlined).
+# Copies this serves: LoadoutScreen._draw_button, ArmoryScreen._draw_button and
+# ShopPanel's BUY (all three already forward here on the defaults),
+# StrategicOverlay's SAVE & QUIT / DESIGNATE / CLOSE, DrydockOverlay's repair
+# rows + CONFIRM / CANCEL, DebriefScreen's RESUME, and — when Phase 4 step 15
+# peels the HUD — TacticalView._draw_button_state + _draw_button_disabled.
 #
-# The ladder itself agrees everywhere:
-#   idle     C_PANEL fill + 1 px C_BORDER
-#   hover    tinted fill + 1 px accent border
-#   active   C_PANEL_HI fill + 3 px accent left stripe + 1.5 px accent border
-#   disabled darker fill + dim border + dim label
+# The DEFAULT ladder is LoadoutScreen's, unchanged:
+#   idle     C_PANEL fill + 1 px C_BORDER + accent label @ 0.78
+#   hover    accent @ 0.12 fill + 1 px accent border + accent label
+#   active   C_PANEL_HI fill + 1.5 px accent border + 3 px accent left stripe
+#   disabled C_PANEL * 0.7 fill + C_BORDER @ 0.45 + C_DIM label
 # State is never signalled by alpha alone.
 #
-# Where the copies disagree, each delta is an optional override rather than a
-# silent pick. Pass Color(0, 0, 0, 0) (the default) to take the canonical.
+# ── Why there is a `style` Dictionary and not fifteen more parameters ───────
 #
-#   • hover fill — canonical `accent @ 0.12` (LoadoutScreen);
-#     TacticalView hard-codes Color(0.05, 0.14, 0.09); DrydockOverlay and
-#     StrategicOverlay use C_BTN_HOVER (0.10, 0.38, 0.22).
-#   • disabled fill — canonical C_PANEL * 0.7 = (0.027, 0.060, 0.088);
-#     TacticalView uses (0.024, 0.043, 0.063).
-#   • disabled border — canonical C_BORDER @ 0.45; TacticalView uses
-#     (0.10, 0.16, 0.13).
-#   • idle label alpha — canonical 0.78 (LoadoutScreen); TacticalView draws
-#     the idle label at full tint. Pass 1.0 to keep that.
-#   • hint placement — canonical is LoadoutScreen's: label lifted to
-#     y + h/2 - 1, hint at y + h/2 + 11 in C_DIM @ 0.8. TacticalView instead
-#     pins the hint to y + h - 4 in C_STEEL and only draws it when the rect
-#     is at least 26 px tall. NOT parameterised: those are two different
-#     layouts, and the taller-rect gate means TacticalView's disabled button
-#     silently swaps the label for the hint on short rects. Decide that one
-#     when TacticalView's buttons migrate.
-#   • label baseline — LoadoutScreen y + h/2 + size*0.36, TacticalView
-#     *0.35. Canonical is 0.36; the difference is under a pixel at size 13.
+# GDScript has no keyword arguments, so an optional parameter can only be
+# reached by spelling out every parameter before it. The real buttons need
+# between four and eight overrides each, and no two need the same ones — as
+# positional parameters that is a 16-argument call at every site. `style` is
+# therefore a bag of documented keys; `STYLE_KEYS` + the assert below turn a
+# typo into a loud failure in every debug / test build.
+#
+# An override always wins over the ladder, and the ladder still supplies
+# everything the caller does not name. The call sites that pass `{}` (the
+# three forwarders above) draw byte-identically to before this parameter set
+# existed.
+#
+#   key                 default                       what it is
+#   ──────────────────  ────────────────────────────  ─────────────────────────
+#   fill                from the state ladder         rect fill, THIS draw
+#   bdr                 from the state ladder         border colour, THIS draw
+#   txt                 from the state ladder         label colour, THIS draw
+#   border_w            1.0 (1.5 when ACTIVE)         border stroke width
+#   stripe_w            3.0                           left stripe width
+#   stripe_states       STRIPE_ACTIVE                 bitmask of BtnState
+#   stripe_col          the resolved `bdr`            left stripe colour
+#   baseline_pad        label_size * 0.36             label baseline, from mid
+#                       (-1.0 when a hint is drawn)
+#   hint_pad            11.0                          hint baseline, from mid
+#   hint_col            C_DIM @ 0.8                   hint colour
+#   idle_label_alpha    0.78                          IDLE label alpha
+#   hover_fill          accent @ 0.12                 HOVER fill
+#   disabled_fill       C_PANEL * 0.7                 DISABLED fill
+#   disabled_bdr        C_BORDER @ 0.45               DISABLED border
+#
+# `fill` / `bdr` / `txt` are per-DRAW, not per-state: the caller already has
+# to decide which state it is drawing in order to pass `state`, so one trio
+# covers what a per-state table would need twelve entries for. The four
+# state-keyed keys at the bottom are kept for the opposite shape — a wrapper
+# like TacticalView._draw_button_state that takes `hover` / `active` as flags
+# and would rather hand over a constant than branch.
+#
+# Deltas the real buttons exercise, so the list stays honest:
+#   • the left stripe is NOT an ACTIVE-only motif. DESIGNATE draws it in all
+#     three of its states (in the state's own border colour), CLOSE and
+#     SAVE & QUIT draw a 2 px one always, RESUME draws a 2 px one always.
+#     Hence `stripe_states` (a mask) + `stripe_w` + `stripe_col`.
+#   • `stripe_col` defaults to the RESOLVED BORDER COLOUR, not to `accent`.
+#     In the default ladder the stripe is only drawn when ACTIVE, and ACTIVE's
+#     border is `accent`, so this is the same pixel as before. It also gets
+#     DESIGNATE's "stripe follows the border" for free, and lets RESUME and
+#     the selected drydock row pin the stripe to a solid colour while their
+#     BORDER alpha pulses off `_pulse` — which is all the "pulsing border" case
+#     needs: the caller passes the pulsed colour as `bdr`.
+#   • border width is 1.4 (RESUME), 1.5-when-a-candidate-is-picked
+#     (DESIGNATE), and 1.5-for-both-idle-and-hover (CONFIRM). `border_w` is a
+#     scalar the caller computes, because the state alone does not predict it.
+#   • the fills are the C_BTN_* ladder on four of the six real buttons, and
+#     three different (idle border, idle label) pairs across them — so there
+#     is no second ladder worth naming, just `fill` / `bdr` / `txt`.
+#   • label baselines are hand-pinned at every real site and land 0.04–1.04 px
+#     off `label_size * 0.36`. `baseline_pad` reproduces each one exactly; see
+#     the per-call-site comments, which flag them as accidents rather than
+#     normalising them.
+#   • the hint: LoadoutScreen's layout is the default (label lifted to
+#     y + h/2 - 1, hint at y + h/2 + 11 in C_DIM @ 0.8). TacticalView pins its
+#     hint to y + h - 4 in C_STEEL — reachable as
+#     `hint_pad = rect.size.y * 0.5 - 4.0`, `hint_col = C_STEEL`. Its
+#     "only when the rect is 26 px tall, else draw the hint AS the label" gate
+#     stays caller-side: that is a layout decision, not a chrome parameter.
+#   • an empty `label` draws no string, so a row that needs its own
+#     left/right-aligned text (the drydock repair rows) can still share the
+#     fill + border + stripe recipe.
 enum BtnState { IDLE, HOVER, ACTIVE, DISABLED }
+
+# `stripe_states` masks, indexed by BtnState.
+const STRIPE_NONE   := 0
+const STRIPE_ACTIVE := 1 << BtnState.ACTIVE   # the default — today's behaviour
+const STRIPE_ALWAYS := 0xF
+
+const STYLE_KEYS := ["fill", "bdr", "txt", "border_w", "stripe_w",
+	"stripe_states", "stripe_col", "baseline_pad", "hint_pad", "hint_col",
+	"idle_label_alpha", "hover_fill", "disabled_fill", "disabled_bdr"]
+
+
+static func _sty_col(style: Dictionary, key: String, fallback: Color) -> Color:
+	if not style.has(key):
+		return fallback
+	var v: Color = style[key]
+	return v
+
+
+static func _sty_num(style: Dictionary, key: String, fallback: float) -> float:
+	if not style.has(key):
+		return fallback
+	var v: float = style[key]
+	return v
+
 
 static func draw_button(ci: CanvasItem, font: Font, rect: Rect2,
 		label: String, state: int,
 		accent: Color = C_ACCENT, hint: String = "",
-		label_size: int = 13, idle_label_alpha: float = 0.78,
-		hover_fill: Color = Color(0.0, 0.0, 0.0, 0.0),
-		disabled_fill: Color = Color(0.0, 0.0, 0.0, 0.0),
-		disabled_bdr: Color = Color(0.0, 0.0, 0.0, 0.0)) -> void:
+		label_size: int = 13, style: Dictionary = {}) -> void:
+	for k: Variant in style.keys():
+		assert(STYLE_KEYS.has(k),
+			"UIChrome.draw_button: unknown style key '%s'" % str(k))
+	var st: int = state if (state >= 0 and state <= int(BtnState.DISABLED)) \
+		else int(BtnState.IDLE)
 	var fill: Color
 	var bdr: Color
 	var txt: Color
 	var bw := 1.0
-	match state:
+	match st:
 		BtnState.HOVER:
-			fill = hover_fill if hover_fill.a > 0.0 else Color(
-				accent.r, accent.g, accent.b, 0.12)
+			fill = _sty_col(style, "hover_fill",
+				Color(accent.r, accent.g, accent.b, 0.12))
 			bdr = accent
 			txt = accent
 		BtnState.ACTIVE:
@@ -311,36 +385,49 @@ static func draw_button(ci: CanvasItem, font: Font, rect: Rect2,
 			txt = accent
 			bw = 1.5
 		BtnState.DISABLED:
-			fill = disabled_fill if disabled_fill.a > 0.0 else Color(
-				C_PANEL.r * 0.7, C_PANEL.g * 0.7, C_PANEL.b * 0.7, 1.0)
-			bdr = disabled_bdr if disabled_bdr.a > 0.0 else Color(
-				C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.45)
+			fill = _sty_col(style, "disabled_fill", Color(
+				C_PANEL.r * 0.7, C_PANEL.g * 0.7, C_PANEL.b * 0.7, 1.0))
+			bdr = _sty_col(style, "disabled_bdr", Color(
+				C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.45))
 			txt = C_DIM
 		_:
 			fill = C_PANEL
 			bdr = C_BORDER
-			txt = Color(accent.r, accent.g, accent.b, idle_label_alpha)
+			txt = Color(accent.r, accent.g, accent.b,
+				_sty_num(style, "idle_label_alpha", 0.78))
+	fill = _sty_col(style, "fill", fill)
+	bdr = _sty_col(style, "bdr", bdr)
+	txt = _sty_col(style, "txt", txt)
+	bw = _sty_num(style, "border_w", bw)
+
 	ci.draw_rect(rect, fill)
 	ci.draw_rect(rect, bdr, false, bw)
-	if state == BtnState.ACTIVE:
-		ci.draw_rect(Rect2(rect.position.x, rect.position.y, 3.0, rect.size.y),
-			accent)
-	var lw: float = font.get_string_size(label,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
-	var ly: float = rect.position.y + rect.size.y * 0.5 + label_size * 0.36
-	if hint != "":
-		ly = rect.position.y + rect.size.y * 0.5 - 1.0
-	ci.draw_string(font,
-		Vector2(rect.position.x + (rect.size.x - lw) * 0.5, ly),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, txt)
+	# The stripe goes ON TOP of the border, as every live copy draws it — it
+	# matters wherever the stripe and the border are not the same colour (the
+	# pulsing-border cases, and CLOSE's dim stripe).
+	var mask: int = int(_sty_num(style, "stripe_states", float(STRIPE_ACTIVE)))
+	if ((mask >> st) & 1) != 0:
+		ci.draw_rect(Rect2(rect.position.x, rect.position.y,
+			_sty_num(style, "stripe_w", 3.0), rect.size.y),
+			_sty_col(style, "stripe_col", bdr))
+
+	var mid_y: float = rect.position.y + rect.size.y * 0.5
+	if label != "":
+		var lw: float = font.get_string_size(label,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
+		var pad: float = -1.0 if hint != "" else label_size * 0.36
+		ci.draw_string(font,
+			Vector2(rect.position.x + (rect.size.x - lw) * 0.5,
+				mid_y + _sty_num(style, "baseline_pad", pad)),
+			label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, txt)
 	if hint != "":
 		var hw: float = font.get_string_size(hint,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 7).x
 		ci.draw_string(font,
 			Vector2(rect.position.x + (rect.size.x - hw) * 0.5,
-				rect.position.y + rect.size.y * 0.5 + 11.0),
+				mid_y + _sty_num(style, "hint_pad", 11.0)),
 			hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 7,
-			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.8))
+			_sty_col(style, "hint_col", Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.8)))
 
 
 # ---------------------------------------------------------------------------

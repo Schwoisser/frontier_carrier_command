@@ -182,20 +182,28 @@ func _draw() -> void:
 	# Persists the campaign and exits to MainMenu. Warn-tinted so it reads as
 	# a session exit, not an in-overlay dismiss like CLOSE.
 	_btn_quit = Rect2(PANEL_X, SCREEN_H - 62, PANEL_W - 4, 24)
-	var q_bg: Color  = Color(0.14, 0.12, 0.03, 0.9) if _btn_quit_hover else C_PANEL_HI
-	var q_bdr: Color = C_WARN if _btn_quit_hover else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.55)
-	var q_text: Color = C_WARN if _btn_quit_hover else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.85)
-	draw_rect(_btn_quit, q_bg)
-	draw_rect(_btn_quit, q_bdr, false, 1.0)
-	draw_rect(Rect2(_btn_quit.position.x, _btn_quit.position.y, 2.0, _btn_quit.size.y), q_bdr)
 	# A networked match never writes the save (SaveManager), so don't promise it.
 	var q_lbl := "[ LEAVE MATCH ]" if NetManager.is_active() \
 		else "[ SAVE & QUIT TO MENU ]"
-	var q_size := font.get_string_size(q_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-	draw_string(font, Vector2(
-			_btn_quit.position.x + (_btn_quit.size.x - q_size.x) * 0.5,
-			_btn_quit.position.y + 16.0),
-		q_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, q_text)
+	# The 2 px stripe is drawn in EVERY state, in the state's own border
+	# colour — hence STRIPE_ALWAYS and no stripe_col (it defaults to the
+	# resolved border). baseline_pad 4.0 reproduces the hand-pinned y + 16 on
+	# this 24 px rect; the helper's size-11 default would land at 3.96, i.e.
+	# 0.04 px higher. Preserved rather than normalised, but it is an accident.
+	var q_bdr: Color = C_WARN if _btn_quit_hover \
+		else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.55)
+	var q_txt: Color = C_WARN if _btn_quit_hover \
+		else Color(C_WARN.r, C_WARN.g, C_WARN.b, 0.85)
+	UIChrome.draw_button(self, font, _btn_quit, q_lbl,
+		UIChrome.BtnState.HOVER if _btn_quit_hover else UIChrome.BtnState.IDLE,
+		C_WARN, "", 11, {
+			"fill": Color(0.14, 0.12, 0.03, 0.9) if _btn_quit_hover else C_PANEL_HI,
+			"bdr": q_bdr,
+			"txt": q_txt,
+			"stripe_w": 2.0,
+			"stripe_states": UIChrome.STRIPE_ALWAYS,
+			"baseline_pad": 4.0,
+		})
 
 	# ── DESIGNATE / CLOSE buttons (fixed bottom of panel) ────────────────
 	var strip_w := PANEL_W - 4
@@ -203,48 +211,51 @@ func _draw() -> void:
 	_btn_designate = Rect2(PANEL_X, SCREEN_H - 32, half, 26)
 	_btn_close     = Rect2(PANEL_X + half + 4.0, SCREEN_H - 32, half, 26)
 
-	# DESIGNATE — accent green (disabled-look when no candidate selected)
+	# DESIGNATE — accent green (disabled-look when no candidate selected).
+	# The C_BTN_* ladder, not the C_PANEL one, so every colour is an override;
+	# what the helper carries is the geometry: fill, border, the 3 px stripe in
+	# ALL THREE states (in that state's border colour), and the centred label.
+	# Border width is 1.5 only while a candidate is picked, which the state
+	# alone does not say — hence the explicit border_w.
 	var have_pick := _current_mission() != null
-	var dg_bg: Color
-	var dg_bdr: Color
-	var dg_text: Color
+	var dg_state: int
+	var dg_style: Dictionary
 	if not have_pick:
-		dg_bg = Color(0.04, 0.07, 0.06, 0.85)
-		dg_bdr = C_BORDER
-		dg_text = C_DIM
+		dg_state = UIChrome.BtnState.DISABLED
+		# Darker than the ladder's C_PANEL * 0.7, and a full-alpha border.
+		dg_style = {"fill": Color(0.04, 0.07, 0.06, 0.85), "bdr": C_BORDER}
 	elif _btn_designate_hover:
-		dg_bg = C_BTN_HOVER
-		dg_bdr = C_BTN_BORDER
-		dg_text = C_BTN_TEXT
+		dg_state = UIChrome.BtnState.HOVER
+		dg_style = {"fill": C_BTN_HOVER, "bdr": C_BTN_BORDER, "txt": C_BTN_TEXT}
 	else:
-		dg_bg = C_BTN_IDLE
-		dg_bdr = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, 0.6)
-		dg_text = C_ACCENT
-	draw_rect(_btn_designate, dg_bg)
-	draw_rect(_btn_designate, dg_bdr, false, 1.5 if have_pick else 1.0)
-	draw_rect(Rect2(_btn_designate.position.x, _btn_designate.position.y,
-		3.0, _btn_designate.size.y), dg_bdr)
-	var dg_lbl := "[ DESIGNATE > ]"
-	var dg_size := font.get_string_size(dg_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-	draw_string(font, Vector2(
-			_btn_designate.position.x + (_btn_designate.size.x - dg_size.x) * 0.5,
-			SCREEN_H - 14),
-		dg_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, dg_text)
+		dg_state = UIChrome.BtnState.IDLE
+		dg_style = {
+			"fill": C_BTN_IDLE,
+			"bdr": Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, 0.6),
+			"txt": C_ACCENT,
+		}
+	dg_style["border_w"] = 1.5 if have_pick else 1.0
+	dg_style["stripe_states"] = UIChrome.STRIPE_ALWAYS
+	# y = SCREEN_H - 14 on a rect at SCREEN_H - 32, h 26 → mid + 5. The size-11
+	# default would be mid + 3.96. Preserved; see the note on SAVE & QUIT.
+	dg_style["baseline_pad"] = 5.0
+	UIChrome.draw_button(self, font, _btn_designate, "[ DESIGNATE > ]",
+		dg_state, C_ACCENT, "", 11, dg_style)
 
-	# CLOSE — neutral idle button (C_PANEL idle / C_PANEL_HI hover)
-	var cl_bg: Color  = C_PANEL_HI if _btn_close_hover else C_PANEL
-	var cl_bdr: Color = C_DIM if _btn_close_hover else C_BORDER
-	var cl_text: Color = C_TEXT if _btn_close_hover else C_DIM
-	draw_rect(_btn_close, cl_bg)
-	draw_rect(_btn_close, cl_bdr, false, 1.0)
-	draw_rect(Rect2(_btn_close.position.x, _btn_close.position.y,
-		2.0, _btn_close.size.y), C_DIM)
-	var cl_lbl := "[ CLOSE ]"
-	var cl_size := font.get_string_size(cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-	draw_string(font, Vector2(
-			_btn_close.position.x + (_btn_close.size.x - cl_size.x) * 0.5,
-			SCREEN_H - 14),
-		cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, cl_text)
+	# CLOSE — neutral idle button (C_PANEL idle / C_PANEL_HI hover). Its 2 px
+	# stripe is C_DIM in both states, independent of the border, so it is the
+	# one site that names stripe_col.
+	UIChrome.draw_button(self, font, _btn_close, "[ CLOSE ]",
+		UIChrome.BtnState.HOVER if _btn_close_hover else UIChrome.BtnState.IDLE,
+		C_ACCENT, "", 11, {
+			"fill": C_PANEL_HI if _btn_close_hover else C_PANEL,
+			"bdr": C_DIM if _btn_close_hover else C_BORDER,
+			"txt": C_TEXT if _btn_close_hover else C_DIM,
+			"stripe_w": 2.0,
+			"stripe_states": UIChrome.STRIPE_ALWAYS,
+			"stripe_col": C_DIM,
+			"baseline_pad": 5.0,
+		})
 
 
 func _draw_mission_options(y: float, font: Font) -> float:

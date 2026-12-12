@@ -347,23 +347,27 @@ func _draw_continue(font: Font) -> void:
 
 	# Continue / resume button — stays in the live sector (no scene swap).
 	_btn_cont = Rect2(420, fy + 8, 540, 40)
-	var bg  := C_BTN_HOV if _cont_hover else C_BTN_IDLE
 	var border_col: Color = C_BTN_BDR
 	if _cont_hover:
 		var pa: float = 0.65 + abs(sin(_pulse)) * 0.35
 		border_col = Color(border_col.r, border_col.g, border_col.b, pa)
-	draw_rect(_btn_cont, bg)
-	draw_rect(_btn_cont, border_col, false, 1.4)
-	# Left accent stripe
-	draw_rect(Rect2(_btn_cont.position.x, _btn_cont.position.y, 2.0, _btn_cont.size.y),
-		C_BTN_BDR)
-
-	var lbl := "[ RESUME — STILL IN SECTOR ]"
-	var lbl_col: Color = C_BTN_TXT
-	var lbl_w: float = font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
-	var lx: float = _btn_cont.position.x + (_btn_cont.size.x - lbl_w) * 0.5
-	draw_string(font, Vector2(lx, fy + 33),
-		lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, lbl_col)
+	# The 2 px stripe is drawn in BOTH states and stays at the solid token
+	# while the border alpha pulses on hover — so stripe_col is named and only
+	# `bdr` carries the pulse. border_w 1.4 and the y = fy + 33 baseline
+	# (rect mid + 5, where the size-13 default would be mid + 4.68) are this
+	# button's own: both reproduced, neither normalised.
+	UIChrome.draw_button(self, font, _btn_cont, "[ RESUME — STILL IN SECTOR ]",
+		UIChrome.BtnState.HOVER if _cont_hover else UIChrome.BtnState.IDLE,
+		C_ACCENT, "", 13, {
+			"fill": C_BTN_HOV if _cont_hover else C_BTN_IDLE,
+			"bdr": border_col,
+			"txt": C_BTN_TXT,
+			"border_w": 1.4,
+			"stripe_w": 2.0,
+			"stripe_states": UIChrome.STRIPE_ALWAYS,
+			"stripe_col": C_BTN_BDR,
+			"baseline_pad": 5.0,
+		})
 
 
 # ---------------------------------------------------------------------------

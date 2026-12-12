@@ -573,10 +573,40 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 	UIChrome.draw_pill_right(c, font, 300.0, 40.0, "MEDIUM", UIChrome.C_WARN)
 	UIChrome.draw_pill_right(c, font, 300.0, 60.0, "", UIChrome.C_DIM, 0.0)
 	c.mark("UIChrome.draw_button")
-	for st in [UIChrome.BtnState.IDLE, UIChrome.BtnState.HOVER, UIChrome.BtnState.DISABLED]:
+	# Every rung on the default ladder, including ACTIVE (the one state that
+	# draws a stripe without being asked to) and an out-of-range state, which
+	# must fall back to IDLE rather than shifting the stripe mask off its end.
+	for st in [UIChrome.BtnState.IDLE, UIChrome.BtnState.HOVER,
+			UIChrome.BtnState.ACTIVE, UIChrome.BtnState.DISABLED, 99]:
 		UIChrome.draw_button(c, font, Rect2(20, 80, 160, 34), "LAUNCH", st)
 	UIChrome.draw_button(c, font, Rect2(20, 120, 160, 34), "JUMP",
 		UIChrome.BtnState.IDLE, UIChrome.C_WARN, "[J]")
+	# Every `style` key, so the coverage does not go stale as the real buttons
+	# migrate: the per-draw colour trio, the stripe trio, both baselines, and
+	# the four state-keyed overrides a flag-shaped wrapper hands over instead
+	# of branching. An empty label draws chrome only (the drydock repair rows).
+	UIChrome.draw_button(c, font, Rect2(20, 160, 160, 34), "",
+		UIChrome.BtnState.ACTIVE, UIChrome.C_ACCENT, "", 11, {
+			"fill": UIChrome.C_PANEL_HI,
+			"bdr": Color(UIChrome.C_ACCENT.r, UIChrome.C_ACCENT.g,
+				UIChrome.C_ACCENT.b, 0.6),
+			"txt": UIChrome.C_TEXT,
+			"border_w": 1.4,
+			"stripe_w": 2.0,
+			"stripe_states": UIChrome.STRIPE_ALWAYS,
+			"stripe_col": UIChrome.C_DIM,
+			"baseline_pad": 5.0,
+		})
+	UIChrome.draw_button(c, font, Rect2(20, 200, 160, 34), "DOCK",
+		UIChrome.BtnState.DISABLED, UIChrome.C_ACCENT, "AT BASE", 9, {
+			"stripe_states": UIChrome.STRIPE_NONE,
+			"hint_pad": 34.0 * 0.5 - 4.0,
+			"hint_col": Color(0.23, 0.31, 0.28),
+			"idle_label_alpha": 1.0,
+			"hover_fill": Color(0.05, 0.14, 0.09),
+			"disabled_fill": Color(0.024, 0.043, 0.063),
+			"disabled_bdr": Color(0.10, 0.16, 0.13),
+		})
 	c.mark("UIChrome.draw_corner_reticles")
 	UIChrome.draw_corner_reticles(c, Rect2(20, 20, 200, 100), UIChrome.C_ACCENT)
 	UIChrome.draw_corner_reticles(c, Rect2(20, 20, 4, 4), UIChrome.C_ACCENT, 12.0, 2.0)

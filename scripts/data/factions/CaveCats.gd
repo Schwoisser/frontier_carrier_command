@@ -331,7 +331,7 @@ func trait_constants() -> Dictionary:
 
 # No PD curtain on a Den Ship; no Long Lance Salvo on a Ravager (it has no
 # tubes — this also clears the charge a Crash Reload captain would add).
-func on_spawn(_view, u) -> void:
+func on_spawn(_view, u: TUnitScript) -> void:
 	if u.is_carrier:
 		u.pd_bubble_charges = 0
 	if u.unit_type == "DESTROYER":
@@ -364,7 +364,7 @@ func on_tick(view, dt: float) -> void:
 # pounce once it is inside the commit window (MIN < distance <= MAX). When a
 # wing leader pounces, each of its craft that is ready and still beyond MIN
 # joins, so the flight stays together.
-func on_engage(view, u, target) -> void:
+func on_engage(view, u: TUnitScript, target: TUnitScript) -> void:
 	if not POUNCERS.has(u.unit_type):
 		return
 	if not _try_pounce(view, u, target, POUNCE_MAX_RANGE):
@@ -406,7 +406,8 @@ func _pounce_cue(view, c) -> void:
 # Pounce and blood scent both scale what the craft deals. A rocket carries its
 # pounce bonus from the moment it was launched (see shot_kind), so the bonus is
 # not applied a second time when it lands.
-func outgoing_damage(_view, attacker, w: Dictionary, _defender, dmg: float) -> float:
+func outgoing_damage(_view, attacker: TUnitScript, w: Dictionary,
+		_defender: TUnitScript, dmg: float) -> float:
 	var fs: Dictionary = attacker.fstate
 	if fs.is_empty():
 		return dmg
@@ -424,7 +425,7 @@ func scent_bonus(kills: int) -> float:
 
 # Blood scent: a kill by any craft of a wing counts for every flying craft of
 # that wing.
-func on_kill(view, attacker, _victim) -> void:
+func on_kill(view, attacker: TUnitScript, _victim: TUnitScript) -> void:
 	if not attacker.is_wing:
 		return
 	for c in view._wing_craft(attacker.wing_idx, attacker.team):
@@ -436,7 +437,7 @@ func on_kill(view, attacker, _victim) -> void:
 
 
 # Docking washes the scent off.
-func dock_time(_view, u, seconds: float) -> float:
+func dock_time(_view, u: TUnitScript, seconds: float) -> float:
 	u.fstate.erase(K_SCENT)
 	return seconds
 
@@ -445,7 +446,8 @@ func dock_time(_view, u, seconds: float) -> float:
 # torpedo_turn_mul 0, so it never homes). A rocket launched during a pounce
 # keeps the pounce damage however late it lands. Everything else resolves as
 # usual.
-func shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String:
+func shot_kind(view, attacker: TUnitScript, w: Dictionary,
+		target: TUnitScript, kind: String) -> String:
 	if not w.get("rocket", false):
 		return kind
 	var shot: Dictionary = w
@@ -457,11 +459,13 @@ func shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String:
 
 
 # Weak point defence: a bubble projected by a Cave Cats hull stops less.
-func pd_intercept_chance(_view, _defender, _projectile: Dictionary, chance: float) -> float:
+func pd_intercept_chance(_view, _defender: TUnitScript, _projectile: Dictionary,
+		chance: float) -> float:
 	return chance * PD_FIRE_MUL
 
 
-func engage_profile(_view, u, _target, profile: Dictionary) -> Dictionary:
+func engage_profile(_view, u: TUnitScript, _target: TUnitScript,
+		profile: Dictionary) -> Dictionary:
 	if u.unit_type == "CRUISER":
 		var reach: float = _beam_reach(u)
 		if reach > 0.0:

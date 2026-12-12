@@ -134,38 +134,43 @@ func _draw() -> void:
 
 		if satisfied:
 			# Inert — flat panel fill, dim border, no selectable styling.
-			draw_rect(rect, C_PANEL)
-			draw_rect(rect, C_BORDER, false, 1.0)
+			# That is exactly the helper's IDLE rung, so no style overrides.
+			# The row's own label is LEFT-aligned (and shares the row with a
+			# right-aligned cost), so the chrome comes from draw_button with an
+			# empty label and the text is drawn here.
+			UIChrome.draw_button(self, font, rect, "", UIChrome.BtnState.IDLE)
 			draw_string(font, Vector2(rect.position.x + 12.0, rect.position.y + 20.0),
 				"REPAIR TO %.0f%% — ALREADY MET" % (t * 100.0),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_DIM)
 			y += opt_h + gap
 			continue
 
-		var bg: Color
-		var bdr: Color
+		# Selected = the helper's ACTIVE rung (C_PANEL_HI + 1.5 px border + the
+		# 3 px stripe) with a PULSING border alpha: the pulse is just a `bdr`
+		# override, and stripe_col pins the stripe to the solid token so it
+		# does not pulse with the border the way a default stripe would.
 		var txt: Color
-		var bw := 1.0
+		var style: Dictionary
+		var row_state: int
 		if is_sel:
 			var pa: float = 0.55 + abs(sin(_pulse)) * 0.35
-			bg = C_PANEL_HI
-			bdr = Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, pa)
+			row_state = UIChrome.BtnState.ACTIVE
 			txt = C_BTN_TEXT
-			bw = 1.5
+			style = {
+				"bdr": Color(C_BTN_BORDER.r, C_BTN_BORDER.g, C_BTN_BORDER.b, pa),
+				"stripe_col": C_BTN_BORDER,
+			}
 		elif is_hov:
-			bg = C_BTN_HOVER
-			bdr = C_ACCENT
+			row_state = UIChrome.BtnState.HOVER
 			txt = C_ACCENT
+			style = {"fill": C_BTN_HOVER}
 		else:
-			bg = C_PANEL_HI
-			bdr = C_BORDER
+			row_state = UIChrome.BtnState.IDLE
 			txt = C_TEXT
-		draw_rect(rect, bg)
-		draw_rect(rect, bdr, false, bw)
-		# Active left accent stripe.
-		if is_sel:
-			draw_rect(Rect2(rect.position.x, rect.position.y, 3.0, rect.size.y),
-				C_BTN_BORDER)
+			# Unselected rows sit on the RAISED tier, not the ladder's C_PANEL.
+			style = {"fill": C_PANEL_HI}
+		UIChrome.draw_button(self, font, rect, "", row_state,
+			C_ACCENT, "", 11, style)
 
 		draw_string(font, Vector2(rect.position.x + 12.0, rect.position.y + 20.0),
 			"REPAIR TO %.0f%%" % (t * 100.0),
@@ -190,50 +195,42 @@ func _draw() -> void:
 	# CONFIRM — echoes the live cost. Disabled when target ≤ current hull.
 	var confirm_ticks := _ticks_for(_target_hull)
 	var can_confirm := confirm_ticks > 0
-	var cf_bg: Color
-	var cf_bdr: Color
-	var cf_txt: Color
-	var cf_bw := 1.0
+	# CONFIRM runs the C_BTN_* ladder and uses a 1.5 px border for BOTH idle
+	# and hover (only the disabled rung drops to 1.0), which is why border_w is
+	# set per branch instead of being left to the state.
+	var cf_state: int
+	var cf_style: Dictionary
 	if not can_confirm:
-		cf_bg = C_PANEL
-		cf_bdr = C_BORDER
-		cf_txt = C_DIM
+		cf_state = UIChrome.BtnState.DISABLED
+		cf_style = {"fill": C_PANEL, "bdr": C_BORDER}
 	elif _btn_confirm_hover:
-		cf_bg = C_BTN_HOVER
-		cf_bdr = C_BTN_BORDER
-		cf_txt = C_BTN_TEXT
-		cf_bw = 1.5
+		cf_state = UIChrome.BtnState.HOVER
+		cf_style = {"fill": C_BTN_HOVER, "bdr": C_BTN_BORDER,
+			"txt": C_BTN_TEXT, "border_w": 1.5}
 	else:
-		cf_bg = C_BTN_IDLE
-		cf_bdr = C_BTN_BORDER
-		cf_txt = C_ACCENT
-		cf_bw = 1.5
-	draw_rect(_btn_confirm, cf_bg)
-	draw_rect(_btn_confirm, cf_bdr, false, cf_bw)
+		cf_state = UIChrome.BtnState.IDLE
+		cf_style = {"fill": C_BTN_IDLE, "bdr": C_BTN_BORDER,
+			"txt": C_ACCENT, "border_w": 1.5}
+	# strip_y + 20 on a 30 px rect → mid + 5. The size-13 default is mid + 4.68.
+	cf_style["baseline_pad"] = 5.0
 	var cf_lbl: String
 	if can_confirm:
 		cf_lbl = "[ CONFIRM · +%d TICK%s ]" % [
 			confirm_ticks, ("" if confirm_ticks == 1 else "S")]
 	else:
 		cf_lbl = "[ ALREADY REPAIRED ]"
-	var cf_size := font.get_string_size(cf_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
-	draw_string(font, Vector2(
-			_btn_confirm.position.x + (_btn_confirm.size.x - cf_size.x) * 0.5,
-			strip_y + 20.0),
-		cf_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, cf_txt)
+	UIChrome.draw_button(self, font, _btn_confirm, cf_lbl, cf_state,
+		C_ACCENT, "", 13, cf_style)
 
-	# CANCEL — neutral.
-	var cl_bg: Color  = C_PANEL_HI if _btn_cancel_hover else C_PANEL
-	var cl_bdr: Color = C_DIM if _btn_cancel_hover else C_BORDER
-	var cl_txt: Color = C_TEXT if _btn_cancel_hover else C_DIM
-	draw_rect(_btn_cancel, cl_bg)
-	draw_rect(_btn_cancel, cl_bdr, false, 1.0)
-	var cl_lbl := "CANCEL"
-	var cl_size := font.get_string_size(cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
-	draw_string(font, Vector2(
-			_btn_cancel.position.x + (_btn_cancel.size.x - cl_size.x) * 0.5,
-			strip_y + 20.0),
-		cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, cl_txt)
+	# CANCEL — neutral, no stripe, 1 px border in both states.
+	UIChrome.draw_button(self, font, _btn_cancel, "CANCEL",
+		UIChrome.BtnState.HOVER if _btn_cancel_hover else UIChrome.BtnState.IDLE,
+		C_ACCENT, "", 13, {
+			"fill": C_PANEL_HI if _btn_cancel_hover else C_PANEL,
+			"bdr": C_DIM if _btn_cancel_hover else C_BORDER,
+			"txt": C_TEXT if _btn_cancel_hover else C_DIM,
+			"baseline_pad": 5.0,
+		})
 
 
 func _input(event: InputEvent) -> void:

@@ -1,5 +1,7 @@
 extends RefCounted
 
+const TUnitScript = preload("res://scripts/sim/TUnit.gd")
+
 # Base class of a faction package (specs/factions.md §4). One subclass per
 # faction lives next to this file; `scripts/data/FactionHulls.gd` is the only
 # place that instantiates them and the only API the rest of the game calls.
@@ -67,8 +69,11 @@ extends RefCounted
 # draw from SimRandom with a key built from the sim tick and unit ids.
 #
 # `view` is the TacticalView running the sim and `u` / `attacker` / `defender`
-# are its TUnits. They are untyped because TUnit is an inner class of
-# TacticalView.gd and naming it here would be a cyclic preload.
+# are its TUnits, typed through the `TUnitScript` preload at the top of this
+# file (TUnit is a standalone script and preloads nothing, so no cycle). `view`
+# stays untyped: naming TacticalView here WOULD be a cyclic preload — it
+# preloads FactionHulls, which preloads every faction package. The render hooks
+# take a plain CanvasItem for the same reason.
 
 
 # The Factions.Id this handler implements.
@@ -103,13 +108,13 @@ func roster() -> Array:
 # weapons, perks). Seed `u.fstate` here. A commander wing craft is added to the
 # view's unit table right after this returns; every other unit is already in it.
 # Not called for props (transports, depots, the station).
-func on_spawn(_view, _u) -> void:
+func on_spawn(_view, _u: TUnitScript) -> void:
 	pass
 
 
 # `u.weapons` was (re)built from the tables. Last chance to adjust the per-unit
 # hardpoint copies; runs on spawn and on every later rebuild.
-func on_weapons(_view, _u) -> void:
+func on_weapons(_view, _u: TUnitScript) -> void:
 	pass
 
 
@@ -124,7 +129,8 @@ func on_tick(_view, _dt: float) -> void:
 # before the ace-crit and HUNTER multipliers. For a missile or torpedo `w` holds
 # only "kind", "damage_mul", "bias_capital" and "bias_fighter", and the hook is
 # skipped when the shooter died before impact. Return the damage to deal.
-func outgoing_damage(_view, _attacker, _w: Dictionary, _defender, dmg: float) -> float:
+func outgoing_damage(_view, _attacker: TUnitScript, _w: Dictionary,
+		_defender: TUnitScript, dmg: float) -> float:
 	return dmg
 
 
@@ -132,13 +138,15 @@ func outgoing_damage(_view, _attacker, _w: Dictionary, _defender, dmg: float) ->
 # before it is subtracted from hull. `kind` is "cannon" / "missile" / "torpedo"
 # (a bolt lands as "cannon").
 # Return the damage that reaches the hull (0 = fully absorbed).
-func incoming_damage(_view, _attacker, _defender, dmg: float, _kind: String) -> float:
+func incoming_damage(_view, _attacker: TUnitScript, _defender: TUnitScript,
+		dmg: float, _kind: String) -> float:
 	return dmg
 
 
 # Evasion (0..1 miss chance) of `defender` against a hitscan shot fired by a
 # unit of this faction. Return the evasion to roll against.
-func target_evasion(_view, _attacker, _w: Dictionary, _defender, evasion: float) -> float:
+func target_evasion(_view, _attacker: TUnitScript, _w: Dictionary,
+		_defender: TUnitScript, evasion: float) -> float:
 	return evasion
 
 
@@ -151,27 +159,27 @@ func on_visibility(_view) -> void:
 
 
 # A unit of this faction destroyed `victim`.
-func on_kill(_view, _attacker, _victim) -> void:
+func on_kill(_view, _attacker: TUnitScript, _victim: TUnitScript) -> void:
 	pass
 
 
 # A unit of this faction was destroyed. `attacker` may be a stand-in when the
 # real shooter died before its projectile landed. Also called for wings that
 # burn inside their carrier's hangar (`attacker` is then the carrier's killer).
-func on_death(_view, _victim, _attacker) -> void:
+func on_death(_view, _victim: TUnitScript, _attacker: TUnitScript) -> void:
 	pass
 
 
 # A craft of this faction just docked; `seconds` is the Federation rearm +
 # repair time. Return the time to stay docked. Also the place to clear trait
 # state that lasts "until it docks".
-func dock_time(_view, _u, seconds: float) -> float:
+func dock_time(_view, _u: TUnitScript, seconds: float) -> float:
 	return seconds
 
 
 # Which ordnance pool weapon `w` draws from: "ammo" / "missile" / "torpedo" /
 # "none". Return "none" to make a weapon fire without consuming anything.
-func shot_ordnance(_view, _u, _w: Dictionary, ordnance: String) -> String:
+func shot_ordnance(_view, _u: TUnitScript, _w: Dictionary, ordnance: String) -> String:
 	return ordnance
 
 
@@ -182,14 +190,15 @@ func shot_ordnance(_view, _u, _w: Dictionary, ordnance: String) -> String:
 # `view._spawn_bolt(attacker, w, target, speed)` and returns "": the bolt is
 # projectile kind "bolt", unguided, invisible to point defence, and lands as a
 # "cannon" hit.
-func shot_kind(_view, _attacker, _w: Dictionary, _target, kind: String) -> String:
+func shot_kind(_view, _attacker: TUnitScript, _w: Dictionary,
+		_target: TUnitScript, kind: String) -> String:
 	return kind
 
 
 # A craft or commander capital of this faction is engaging `target` this tick
 # (every tick the engagement lasts, before the role's own attack behaviour).
 # Not called for NPC capitals, which run their own pursue / attack machine.
-func on_engage(_view, _u, _target) -> void:
+func on_engage(_view, _u: TUnitScript, _target: TUnitScript) -> void:
 	pass
 
 
@@ -197,14 +206,16 @@ func on_engage(_view, _u, _target) -> void:
 # posture of its unit type (TacticalView.ENGAGE_PROFILE; empty = fly-through
 # pursuit). Return the profile to use — {} for pursuit, or
 # {"kind": "kite", "kite_range": px, "break_dist": px} to hold a ring.
-func engage_profile(_view, _u, _target, profile: Dictionary) -> Dictionary:
+func engage_profile(_view, _u: TUnitScript, _target: TUnitScript,
+		profile: Dictionary) -> Dictionary:
 	return profile
 
 
 # Chance (0..1, rolled every tick) that the point-defence bubble of `defender`,
 # a unit of this faction, destroys the hostile missile or torpedo `projectile`
 # inside it. Return the chance to roll.
-func pd_intercept_chance(_view, _defender, _projectile: Dictionary, chance: float) -> float:
+func pd_intercept_chance(_view, _defender: TUnitScript, _projectile: Dictionary,
+		chance: float) -> float:
 	return chance
 
 
@@ -224,12 +235,12 @@ func draw_placeholder(_canvas, _role: String, _pos: Vector2, _facing: float,
 # hull. `screen_pos` is the unit on screen; draw with `view.draw_*`, in the
 # side colour (`view._side_color(u)`). Render-only: read `u.fstate`, never
 # write it.
-func draw_status(_view, _u, _screen_pos: Vector2) -> void:
+func draw_status(_view, _u: TUnitScript, _screen_pos: Vector2) -> void:
 	pass
 
 
 # Extra lines for the inspect panel of a unit of this faction, shown right
 # under its HULL line. Each is a String; "KEY  VALUE" (two or more spaces)
 # splits into the panel's two columns. Render-only.
-func inspect_lines(_view, _u) -> Array:
+func inspect_lines(_view, _u: TUnitScript) -> Array:
 	return []
