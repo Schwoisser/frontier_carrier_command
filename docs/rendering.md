@@ -145,7 +145,7 @@ The persistent-hub refactor adds two world-anchored zone draws to `_draw_world` 
 
 **Objective routing highlight** — when `GameManager.designated_target_idx >= 0`, the next hop toward it (`_next_hop_toward`, falling back to direct adjacency) gets an extra `C_PRIMARY` orange ring + centred `OBJECTIVE` tag drawn on top of the destination-tinted ring. Marks which jump advances the designated mission.
 
-**Friendly-base blip** — when `_base_pos != Vector2.ZERO`, a station glyph (hexagon ring + inner hub + four docking spokes) and a dock-zone activation ring (`DOCK_RADIUS × cam_zoom`) draw at the base. Tinted `C_ACCENT` when the carrier is in dock range (`_carrier_at_friendly_base()`), `C_DIM` otherwise. Label reads `FRIENDLY BASE`, with a `[ DOCKED — SHOP / DRYDOCK ]` prompt when docked.
+**Base blip** — when `_base_pos != Vector2.ZERO` **and the base is the viewer's own** (`_base_side == _local_team`; a sector holds the base of whichever side controls it, and the other side's is inert furniture with no hull, so it is not drawn), a station glyph (hexagon ring + inner hub + four docking spokes) and a dock-zone activation ring (`DOCK_RADIUS × cam_zoom`) draw at the base. Tinted `C_ACCENT` when the carrier is in dock range (`_carrier_at_friendly_base()`), `C_DIM` otherwise. Label reads `FRIENDLY BASE`, with a `[ DOCKED — SHOP / DRYDOCK ]` prompt when docked.
 
 ## Multiplayer Blip Colour
 

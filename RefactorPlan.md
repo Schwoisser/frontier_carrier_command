@@ -284,7 +284,14 @@ These share one shape: a render function writes state the sim reads, and hidden 
 
 ## Phase 3 — Shared-helper consolidation (low risk, ~300 duplicated lines)
 
-> **Wave 1 done, 2026-12-12.** `scripts/data/SectorGraph.gd` (SEVEN BFS copies, not
+> **Status: DONE, 2026-12-12** (`b058792`, `7eeb5f4`). Both waves landed, 47 suites
+> green, golden baseline unchanged. Ten UI files stopped retyping the palette;
+> seven BFS copies became one; two real rendering defects fell out of the
+> migration (MainMenu's unclamped dashed ring, LoadoutScreen's double-painted
+> pill). `TacticalView` is migrated for `C_DIM` only — Phase 4 owns the rest of
+> that file.
+>
+> **Wave 1 detail.** `scripts/data/SectorGraph.gd` (SEVEN BFS copies, not
 > six — the plan missed both `SectorMapGenerator` ones and `TacticalView`'s),
 > `GameManager.commander_views()`, and `migration_size_label` moved out of the sim
 > autoload. `scripts/render/TacticalPalette.gd` + the `UIChrome` chrome helpers are

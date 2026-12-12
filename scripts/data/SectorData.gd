@@ -86,10 +86,15 @@ func is_at_cap(fleet: Dictionary) -> bool:
 	return true
 
 
-# True when this sector hosts a friendly base — shop + drydock are reachable
-# only near such a base (Part 6). A sector qualifies whenever it is under
-# friendly control; HQ is always FRIENDLY at generation so the campaign always
-# opens with a base.
+# True when this sector hosts SIDE 0's base. A sector qualifies whenever it is
+# under friendly control; HQ is always FRIENDLY at generation so the campaign
+# always opens with a base.
+#
+# This is the side-0 half of a rule that is now side-relative: a sector holds
+# the base of whichever side controls it, so side 1's is the ENEMY-control
+# mirror. The live gate is TacticalView._spawn_sector_base (via _side_control),
+# which is why nothing in the sim calls this any more — it survives as the
+# plain-English query on a SectorData.
 func has_friendly_base() -> bool:
 	return control == SectorControl.FRIENDLY
 

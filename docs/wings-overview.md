@@ -143,7 +143,7 @@ For captain perks (capital wings), see `capital-wings.md` § Captain System.
 | 3 | STRIKE  | Attack the assigned target (right-click an enemy → STRIKE). Hotkey alone strikes the primary mission target. Navigate to last-known position if target is in fog; orbit when arrived. |
 | 4 | PATROL  | Lazy orbit around an assigned waypoint (right-click empty space → PATROL). Hotkey alone patrols around the carrier. |
 | 5 | RECALL  | Return to carrier and dock. |
-| 6 | RECON   | Wide sweep around an assigned waypoint (right-click empty space → RECON, radius 400). Stealth Fighter / Scout retreat from any enemy closer than `SCOUT_SAFE_DIST = 520` so they don't blunder into combat. Hotkey alone sweeps around the carrier. |
+| 6 | RECON   | Wide sweep around an assigned waypoint (right-click empty space → RECON, radius 400). Stealth Fighter / Scout retreat from any enemy closer than `SCOUT_SAFE_DIST = 700` so they don't blunder into combat — the standoff clears the longest enemy sensor (the frigate picket, 620) and stays inside the airframe's own. Hotkey alone sweeps around the carrier. |
 
 A 7th order, **WAYPOINT** (panel tag `WPT`), exists but has no hotkey — it's committed by left-clicking empty space with a wing selected.
 

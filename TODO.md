@@ -106,11 +106,24 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       boot, CAMPAIGN/SKIRMISH kind, bot fill, campaign gates lifted, §11.9 hazards 6–8
       closed) landed 2026-12-04. Next: WP4b host save / resume (no client saves in a
       match until then), then WP5 profiling with 2 and 4 live sectors.
-- [ ] **Side-1 humans have no base.** Only side 0 has a friendly base, so an enemy-side
-      human in a campaign match gets no SHOP / DRYDOCK / repair / free refill. Needs an
-      enemy-side base (spec §11.9 item 7).
+- [x] ~~**Side-1 humans have no base.**~~ Done 2026-12-12: a sector holds the base of
+      whichever side controls it (`_spawn_sector_base`: FRIENDLY → side 0, ENEMY →
+      side 1, CONTESTED → neither), and `_commander_at_friendly_base` compares the
+      issuer's side against `_base_side` instead of hard-returning false for side 1.
+      Spec §11.9 hazard 7 is closed; nothing on that hazard list is open now.
 - [ ] **Combat SimRandom keys correlate across sectors** (spec §11.9 item 5). Not a
       desync. Fold the sector in when a single-player sequence change is acceptable.
+- [ ] **Six sim-path reads of `_visible_enemy_ids` are hard-coded to side 0.** The
+      RECON safe-distance retreat (`_move_wing`), the three scout-ping triggers and
+      two other ability paths (`TacticalView.gd` ~4169 / 4197 / 4394 / 4499 / 4584 /
+      7431) iterate `_visible_enemy_ids` directly instead of `_vis_set_for(u.team)`,
+      so a side-1 human's wings consult *side 0's* visibility set — they would flee,
+      ping and acquire off what the other side can see. Exactly the team-0-vs-ownership
+      class `TestMultiplayerSim` guards, invisible in single-player and consistent
+      across clients (so the lockstep harnesses stay green). The fix is mechanical but
+      it is a sim change: it will move every single-player sequence that passes through
+      those branches, so it needs the golden fixture re-recorded deliberately.
+      Found 2026-12-12 while making the base side-relative.
 - [x] ~~**Shop wing-buy skips the class gate.**~~ Not reachable: the only gated wing
       (CRUISER, 3 escort slots) can't fit an Escort carrier (2 slots), so bay room
       refuses it first. `buy_wing` now checks `WING_MIN_CLASS` anyway (one rule shared
@@ -212,19 +225,21 @@ list CLAUDE.md says it is.
 
 ## Known issues / cleanup
 
-- [ ] **DECIDED 2026-12-12 — mirror a friendly base for side 1.** Closes the last
-      open hazard in `specs/multiplayer-plan.md` §11.9: today an enemy-side human can
-      fly, fight, travel and designate but can never dock, heal, refill, or use
-      SHOP / DRYDOCK, so a side-1 roster can only degrade.
-      Known starting points: `_commander_at_friendly_base` hard-returns false for
-      `side_of(pid) != 0`; `has_friendly_base()` tests `control == FRIENDLY`;
-      `_spawn_friendly_base` spawns one base for side 0. The docking, replenish and
-      base-service paths are already per-commander and pid-keyed
-      (`_docked_at_base`, `_base_service_allowed`), so most plumbing exists.
-      Scope it as a sim change: the base is a spawned unit, so it must appear
-      identically on every client and its position must come from synchronized
-      state, not from `_local_team`. The golden determinism fixture will catch a
-      mistake here.
+- [x] ~~**DECIDED 2026-12-12 — mirror a friendly base for side 1.**~~ Done
+      2026-12-12. Rule: a sector holds the base of **whichever side controls it** —
+      `_spawn_sector_base` maps `control` through `_side_control(side)` (FRIENDLY →
+      side 0, ENEMY → side 1, CONTESTED → neither), the exact mirror of the old
+      friendly-only rule, and side 1 opens the campaign with one because the generator
+      gives the enemy origin ENEMY control exactly as it gives HQ FRIENDLY. The gates
+      became side-relative (`side_of(pid) == _base_side`), so all eight base-service
+      commands now reach an enemy-side commander at its own base.
+      One correction to the scoping note above: **the base is not a spawned unit** —
+      `_spawn_friendly_base` only ever set `_base_pos`, minting no id and never
+      touching `_units`, so there was no spawn-order id hazard to manage. It is still
+      not a unit; `_base_pos` / `_base_side` derive from the sector index and that
+      sector's control value alone. Single-player is unchanged (the lone commander is
+      side 0); the new side-1 base in ENEMY sectors is never drawn — the base draws
+      only to the side that owns it, since the other side's has no hull to shoot.
 
 - [ ] **Four `PilotData` skill-bonus functions have no production callers:**
       `accuracy_bonus()`, `evasion_bonus()`, `formation_bonus()`,
@@ -248,19 +263,19 @@ list CLAUDE.md says it is.
       code reader and was deleted as dead; it survives in two explanatory
       comments. Keep it as documentation of the AI seat id, or remove it.
 
-- [ ] **DECIDED 2026-12-12 — raise `SCOUT_SAFE_DIST` above 620.** "Safe" standoff
-      must mean outside every enemy sensor envelope; the frigate picket's 620 now
-      exceeds it. Pick the new value deliberately (the picket is the longest-ranged
-      scout threat, so just clearing it is the floor, not the answer), and update
-      `TestFogOfWar`'s assertion — which currently pins the broken relationship as
-      reality. Original finding:
-- [ ] **`SCOUT_SAFE_DIST` no longer clears enemy sensors.** It is 520, and the enemy
-      frigate picket's detect range is now 620 (`ENEMY_STATS["frigate"][4]`), so a
-      scout holding "safe" standoff sits inside frigate sensors. The old fog test
-      passed only because it compared against a stale mirrored 460. Looks like a
-      balance regression from the detect-range retune — decide whether to raise
-      `SCOUT_SAFE_DIST` above 620 or accept that frigates out-range scout caution.
-      Found 2026-12-12 while de-mirroring `TestFogOfWar`.
+- [x] ~~**DECIDED 2026-12-12 — raise `SCOUT_SAFE_DIST` above 620.**~~ Done
+      2026-12-12: 520 → **700**. The value is bracketed by two live tables rather
+      than picked freely — above the longest enemy sensor (the frigate picket's 620,
+      and enemy detect range *is* aggro range) and below the retreating airframe's own
+      (RECON's 800), because the retreat only fires on enemies in the side's visibility
+      set, so a standoff at or past its own detect range would make the wing flee
+      contacts it cannot see and never observe anything. The margin is weighted toward
+      the sensor ceiling: 100 px of headroom there is a hard functional requirement,
+      the 80 px over the picket a soft buffer (a frigate closes at 92 px/s against a
+      270 px/s scout re-evaluating every sim tick). The broken pin lived in
+      `TestNewFeatures`, not `TestFogOfWar`; both are now derived from the tables —
+      `TestFogOfWar._test_scout_standoff_clears_every_sensor` asserts the full bracket.
+
 - [ ] **`stance_cursor` is per-client state on a sim object.** `TUnit.stance_cursor`
       is advanced directly in `_input` (`TacticalView.gd:4061`), outside the
       `STANCE_TOGGLE` command submitted on the line above. Correct today — the

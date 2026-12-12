@@ -1,6 +1,6 @@
 # Strategic Layer
 
-Campaign-scale systems: carrier progression, the friendly base, and persistence. For the sector map and war simulation see `war-simulation.md`; for the mission catalogue see `mission-types.md`.
+Campaign-scale systems: carrier progression, the sector base, and persistence. For the sector map and war simulation see `war-simulation.md`; for the mission catalogue see `mission-types.md`.
 
 ## Carrier Progression
 
@@ -16,11 +16,17 @@ Campaign-scale systems: carrier progression, the friendly base, and persistence.
 
 Bays house small craft (Scout / Fighter / Heavy Fighter / Bomber / Gunship / Stealth Fighter). Escort slots house capital ships (Frigate / Destroyer / Cruiser) that fly alongside the carrier and are tracked by `GameManager.carrier_escort_count()` and `WingData.ESCORT_SLOTS`.
 
-The carrier upgrade is offered as a conditional UPGRADE tab inside the in-tactical loadout overlay (reachable near a friendly base — see below) whenever `GameManager.can_upgrade_carrier()` returns true. There is no standalone upgrade screen — accept or skip in the same overlay.
+The carrier upgrade is offered as a conditional UPGRADE tab inside the in-tactical loadout overlay (reachable near the commander's own base — see below) whenever `GameManager.can_upgrade_carrier()` returns true. There is no standalone upgrade screen — accept or skip in the same overlay.
 
-## Friendly Base
+## Sector Base
 
-A "base" is any **friendly-controlled sector** — `SectorData.has_friendly_base()` returns true when `control == FRIENDLY` (the HQ anchor is always one). While the carrier occupies a friendly sector, a base station and dock zone spawn in the tactical view, and the SHOP / DRYDOCK actions (and the loadout / UPGRADE overlay) gate on proximity to it. Docking at a base triggers free wing replenishment (`TacticalView._replenish_commander_at_base` → `GameManager.replenish_roster_at_base`, which runs on each docked commander's own roster — **fully refills lost craft regardless of supply tier**, ticks wound timers, maintains models; KIA-pilot replacement stays supply-gated, so a dead pilot at low supply still needs the paid shop slot, and the replacement pilot is minted from a `SimRandom` key so every lockstep client gets the same one); the **carrier hull is repaired only via the DRYDOCK action**, which costs war ticks (`ticks_for_repair`). There is no auto-heal on jump or mission end.
+**A sector holds the base of whichever side controls it.** `TacticalView._spawn_sector_base` reads the sector's `control` through `_side_control(side)`: `FRIENDLY` → side 0's base, `ENEMY` → side 1's base, `CONTESTED` → none. The two values `_base_pos` / `_base_side` are derived from that alone (synchronized war state, never `_local_team`), and the enum's three values are mutually exclusive, so at most one base exists in a sector. The base is **not a `TUnit`** — it mints no unit id and never enters `_units`, so it cannot perturb the spawn-order id assignment commands address units by.
+
+Side 1's base is the exact mirror of side 0's: `BASE_EDGE_INSET = 900` px in from its own map edge, outboard of its own carrier arrival lane (`_carrier_spawn_anchor`, 1415). Each side opens the campaign with one for the same structural reason — `SectorMapGenerator` gives the enemy origin `ENEMY` control exactly as it gives HQ `FRIENDLY` — and loses it the same way, by losing every sector it holds.
+
+A commander docks only at **its own side's** base: `_commander_at_friendly_base(pid)` compares `CampaignCmds.side_of(pid)` against `_base_side` (it used to hard-return false for any side != 0, which left an enemy-side human unable to dock, heal, refill, shop or repair for a whole campaign — `specs/multiplayer-plan.md` §11.9 hazard 7). The same gate drives `_base_service_allowed`, so all eight base-service commands work for either side. The base is **drawn only to the side that owns it** (`_base_side == _local_team`) — a render-only branch; the other side's base is inert furniture with no hull, so drawing it would promise an interaction that does not exist. In single-player the local commander is always side 0, so every one of these reads exactly as it did before.
+
+While a carrier occupies a sector its own side controls, a base station and dock zone spawn in the tactical view, and the SHOP / DRYDOCK actions (and the loadout / UPGRADE overlay) gate on proximity to it. Docking at a base triggers free wing replenishment (`TacticalView._replenish_commander_at_base` → `GameManager.replenish_roster_at_base`, which runs on each docked commander's own roster — **fully refills lost craft regardless of supply tier**, ticks wound timers, maintains models; KIA-pilot replacement stays supply-gated, so a dead pilot at low supply still needs the paid shop slot, and the replacement pilot is minted from a `SimRandom` key so every lockstep client gets the same one); the **carrier hull is repaired only via the DRYDOCK action**, which costs war ticks (`ticks_for_repair`). There is no auto-heal on jump or mission end.
 
 ## Save System
 

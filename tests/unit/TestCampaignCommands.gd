@@ -43,6 +43,8 @@ func run() -> void:
 	_test_unknown_peer_is_dropped()
 	_test_submit_applies_immediately_outside_match()
 	_test_round_trip_every_kind()
+	_test_base_is_side_relative()
+	_test_base_services_reach_an_enemy_side_commander()
 
 
 # ---------------------------------------------------------------------------
@@ -562,3 +564,128 @@ func _test_round_trip_every_kind() -> void:
 
 	var lenient = CommandDataScript.from_dict({"k": K.ARMORY_APPLY, "d": "garbage"})
 	eq("non-dict payload decodes to empty", lenient.d0, {})
+
+
+# ---------------------------------------------------------------------------
+# Side-relative base (§11.9 hazard 7 — the last open sub-item)
+# ---------------------------------------------------------------------------
+
+# A sector holds the base of WHICHEVER SIDE CONTROLS IT, and a commander docks
+# only at its own side's. Before this, _spawn_sector_base placed a base only on
+# FRIENDLY sectors and _commander_at_friendly_base hard-returned false for any
+# pid with side != 0, so an enemy-side human could fly, fight, travel and
+# designate but never dock: _base_service_allowed silently dropped all eight of
+# its base-service commands and its roster could only degrade.
+#
+# Sector control is mutated directly here (and restored) because it is exactly
+# the one input the rule reads — the point is that the base follows it both ways.
+func _test_base_is_side_relative() -> void:
+	var v := _mount()
+	var sectors: Array = WarStateManager.sectors
+	var idx: int = int(v._current_sector_idx)
+	ok("mounted on a real sector", idx >= 0 and idx < sectors.size())
+	if idx < 0 or idx >= sectors.size():
+		_unmount(v)
+		return
+	var sec: SectorData = sectors[idx]
+	var saved_control = sec.control   # untyped: assigning back avoids an int-as-enum cast
+	var host_c = v._carrier_of(HUMAN)
+	var foe_c = v._carrier_of(BOT_FOE)
+	ok("both commanders have a carrier here", host_c != null and foe_c != null)
+	if host_c == null or foe_c == null:
+		sec.control = saved_control
+		_unmount(v)
+		return
+
+	# FRIENDLY -> side 0's base, on side 0's half of the map.
+	sec.control = SectorData.SectorControl.FRIENDLY
+	v._spawn_sector_base()
+	eq("a friendly sector holds side 0's base", v._base_side, 0)
+	ok("…on side 0's half of the map", v._base_pos.x < v.WORLD_W * 0.5)
+	var side0_pos: Vector2 = v._base_pos
+	host_c.position = side0_pos
+	foe_c.position = side0_pos
+	ok("side 0 docks at side 0's base", v._commander_at_friendly_base(HUMAN))
+	ok("side 1 never docks at side 0's base, even parked on it",
+		not v._commander_at_friendly_base(BOT_FOE))
+
+	# ENEMY -> side 1's base, mirrored across the map.
+	sec.control = SectorData.SectorControl.ENEMY
+	v._spawn_sector_base()
+	eq("an enemy sector holds side 1's base", v._base_side, 1)
+	ok("…on side 1's half of the map", v._base_pos.x > v.WORLD_W * 0.5)
+	ok("the two bases are exact mirrors",
+		is_equal_approx(v.WORLD_W - v._base_pos.x, side0_pos.x)
+			and is_equal_approx(v._base_pos.y, side0_pos.y))
+	host_c.position = v._base_pos
+	foe_c.position = v._base_pos
+	ok("side 1 docks at its own base", v._commander_at_friendly_base(BOT_FOE))
+	ok("side 0 never docks at side 1's base", not v._commander_at_friendly_base(HUMAN))
+
+	# CONTESTED -> neither side has a base (the enum values are exclusive, so
+	# this is the only state in which the sector holds none).
+	sec.control = SectorData.SectorControl.CONTESTED
+	v._spawn_sector_base()
+	eq("a contested sector holds no base", v._base_side, -1)
+	eq("…and no base position", v._base_pos, Vector2.ZERO)
+	ok("so nobody docks there",
+		not v._commander_at_friendly_base(HUMAN)
+			and not v._commander_at_friendly_base(BOT_FOE))
+
+	sec.control = saved_control
+	_unmount(v)
+
+
+# The sim-side gate the eight base-service commands run through. It only bites
+# in a match (single-player trusts the UI gate), so NetManager is flipped active
+# for the duration — no socket, no lockstep, _apply_command is driven directly.
+func _test_base_services_reach_an_enemy_side_commander() -> void:
+	var v := _mount()
+	_fund(5000)
+	var foe: PlayerState = GameManager.player(BOT_FOE)
+	foe.score = 5000
+	var idx: int = int(v._current_sector_idx)
+	var sectors: Array = WarStateManager.sectors
+	if idx < 0 or idx >= sectors.size():
+		ok("mounted on a real sector", false)
+		_unmount(v)
+		return
+	var sec: SectorData = sectors[idx]
+	var saved_control = sec.control   # untyped: assigning back avoids an int-as-enum cast
+	var was_active: bool = NetManager._active
+	NetManager._active = true
+
+	# The sector is side 1's, and both carriers are parked on its base.
+	sec.control = SectorData.SectorControl.ENEMY
+	v._spawn_sector_base()
+	var host_c = v._carrier_of(HUMAN)
+	var foe_c = v._carrier_of(BOT_FOE)
+	if host_c != null:
+		host_c.position = v._base_pos
+	if foe_c != null:
+		foe_c.position = v._base_pos
+
+	ok("the gate opens for the side that holds the sector",
+		v._base_service_allowed(BOT_FOE))
+	ok("…and stays shut for the other side on the same spot",
+		not v._base_service_allowed(HUMAN))
+
+	var cost: int = CampaignCmds.armory_price(foe,
+		int(Weapons.MOD_DEFS["AVIONICS"]["cost"]))
+	v._apply_command(_as(CommandDataScript.shop_buy_mod("AVIONICS"), BOT_FOE))
+	ok("an enemy-side commander can buy at its own base",
+		foe.owned_mods.has("AVIONICS"))
+	eq("…and is charged for it", foe.score, 5000 - cost)
+	v._apply_command(_as(CommandDataScript.shop_buy_mod("AVIONICS"), HUMAN))
+	ok("the other side's commander is still refused there",
+		not GameManager.owned_mods.has("AVIONICS"))
+
+	# DRYDOCK_REPAIR takes the same gate (it is applied by TacticalView, not
+	# CampaignCommands, so it is the second of the two code paths).
+	foe.carrier_hull_pct = 0.5
+	v._apply_command(_as(CommandDataScript.drydock_repair(1.0), BOT_FOE))
+	eq("…and can repair there too", foe.carrier_hull_pct, 1.0)
+
+	NetManager._active = was_active
+	sec.control = saved_control
+	_unmount(v)

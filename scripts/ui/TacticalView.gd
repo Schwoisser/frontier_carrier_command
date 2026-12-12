@@ -1408,13 +1408,28 @@ var _btn_strategic := Rect2()
 var _strategic_hover := false
 
 # ---------------------------------------------------------------------------
-# Friendly base, shop & drydock (Part 6). The current sector spawns a base
-# station whenever it has_friendly_base(); the carrier docks by parking within
-# DOCK_RADIUS of _base_pos. Docking heals wings for free (replenish_roster_at_base,
-# once per dock per commander via the _docked_at_base edge flags); the carrier HULL is repaired
-# only via the DRYDOCK action, which costs war ticks (decision #7). SHOP and
-# DRYDOCK context buttons enable only while docked.
+# Sector base, shop & drydock (Part 6). A sector holds ONE base: the one
+# belonging to the side that controls it (§11.9 hazard 7 — side 1 used to have
+# none). A commander docks by parking its own carrier within DOCK_RADIUS of
+# _base_pos, and only if _base_side is ITS side. Docking heals wings for free
+# (replenish_roster_at_base, once per dock per commander via the
+# _docked_at_base edge flags); the carrier HULL is repaired only via the
+# DRYDOCK action, which costs war ticks (decision #7). SHOP and DRYDOCK context
+# buttons enable only while docked.
+#
+# Both fields are derived in _spawn_sector_base from the sector's control
+# value alone — synchronized war state, never _local_team — so every client
+# agrees on where (and whose) the base is. The base is NOT a TUnit: it mints no
+# id and never enters _units, so it cannot perturb the spawn-order id
+# assignment that commands address units by. Keep it that way.
 var _base_pos: Vector2 = Vector2.ZERO
+# Strategic side owning _base_pos: 0 friendly, 1 enemy, -1 when the sector is
+# CONTESTED and neither side has a base here.
+var _base_side: int = -1
+# Distance in from the owning side's map edge. Mirrored for side 1, so both
+# bases sit the same distance outboard of their own carrier arrival lane
+# (_carrier_spawn_anchor, 1415) and inside the hazard-free spawn corridor.
+const BASE_EDGE_INSET := 900.0
 const DOCK_RADIUS := 90.0
 # Per-commander dock edge flags: pid -> true while that commander's carrier is
 # parked at the base this dock (one free wing replenish per dock, per commander).
@@ -1942,13 +1957,15 @@ func _sim_step() -> void:
 	if _notif_ttl > 0.0:
 		_notif_ttl -= delta
 
-	# Friendly-base dock (Part 6) — when a human commander's carrier first parks
-	# at a friendly base, replenish THAT commander's WINGS for free (refill
+	# Base dock (Part 6) — when a human commander's carrier first parks at ITS
+	# OWN SIDE's base, replenish THAT commander's WINGS for free (refill
 	# craft / replace KIA pilots / model maintenance). The carrier HULL is NOT
 	# healed here — drydock-only repair, at the cost of war ticks (decision #7).
 	# Edge-flagged per commander so it fires once per dock and rearms when the
 	# carrier leaves the dock zone. Every commander on this map, ascending id,
-	# keyed off its own carrier (§11.9 hazard 7) — never the viewer's.
+	# keyed off its own carrier (§11.9 hazard 7) — never the viewer's. The gate
+	# is side-relative, so this one loop serves both sides' commanders: in a
+	# sector either side holds, only that side's humans dock here.
 	if _base_pos != Vector2.ZERO or not _docked_at_base.is_empty():
 		for dpid: int in _instance_human_ids():
 			var at_base_now: bool = _commander_at_friendly_base(dpid)
@@ -2478,7 +2495,14 @@ func _draw_world() -> void:
 	# Friendly base (Part 6) — station blip + dock-zone ring. C_ACCENT when the
 	# carrier is in dock range, C_DIM otherwise; a small concentric station glyph
 	# marks the dockable point.
-	if _base_pos != Vector2.ZERO:
+	#
+	# Drawn only when the base is the VIEWER'S own (_base_side == _local_team).
+	# A sector now also holds the other side's base when they control it, but
+	# that base is furniture, not a TUnit: it has no hull and cannot be shot, so
+	# drawing it would promise an interaction that does not exist. This is a
+	# render-only _local_team branch — the gates above it are side-relative sim
+	# state and do not read _local_team.
+	if _base_pos != Vector2.ZERO and _base_side == _local_team:
 		var bsp := w2s(_base_pos)
 		if _on_screen(bsp, 80.0):
 			var docked: bool = _carrier_at_friendly_base()
@@ -4928,7 +4952,7 @@ func _spawn_sector_contents() -> void:
 	if not _mp_skirmish():
 		_setup_jump_points()
 		_setup_travel_jps()
-		_spawn_friendly_base()
+		_spawn_sector_base()
 	_spawn_hazards()
 	_generate_starfield()
 	_encounter_timer = 180.0
@@ -16058,24 +16082,51 @@ func _all_type_dead(type: String) -> bool:
 	return true
 
 
-# Friendly-base anchor for the current sector (Part 6). When the current sector
-# has_friendly_base(), place a dockable base near the friendly map edge.
-# Cleared (ZERO) on non-friendly sectors so _carrier_at_friendly_base() reads
-# false. Called from _spawn_sector_contents on every sector load.
-func _spawn_friendly_base() -> void:
+# Base anchor for the current sector (Part 6). A sector holds the base of
+# WHICHEVER SIDE CONTROLS IT — the rule is the exact mirror of the original
+# "friendly sectors have a base", read through _side_control:
+#
+#   control == FRIENDLY -> side 0's base      (SectorData.has_friendly_base)
+#   control == ENEMY    -> side 1's base      (new, §11.9 hazard 7)
+#   control == CONTESTED-> no base for either
+#
+# Checked against SectorControl's semantics rather than assumed: the enum is
+# absolute, not viewer-relative (FRIENDLY means side 0 holds it, ENEMY side 1),
+# the three values are mutually exclusive so at most one base can exist here,
+# and SectorMapGenerator gives the enemy origin ENEMY control at generation
+# exactly as it gives HQ FRIENDLY — so side 1 opens the campaign with a base
+# for the same structural reason side 0 does, and loses it the same way.
+#
+# Everything read here is synchronized war state: the sector index and that
+# sector's control value. No _local_team, no _selected_id, no roster lookup —
+# a client renders a sector it is not in and must agree about its base.
+#
+# Cleared (ZERO / -1) on a CONTESTED sector so the dock gates read false.
+# Called from _spawn_sector_contents on every sector load.
+func _spawn_sector_base() -> void:
 	_base_pos = Vector2.ZERO
+	_base_side = -1
 	_docked_at_base.clear()
 	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
 		return
 	var sec: SectorData = WarStateManager.sectors[_current_sector_idx]
-	if not sec.has_friendly_base():
-		return
-	# Near the friendly map edge, in from the carrier arrival lane.
-	_base_pos = Vector2(900.0, WORLD_H * 0.5)
+	for side: int in [0, 1]:
+		if sec.control == _side_control(side):
+			_base_side = side
+			_base_pos = _base_anchor(side)
+			return
+
+
+# Where side `side` keeps its base: in from ITS OWN map edge, outboard of its
+# carrier arrival lane. The mirror of _carrier_spawn_anchor's `ax`, so the two
+# sides' geometry is identical rather than side-0 shaped.
+func _base_anchor(side: int) -> Vector2:
+	var ax: float = BASE_EDGE_INSET if side == 0 else WORLD_W - BASE_EDGE_INSET
+	return Vector2(ax, WORLD_H * 0.5)
 
 
 # True when the LOCAL commander's own carrier is parked within DOCK_RADIUS of
-# the friendly base. Gate for the SHOP / DRYDOCK context buttons + the free
+# its OWN SIDE's base. Gate for the SHOP / DRYDOCK context buttons + the free
 # wing-replenish dock, all of which act on the local commander's flat state.
 # Resolved through _carrier_of, not _carrier_id: in a bot-only instance
 # _carrier_id anchors on a bot's carrier, whose docking must not replenish the
@@ -16085,15 +16136,19 @@ func _carrier_at_friendly_base() -> bool:
 
 
 # True when commander `pid`'s own carrier is parked within DOCK_RADIUS of the
-# friendly base. The sim-side form of the gate: the dock replenish and the
-# base-service commands (§11.9 hazard 7) evaluate it for the commander that
-# issued them, so it reads only synchronized state. The base belongs to the
-# friendly side (SectorData.has_friendly_base), so an enemy-side commander
-# never docks at it.
+# base belonging to pid's OWN SIDE. The sim-side form of the gate: the dock
+# replenish and the base-service commands (§11.9 hazard 7) evaluate it for the
+# commander that issued them, so it reads only synchronized state.
+#
+# The side test is relative, not "side 0 only" as it was: a commander docks at
+# its own side's base and never at the other side's, whichever side that is.
+# That is what makes the eight base-service commands reachable for an enemy-side
+# human — before this, _base_service_allowed silently dropped every one of them
+# and a side-1 roster could only degrade over a campaign.
 func _commander_at_friendly_base(pid: int) -> bool:
-	if _base_pos == Vector2.ZERO:
+	if _base_side < 0 or _base_pos == Vector2.ZERO:
 		return false
-	if CampaignCmds.side_of(pid) != 0:
+	if CampaignCmds.side_of(pid) != _base_side:
 		return false
 	var c: TUnit = _carrier_of(pid)
 	if c == null or c.hull <= 0.0:
@@ -16119,10 +16174,13 @@ func _replenish_commander_at_base(pid: int) -> void:
 
 
 # Base-service commands (shop, loadout, armory, upgrade, drydock) re-check, on
-# the tick they execute, that the issuing commander's carrier is docked at the
-# friendly base (§11.9 hazard 7). The UI gate is client-local and a command
+# the tick they execute, that the issuing commander's carrier is docked at ITS
+# OWN SIDE's base (§11.9 hazard 7). The UI gate is client-local and a command
 # lands a few ticks after the click, so in a networked match the sim decides.
 # Single-player keeps the UI gate alone (the command applies on the click).
+# The gate is the same one for both sides — an enemy-side human parked at an
+# ENEMY-controlled sector's base passes it exactly as a side-0 human does at a
+# FRIENDLY one.
 func _base_service_allowed(pid: int) -> bool:
 	if not _mp_active():
 		return true

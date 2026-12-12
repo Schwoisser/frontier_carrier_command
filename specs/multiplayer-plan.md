@@ -331,7 +331,7 @@ every client on the same tick.
 |---|---|
 | Travel jump points | On — through `TRAVEL_JUMP` (§11.4). |
 | STRATEGIC overlay | On, but **non-pausing** in a match. Mission designation becomes a command. |
-| Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command, re-gated at apply time on the issuer's own dock (`_base_service_allowed`). Repair costs war ticks, which is a shared resource, so it must be synced. **Side 0 only today** — see §11.9 hazard 7. |
+| Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command, re-gated at apply time on the issuer's own dock (`_base_service_allowed`). Repair costs war ticks, which is a shared resource, so it must be synced. **Both sides** — a sector holds the base of whichever side controls it (§11.9 hazard 7, closed 2026-12-12). |
 | Space pause | Stays inert in a match: one player pausing would freeze everyone. |
 | Resupply transport | Per carrier, not one shared `_transport_id`. **Done (2026-12-04):** `_resupply_runs` holds one owner-stamped run per commander; the transport docks with its caller's carrier and refills that commander. WP4a: on in a campaign match, off in a skirmish (`_mp_skirmish()`); allowed from a sector the caller's side holds. |
 | Kill streaming | Already on the sim tick (`_war_flush_timer` inside `_sim_step`). In v2 every live instance flushes into the shared war state, which stays deterministic because instances step in sector order (§11.3). |
@@ -417,10 +417,10 @@ sectors at once.
   With `null` it spawns a copy of the local fleet and shares `WingData` with the host (tests
   only).
 
-**Hazards found while building WP1 + WP3.** Status as of 2026-12-11: 1, 2, 3, 4, 6 and 8 are
-closed; 5 is a deliberate design call, not a bug; **7 is the only one still open**, and only
-its last sub-item (side 1 has no friendly base). Hazards 1–3 were closed 2026-12-04 — see the
-note after the list.
+**Hazards found while building WP1 + WP3.** Status as of 2026-12-12: 1, 2, 3, 4, 6, 7 and 8
+are closed; 5 is a deliberate design call, not a bug. **Nothing on this list is open.**
+Hazard 7's last sub-item (side 1 has no base) closed 2026-12-12; hazards 1–3 closed
+2026-12-04 — see the note after the list.
 1. ~~**Mission resolution is local-player and UI-driven.**~~ `_resolve_mission_consequences` and
    `GameManager.apply_mission_outcome` credit the local player and save; debrief *dismissal*
    (a local click) changes sim state. Needs a command or a UI-independent auto-resolve.
@@ -479,21 +479,43 @@ note after the list.
    - `WarStateManager._is_exempt` ignores the client-local `current_sector_idx` in a match;
      only the synced `occupied_sectors` exempt.
    - Resupply is side-aware: a commander may call it from a sector its own side holds.
-   - **Still open — side 1 has no base.** The base is the *friendly* side's: `_spawn_friendly_base`
-     places one only where `SectorData.has_friendly_base()` (i.e. `control == FRIENDLY`), and
-     `_commander_at_friendly_base` returns false outright when `CampaignCmds.side_of(pid) != 0`.
-     So in a campaign match a side-1 human **can** fly and fight, travel (`TRAVEL_JUMP`),
-     designate missions (`DESIGNATE_MISSION` is the one campaign command exempt from
-     `_base_service_allowed`) and call resupply (side-aware: `_can_call_resupply` allows it from
-     a sector its own side holds or one adjacent to it). It **cannot** dock: no free wing
-     heal / refill, and `_base_service_allowed` silently drops every other campaign command it
-     issues — `SHOP_BUY_WING`, `SHOP_BUY_MOD`, `SHOP_REFIT`, `ARMORY_APPLY`, `LOADOUT_SET_WING`,
-     `LOADOUT_COMMIT`, `CARRIER_UPGRADE`, `DRYDOCK_REPAIR`. The SHOP / DRYDOCK context buttons
-     stay dim (`_carrier_at_friendly_base`). Net effect: a side-1 human's roster and hull can
-     only degrade over a match. Fix is undecided — an enemy-side base, a per-side base, or
-     dropping the dock requirement for side 1. The loadout and drydock screens themselves are
-     fine: they show the local commander's fields, which is correct now that every mutation is
-     a command.
+   - ~~**Side 1 has no base.**~~ **Closed (2026-12-12) — a sector holds the base of whichever
+     side controls it.** Before: `_spawn_friendly_base` placed one only where
+     `SectorData.has_friendly_base()` (`control == FRIENDLY`) and `_commander_at_friendly_base`
+     returned false outright when `CampaignCmds.side_of(pid) != 0`, so a side-1 human could fly,
+     fight, travel (`TRAVEL_JUMP`), designate missions and call resupply, but never dock —
+     `_base_service_allowed` silently dropped all eight of `SHOP_BUY_WING`, `SHOP_BUY_MOD`,
+     `SHOP_REFIT`, `ARMORY_APPLY`, `LOADOUT_SET_WING`, `LOADOUT_COMMIT`, `CARRIER_UPGRADE`,
+     `DRYDOCK_REPAIR`, and its roster and hull could only degrade over a match.
+
+     As fixed, with the three decisions called out because each had alternatives:
+     - **Spawn rule: mirror the control enum, nothing else.** `_spawn_sector_base` maps
+       `control` through `_side_control(side)` — `FRIENDLY` → side 0, `ENEMY` → side 1,
+       `CONTESTED` → neither. `SectorControl` is absolute rather than viewer-relative and its
+       values are mutually exclusive, so at most one base exists in a sector and the rule needs
+       no "does a side-1 commander exist" condition (which would have made sim state depend on
+       roster composition). Side 1 opens the campaign with a base for the same structural
+       reason side 0 does: `SectorMapGenerator` gives the enemy origin `ENEMY` control exactly
+       as it gives HQ `FRIENDLY`.
+     - **Still not a unit.** The base was never a `TUnit` and still is not: it is `_base_pos`
+       plus the new `_base_side`, derived from the sector index and that sector's control value
+       and nothing else. It mints no id and never enters `_units`, so the "where in the spawn
+       sequence is it minted" hazard — real for anything that *does* take an id, see
+       `_spawn_match_fleets` — does not arise. Keeping it that way was the cheapest way to
+       guarantee identical id assignment on every client.
+     - **Gates are side-relative, not side-0-special-cased.** `_commander_at_friendly_base(pid)`
+       compares `side_of(pid)` against `_base_side`, so one code path serves both sides;
+       `_base_service_allowed`, the free dock replenish and the SHOP / DRYDOCK buttons all
+       inherit it. `CampaignCommands` needed no change: its eight mutators were already pure
+       functions of the issuing commander's own state.
+
+     Rendering draws the base only to the side that owns it (`_base_side == _local_team`, a
+     render-only branch). The other side's base is inert furniture with no hull, so drawing it
+     would promise an interaction that does not exist. **Single-player is unchanged**: the lone
+     commander is side 0, so every gate answers exactly as before, and the side-1 base that now
+     exists in `ENEMY` sectors is never drawn, never docked at, and reads no RNG.
+     Guards: `TestCampaignCommands._test_base_is_side_relative` and
+     `_test_base_services_reach_an_enemy_side_commander`.
 8. ~~**`mp_match_test.sh` can fail spuriously**~~ **Closed (WP4a):** it compares only the
    common prefix of the hash logs.
 

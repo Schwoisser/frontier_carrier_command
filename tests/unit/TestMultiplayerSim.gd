@@ -130,6 +130,9 @@ func _test_no_sector_travel_or_resupply_in_a_match() -> void:
 	var v := _mount("1v1", _roster(2, [0, 1]))
 	eq("no travel jump points in a match", (v._travel_jps as Array).size(), 0)
 	eq("no friendly base in a match", v._base_pos, Vector2.ZERO)
+	# A sector holds the base of whichever side controls it, but a SKIRMISH has
+	# no strategic layer at all — neither side gets one. -1 is "no base here".
+	eq("…and no side owns one", v._base_side, -1)
 	ok("navigation refused in a match", not v._can_navigate())
 	ok("resupply refused in a match", not v._can_call_resupply())
 	_unmount(v)
