@@ -178,6 +178,27 @@ These share one shape: a render function writes state the sim reads, and hidden 
 
 ## Phase 2 — Mechanical cleanup (near-zero risk)
 
+> **Status: DONE, 2026-12-12** (`206c5ec`). Net −278 lines across 32 files, suite
+> green, and the golden determinism baseline UNCHANGED — which was the real test,
+> since several deletions were dead stores on sim paths (`_resupply_lost` inside
+> `_check_mission`, two in spawn functions). A dead store that was not actually
+> dead would have moved a hash.
+>
+> Corrections to this phase's own list, found by verifying rather than trusting it:
+> the "27 dead functions" count was inflated (`sector_summary` was only
+> *transitively* dead), it missed `replenish_wings_only` (dead only once
+> `replenish_at_base` went), and the `docs/strategic-layer.md` doc-drift bullet was
+> simply false — struck below.
+>
+> Two items were decisions rather than deletions: `PilotData.missions_flown` was
+> dropped rather than wired (its only wiring point is called from both the debrief
+> AND the per-sector-jump settle, so a one-liner would count every hop as a sortie),
+> and the three write-only `MissionData` fields were KEPT and given a reader —
+> deleting them was the more invasive option, and `LoadoutScreen._mission_tip` now
+> reads them instead of its own hand-written table, taking mission-note coverage
+> from 7 of 12 types to all 12.
+
+
 - **Delete proven-dead code — 27 functions, verified repo-wide** (every `.gd`/`.tscn`/`.md`/
   `.sh`/`.py`/`.json`/`.uid`, both raw and comment-stripped). `TacticalView`:
   `_selected_wing_leader`, `_reset_carrier_for_arrival` (superseded by
@@ -262,6 +283,33 @@ These share one shape: a render function writes state the sim reads, and hidden 
 ---
 
 ## Phase 3 — Shared-helper consolidation (low risk, ~300 duplicated lines)
+
+> **Wave 1 done, 2026-12-12.** `scripts/data/SectorGraph.gd` (SEVEN BFS copies, not
+> six — the plan missed both `SectorMapGenerator` ones and `TacticalView`'s),
+> `GameManager.commander_views()`, and `migration_size_label` moved out of the sim
+> autoload. `scripts/render/TacticalPalette.gd` + the `UIChrome` chrome helpers are
+> **built but not yet migrated into** — wave 2 is the call-site sweep.
+>
+> **Owner decisions, 2026-12-12 — these unblock wave 2:**
+> - **Palette: unify all three drifted tokens.** `C_DIM` → the 8-file menu value
+>   `(0.35,0.52,0.43)`; `C_DANGER` → the 7-file `(0.92,0.22,0.22)`; `C_SELECT` →
+>   TacticalView's `(1.00,1.00,0.50)`. Deltas are sub-perceptual, nothing documents
+>   the outliers, and they are the two oldest files.
+>   **Not drift, keep separate:** the war map deliberately uses the HUD semantic trio
+>   for sector control (`C_FRIENDLY`/`C_CONTESTED`/`C_ENEMY` are byte-identical to
+>   `C_ACCENT`/`C_WARN`/`C_DANGER`, all three, and `StrategicOverlay._control_color`
+>   returns that trio literally). Strategic screens keep the semantic trio; tactical
+>   screens keep the deeper blip trio. Exception: DebriefScreen's contested yellow is
+>   a fourth value existing nowhere else → point it at `C_WARN`.
+> - **`_pct_col`: the inclusive form, `>= 0.60` / `>= 0.30`, everywhere.** A value
+>   sitting exactly on the healthy threshold reads healthy. This CHANGES the tactical
+>   top bar and the strategic overlay at exactly 60 % and 30 % hull; the drydock
+>   overlay and debrief already behave this way. `LoadoutScreen._craft_col` keeps its
+>   own 0.66/0.33 ladder — a different scale over craft counts, deliberately not folded in.
+> - **Zebra striping: raise the ODD rows** (LoadoutScreen's parity). Row 0 is the
+>   first row and should sit on the base fill. `stripe_odd = false` reproduces
+>   DebriefScreen exactly for any call site that wants it.
+
 
 - **One palette, one chrome module.** The two audits proposed overlapping homes; reconciled:
   `scripts/render/TacticalPalette.gd` holds the colour tokens (`C_*` at `TacticalView.gd:59-91`,
@@ -380,7 +428,7 @@ Steps 1-14 take the file to roughly **9-10k lines**; with 15 and 16, roughly **8
 | 5.2 | `ui/ShopPanel.gd` + move refit availability into `CampaignCommands.available_refits` | ~330 | Removes a duplicated campaign rule — `_build_refit_items` re-derives what `CampaignCommands.refit_cost` already encodes, and `_draw_wing_list` inlines a third copy of `fits()`. Residual `LoadoutScreen` ≈ 750. |
 | 5.3 | `sim/FleetMigration.gd` out of `WarStateManager` | 267 | Well covered by `TestCampaignProduction` + `TestMigrationEvents`, but it is lockstep sim code — run `TestDeterminism` and `mp_match_test.sh`. |
 | 5.4 | `net/MatchBoot.gd` out of `NetManager`; move `Main.go_to` out of `_enter_tactical` | ~175 | Scene navigation and sim-world construction currently live in the transport autoload. `mp_match_test.sh <mode> <players>` is the real guard. |
-| 5.5 | Unify `NetManager.build_seats` and `MatchSetup.build_seats` | — | **Two different bot-id schemes both claiming `NetManager.BOT_PEER_BASE`.** A correctness risk worth closing, but it changes SP and MP campaign boot at once — do it after 5.4. |
+| 5.5 | Unify `NetManager.build_seats` and `MatchSetup.build_seats` | — | **Correction (2026-12-12): there are NOT two bot-id schemes.** Both mint `BOT_PEER_BASE + idx` from one counter numbering side 0 before side 1, and for the case both can express they produce byte-identical arrays (now pinned by a test). The real divergence: **coop skips side 0's fill**, so `BOT_PEER_BASE + 0` lands on side 1 in the lobby and side 0 in the setup screen — any unification must keep the coop skip or renumber. Also differ: human seats (every roster entry vs exactly one), fill cap (mode cap vs literal), and faction source. A correctness risk worth closing, but it changes SP and MP campaign boot at once — do it after 5.4. |
 | 5.6 | `ui/ControlFactory.gd` + split `LobbyScreen._build_ui` into five builders | — | Mechanical. |
 | 5.7 | Collapse `set_default_loadout`/`_assign_default_loadout` and `_build_starting_wings`/`generate_skirmish_roster` | — | Duplicate pairs, but both touch campaign boot and lockstep roster generation. Guards: `TestMatchSetup._test_distinct_rosters`, `_test_deterministic_placement`, `TestDeterminism`. |
 

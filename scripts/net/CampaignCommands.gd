@@ -480,10 +480,118 @@ static func armory_cost(target: Object, classes: Array, choices: Array) -> int:
 	return total
 
 
+# ── Armory validation ───────────────────────────────────────────────────────
+#
+# The screen gates its own rows: a variant is only offered on a hardpoint that
+# mounts its class, a perk only on a pilot of the right catalog, rank and slot
+# count. ARMORY_APPLY crosses the wire, so a payload that never went through
+# that screen — a remote peer, a bot, a replay, a stale overlay — would walk
+# straight past those gates. They are therefore re-checked here, like every
+# other cost and eligibility rule in this module.
+#
+# Each check is a pure function of (payload, target state): no RNG, no
+# local-only read, no iteration-order dependence — every client reaches the
+# same verdict from the same command on the same tick.
+
+# The perk catalog a wing draws from: capitals pick captain perks, everyone
+# else pilot perks (the same split LoadoutScreen's perk panel lists).
+static func perk_catalog(w: WingData) -> Dictionary:
+	return Weapons.CAPITAL_PERK_DEFS if w.is_capital() else Weapons.PERK_DEFS
+
+
+# Is `perks` a legal perk list for wing `w`? Every id must be in the wing's own
+# catalog, listed once, and within the pilot's rank; the list must fit the
+# pilot's perk_slots(). An id the catalog does not know is REJECTED, not
+# dropped: filtering it would commit a perk list that differs from the one the
+# sender saw (and persist that difference into the save), where a rejection
+# costs the sender nothing it was entitled to and is reached identically on
+# every peer.
+# Frame mods a payload may equip: at most MAX_MOD_SLOTS, every id real, every id
+# already purchased, no duplicates.
+#
+# Same class of hole as perks_valid: the ownership gate lived ONLY in
+# LoadoutScreen (`elif owned and ...`), while ARMORY_APPLY crosses the wire in a
+# campaign match — so a payload that never went through the screen could equip
+# two unpurchased mods for free. docs/wings-overview.md states the rule.
+static func mods_valid(target: Object, mods: Array) -> bool:
+	if mods.size() > WingData.MAX_MOD_SLOTS:
+		return false
+	var owned: Array = target.owned_mods
+	var seen: Dictionary = {}
+	for m in mods:
+		var mid: String = String(m)
+		if not Weapons.MOD_DEFS.has(mid):
+			return false
+		if not owned.has(mid):
+			return false
+		if seen.has(mid):
+			return false
+		seen[mid] = true
+	return true
+
+
+static func perks_valid(w: WingData, perks: Array) -> bool:
+	var pilot: PilotData = w.pilot
+	if pilot == null:
+		return perks.is_empty()        # no seat to equip them in
+	if perks.size() > pilot.perk_slots():
+		return false
+	var catalog: Dictionary = perk_catalog(w)
+	var seen: Dictionary = {}
+	for p in perks:
+		var pid: String = String(p)
+		if seen.has(pid) or not catalog.has(pid):
+			return false
+		seen[pid] = true
+		if pilot.skill_level < int((catalog[pid] as Dictionary).get("rank_req", 1)):
+			return false
+	return true
+
+
+# Perk picks `perks` costs `pilot`: one per perk the pilot does not already
+# hold. Removing a perk never refunds a pick, so swapping one perk for another
+# costs one — the same verdict the screen's click gate reaches, which refuses
+# to add any perk, a swap included, once picks_left has run out.
+static func perk_picks_used(pilot: PilotData, perks: Array) -> int:
+	if pilot == null:
+		return 0
+	var held: Dictionary = {}
+	for p in pilot.perks:
+		held[String(p)] = true
+	var used := 0
+	for p in perks:
+		if not held.has(String(p)):
+			used += 1
+	return used
+
+
+# Is every hardpoint choice a variant of the class that hardpoint mounts? ""
+# and the slot's stock id mean "nothing to unlock" and are always legal; a
+# shorter list than the hull has mounts leaves the rest stock. A foreign id —
+# one belonging to another slot class, or to none — would price at 0 because
+# find_variant misses, equip an id the sim cannot resolve on that mount, and
+# leave a junk row in owned_variants, so it is rejected here.
+static func choices_valid(w: WingData, choices: Array) -> bool:
+	var classes: Array = slot_classes(w)
+	if choices.size() > classes.size():
+		return false                   # more choices than the hull has mounts
+	for i in choices.size():
+		var slot_class: String = classes[i]
+		var vid: String = String(choices[i])
+		if vid == "" or vid == stock_variant_id(slot_class):
+			continue
+		if find_variant(slot_class, vid).is_empty():
+			return false
+	return true
+
+
 # Commit an armory edit to roster wing `wing_idx`. `payload` carries the full
 # new state: {"choices": Array[String], "mods": Array[String], "perks":
 # Array[String]}. Unlocks newly-bought variants, then equips. Perk picks spent
-# are the growth of the perk list (removing a perk never refunds a pick).
+# are the perks the pilot did not already hold (removing one never refunds).
+#
+# Atomic: every gate is checked BEFORE the first write, so a rejected command
+# leaves the score, the ownership pool and the wing exactly as it found them.
 static func armory_apply(target: Object, wing_idx: int, payload: Dictionary) -> bool:
 	var wings: Array = target.wings
 	if wing_idx < 0 or wing_idx >= wings.size():
@@ -492,18 +600,23 @@ static func armory_apply(target: Object, wing_idx: int, payload: Dictionary) -> 
 	var choices: Array = _string_array(payload.get("choices", []))
 	var mods: Array = _string_array(payload.get("mods", []))
 	var perks: Array = _string_array(payload.get("perks", []))
-	if mods.size() > WingData.MAX_MOD_SLOTS:
+
+	# ── Validate — nothing below mutates until every gate has passed ────
+	if not mods_valid(target, mods):
 		return false
-	var picks_used := 0
-	if w.pilot:
-		picks_used = maxi(0, perks.size() - w.pilot.perks.size())
-		if picks_used > w.pilot.perk_picks_available:
-			return false
+	if not choices_valid(w, choices):
+		return false
+	if not perks_valid(w, perks):
+		return false
+	var picks_used: int = perk_picks_used(w.pilot, perks)
+	if w.pilot != null and picks_used > int(w.pilot.perk_picks_available):
+		return false
 	var classes: Array = slot_classes(w)
 	var cost: int = armory_cost(target, classes, choices)
 	if int(target.score) < cost:
 		return false
 
+	# ── Commit ─────────────────────────────────────────────────────────
 	target.score = int(target.score) - cost
 	var owned_variants: Dictionary = target.owned_variants
 	for i in classes.size():

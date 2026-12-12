@@ -1,4 +1,5 @@
 class_name SectorMapGenerator
+const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
 
 # Generates a procedural sector graph in the style of Elite/Frontier:
 #   - N systems scattered in 2D space
@@ -199,23 +200,9 @@ static func _find_components(sectors: Array, n: int) -> Array[int]:
 
 
 static func _bfs_distances(start: int, sectors: Array) -> Array[int]:
-	var n := sectors.size()
-	var dist: Array[int] = []
-	dist.resize(n)
-	dist.fill(-1)
-	dist[start] = 0
-	var queue := [start]
-	while queue.size() > 0:
-		var cur: int = queue.pop_front()
-		for nb in sectors[cur].adjacent_indices:
-			if dist[nb] == -1:
-				dist[nb] = dist[cur] + 1
-				queue.append(nb)
-	# Unreachable nodes get max int (shouldn't happen after connectivity pass)
-	for i in n:
-		if dist[i] == -1:
-			dist[i] = 9999
-	return dist
+	# SectorGraph.UNREACHABLE is the same 9999 this used to fill in by hand —
+	# the value matters because callers seed running minima with it.
+	return SectorGraph.dist_array(sectors, [start], SectorGraph.UNREACHABLE)
 
 
 static func _leftmost(positions: Array[Vector2]) -> int:

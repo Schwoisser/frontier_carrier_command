@@ -1,267 +1,440 @@
 extends "res://tests/TestBase.gd"
 
+# =============================================================================
+#  TestLoadout — DEPLOY / RESERVE / STANDBY, the bay + escort budgets, and the
+#  wing shop's purchase gates.
+#
+#  This suite used to be a MIRROR: it reimplemented the loadout rules over
+#  Dictionary fakes and asserted against its own copy. Three of those copies
+#  had drifted away from the game:
+#
+#    * BAY_SLOTS was missing RECON and all three capitals, so the escort
+#      budget — the whole reason capitals do not compete for bays — was
+#      invisible to it;
+#    * WING_COSTS was missing RECON, the Frigate, the Destroyer and the
+#      Cruiser, and knew nothing about the faction price multiplier or the
+#      carrier-class gate on the Cruiser;
+#    * the row-click "cycle" was flatly WRONG. It asserted DEPLOY → RESERVE on
+#      a click; the live screen collapses a deployed wing straight to STANDBY
+#      (LoadoutScreen._handle_row_click), so the mirror's happiest assertion
+#      described behaviour the game does not have.
+#
+#  Everything below now drives the real objects: GameManager.set_default_loadout,
+#  CampaignCommands (the apply path every overlay and bot routes through), and
+#  a live LoadoutScreen taking real InputEventMouseButtons on the hit-rects its
+#  own _seed_input_rects built. Nothing in this file reimplements a rule.
+#
+#  NOT reachable this way, and deliberately left out rather than mirrored: the
+#  SHOP tab's own rows (refit list, mod chips, wing buy buttons) and the
+#  loadout panel's budget readout. Their hit-rects are built inside
+#  _draw_shop_panel / _draw_right_panel, which need a real draw pass; the
+#  purchase RULES they submit are covered here through CampaignCommands.
+# =============================================================================
+
+const LoadoutScene = preload("res://scenes/LoadoutScreen.tscn")
+const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
+
+const FED: int = Factions.Id.FEDERATION
+const CAT: int = Factions.Id.CAVE_CATS
+
+const WT_SCOUT     := WingData.WingType.SCOUT
+const WT_FIGHTER   := WingData.WingType.FIGHTER
+const WT_HEAVY     := WingData.WingType.HEAVY_FIGHTER
+const WT_BOMBER    := WingData.WingType.BOMBER
+const WT_GUNSHIP   := WingData.WingType.GUNSHIP
+const WT_SHUTTLE   := WingData.WingType.SHUTTLE
+const WT_RECON     := WingData.WingType.RECON
+const WT_FRIGATE   := WingData.WingType.FRIGATE
+const WT_DESTROYER := WingData.WingType.DESTROYER
+const WT_CRUISER   := WingData.WingType.CRUISER
+
+# GameManager.CarrierClass — written as plain ints, the way every other suite
+# does (TestGameManager, TestFactionLyceum).
+const CLASS_ESCORT := 0
+const CLASS_FLEET  := 1
+
+var _screen: Node2D = null
+var _closed_count := 0
+var _closed_launched := false
+
 
 func _init() -> void:
 	super("Loadout")
 
 
 func run() -> void:
+	_mount_screen()
+
 	_test_default_loadout_fills_up_to_bay_limit()
 	_test_default_loadout_skips_inoperational_wings()
 	_test_default_loadout_stops_at_bay_limit()
+	_test_capitals_use_the_escort_budget()
 	_test_bays_used_counts_deployed_and_reserve()
-	_test_cycle_standby_to_deploy()
-	_test_cycle_deploy_to_reserve()
-	_test_cycle_reserve_to_standby()
-	_test_cycle_deploy_blocked_when_no_bay_space()
-	_test_can_launch_with_deployed_only()
-	_test_can_launch_with_reserve_only()
-	_test_can_launch_with_both()
-	_test_cannot_launch_with_neither()
-	_test_shop_blocked_when_score_insufficient()
-	_test_shop_blocked_when_no_bay_space()
-	_test_shop_allowed_when_score_and_space_ok()
-	_test_bay_slots_per_wing_type()
+
+	_test_row_click_toggles_deploy_and_standby()
+	_test_row_click_collapses_reserve_to_standby()
+	_test_row_click_blocked_when_no_bay_space()
+	_test_row_click_ignores_an_inoperational_wing()
+	_test_set_wing_slot_reserve_and_rejections()
+
+	_test_launch_needs_a_wing()
+	_test_back_closes_without_launching()
+
+	_test_buy_wing_needs_points()
+	_test_buy_wing_needs_a_free_bay()
+	_test_buy_wing_needs_the_carrier_class()
+	_test_buy_wing_needs_the_faction_to_roster_it()
+
+	_test_slot_tables_are_complete()
+	_test_shop_prices_cover_every_rostered_wing()
+
+	_teardown()
 
 
-# ---------------------------------------------------------------------------
-# Mirror of WingData bay-slot constants
-# ---------------------------------------------------------------------------
-const BAY_SLOTS := {
-	"SCOUT": 1, "FIGHTER": 1, "SHUTTLE": 1,
-	"HEAVY_FIGHTER": 2, "BOMBER": 2, "GUNSHIP": 2,
-}
+# ── Harness ─────────────────────────────────────────────────────────────────
 
-# Mirror of LoadoutScreen WING_COSTS
-const WING_COSTS := {
-	"SCOUT": 150, "FIGHTER": 250,
-	"HEAVY_FIGHTER": 400, "GUNSHIP": 450, "BOMBER": 500,
-}
-
-
-# ---------------------------------------------------------------------------
-# Fake wing as Dictionary
-# Fields: type (string), craft_count, max_craft, operational
-# ---------------------------------------------------------------------------
-func _wing(type: String, craft_count: int, max_craft: int) -> Dictionary:
-	return {
-		"type": type,
-		"craft_count": craft_count,
-		"max_craft": max_craft,
-		"operational": craft_count > 0,
-		"bay_slots": BAY_SLOTS[type] as int,
-	}
+func _mount_screen() -> void:
+	_fixture([])
+	_screen = LoadoutScene.instantiate() as Node2D
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	if tree == null or tree.root == null:
+		return
+	# Never visible and never processing: the screen is here for its input
+	# routing and its seeded hit-rects, not to draw.
+	_screen.visible = false
+	tree.root.add_child(_screen)
+	_screen.set_process(false)
+	_screen.closed.connect(_on_closed)
 
 
-# ---------------------------------------------------------------------------
-# Mirror of GameManager.set_default_loadout()
-# Returns [deployed_indices, reserve_indices]
-# ---------------------------------------------------------------------------
-func _set_default_loadout(wings: Array, bay_limit: int) -> Array:
-	var deployed: Array = []
-	var bays_used := 0
-	for i in wings.size():
-		var w: Dictionary = wings[i]
-		if w["operational"] and bays_used + w["bay_slots"] <= bay_limit:
-			deployed.append(i)
-			bays_used += w["bay_slots"] as int
-	return [deployed, []]
+func _teardown() -> void:
+	if _screen == null:
+		return
+	if _screen.is_inside_tree():
+		_screen.get_parent().remove_child(_screen)
+	_screen.queue_free()
+	_screen = null
 
 
-# ---------------------------------------------------------------------------
-# Mirror of LoadoutScreen._bays_used()
-# Counts both deployed and reserve
-# ---------------------------------------------------------------------------
-func _bays_used(wings: Array, deployed: Array, reserve: Array) -> int:
-	var total := 0
-	for i: int in deployed:
-		total += (wings[i] as Dictionary)["bay_slots"] as int
-	for i: int in reserve:
-		total += (wings[i] as Dictionary)["bay_slots"] as int
-	return total
+func _on_closed(launched: bool) -> void:
+	_closed_count += 1
+	_closed_launched = launched
 
 
-# ---------------------------------------------------------------------------
-# Mirror of LoadoutScreen._handle_row_click() cycle logic
-# States: 0=STANDBY, 1=DEPLOY, 2=RESERVE
-# Returns new [deployed, reserve] after clicking wing at index `idx`
-# bay_limit: max bays for the carrier
-# ---------------------------------------------------------------------------
-func _cycle_click(idx: int, wings: Array, deployed: Array, reserve: Array,
-		bay_limit: int) -> Array:
-	var currently_deployed := deployed.has(idx)
-	var currently_reserve  := reserve.has(idx)
-	var new_deployed := deployed.duplicate()
-	var new_reserve  := reserve.duplicate()
-
-	if currently_deployed:
-		# DEPLOY → RESERVE (if bays allow after removing from deployed)
-		new_deployed.erase(idx)
-		var slots_without: int = _bays_used(wings, new_deployed, new_reserve)
-		var needed: int = (wings[idx] as Dictionary)["bay_slots"] as int
-		if slots_without + needed <= bay_limit:
-			new_reserve.append(idx)
-		# else stays STANDBY (no slot available for reserve either)
-	elif currently_reserve:
-		# RESERVE → STANDBY
-		new_reserve.erase(idx)
-	else:
-		# STANDBY → DEPLOY (if bays allow)
-		var current_bays: int = _bays_used(wings, new_deployed, new_reserve)
-		var needed: int = (wings[idx] as Dictionary)["bay_slots"] as int
-		if current_bays + needed <= bay_limit:
-			new_deployed.append(idx)
-	return [new_deployed, new_reserve]
+# Put the local commander on a known roster. Wings are real WingData with real
+# pilots, so is_operational() / bay_slots_used() / escort_slots_used() answer
+# for themselves.
+func _fixture(types: Array, carrier_class: int = CLASS_ESCORT,
+		faction: int = FED) -> void:
+	GameManager.local_peer_id = 0
+	GameManager.faction = faction
+	GameManager.carrier_class = carrier_class
+	GameManager.score = 0
+	GameManager.current_mission = null
+	GameManager.deployed_wing_indices = []
+	GameManager.reserve_wing_indices = []
+	GameManager.wings = []
+	for t in types:
+		GameManager.wings.append(_wing(int(t), faction))
+	if _screen != null:
+		_screen._seed_input_rects()
 
 
-# ---------------------------------------------------------------------------
-# Mirror of LoadoutScreen._buy_wing() guard logic (no actual WingData creation)
-# Returns: "ok", "no_score", or "no_bays"
-# ---------------------------------------------------------------------------
-func _buy_check(type: String, score: int, wings: Array, deployed: Array,
-		reserve: Array, bay_limit: int) -> String:
-	var cost: int = WING_COSTS[type] as int
-	if score < cost:
-		return "no_score"
-	var free_bays: int = bay_limit - _bays_used(wings, deployed, reserve)
-	var needed: int = BAY_SLOTS[type] as int
-	if free_bays < needed:
-		return "no_bays"
-	return "ok"
+func _wing(wtype: int, faction: int = FED) -> WingData:
+	var w := WingData.new()
+	w.wing_type = wtype as WingData.WingType
+	w.faction   = faction
+	var fixed: int = int(WingData.FIXED_CRAFT.get(wtype, 5))
+	w.max_craft   = fixed
+	w.craft_count = fixed
+	var p := PilotData.new()
+	p.pilot_name = "Pilot %d" % wtype
+	p.callsign   = "CS%d" % wtype
+	w.pilot = p
+	return w
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
+# A real left-click at `p`, through the screen's own _input routing.
+func _click(p: Vector2) -> void:
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.pressed = true
+	ev.position = p
+	_screen._input(ev)
+
+
+func _click_rect(r: Rect2) -> void:
+	_click(r.position + r.size * 0.5)
+
+
+# Centre-left of a wing row — clear of the ARMORY button, which sits on the
+# row's right edge and takes click priority.
+func _row_point(idx: int) -> Vector2:
+	var r: Rect2 = _screen._row_rects[idx]
+	return Vector2(r.position.x + 24.0, r.position.y + r.size.y * 0.5)
+
+
+func _deployed() -> Array:
+	return GameManager.deployed_wing_indices
+
+
+func _reserve() -> Array:
+	return GameManager.reserve_wing_indices
+
+
+# ── Default loadout (GameManager.set_default_loadout) ───────────────────────
 
 func _test_default_loadout_fills_up_to_bay_limit() -> void:
-	# Two fighters (1 bay each) + one bomber (2 bays) = 4 bays, limit 6 → all fit
-	var wings := [
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-		_wing("BOMBER",  4, 4),
-	]
-	var result := _set_default_loadout(wings, 6)
-	var deployed: Array = result[0]
-	eq("all 3 wings deployed with space available", deployed.size(), 3)
+	# 1 + 1 + 2 bays against an Escort carrier's 6 — everything fits.
+	_fixture([WT_FIGHTER, WT_FIGHTER, WT_BOMBER])
+	GameManager.set_default_loadout()
+	eq("default: all three wings deployed when they fit", _deployed().size(), 3)
+	eq("default: nothing parked in reserve", _reserve().size(), 0)
+	eq("default: bays used is the sum of the wings",
+		CampaignCmds.bays_used(GameManager), 4)
 
 
 func _test_default_loadout_skips_inoperational_wings() -> void:
-	var wings := [
-		_wing("FIGHTER", 0, 3),   # inoperational
-		_wing("FIGHTER", 3, 3),
-	]
-	var result := _set_default_loadout(wings, 6)
-	var deployed: Array = result[0]
-	eq("inoperational wing skipped", deployed.size(), 1)
-	ok("deployed wing is index 1 (operational)", (deployed[0] as int) == 1)
+	_fixture([WT_FIGHTER, WT_FIGHTER])
+	(GameManager.wings[0] as WingData).craft_count = 0      # wiped out
+	ok("default: the wiped wing is not operational",
+		not (GameManager.wings[0] as WingData).is_operational())
+	GameManager.set_default_loadout()
+	eq("default: an inoperational wing is skipped", _deployed().size(), 1)
+	eq("default: the operational one is deployed", int(_deployed()[0]), 1)
 
 
 func _test_default_loadout_stops_at_bay_limit() -> void:
-	# 4 fighters each 1 bay, limit = 2 → only 2 fit
-	var wings := [
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-	]
-	var result := _set_default_loadout(wings, 2)
-	var deployed: Array = result[0]
-	eq("only 2 wings deployed when bay limit = 2", deployed.size(), 2)
+	var types: Array = []
+	for i in 8:
+		types.append(WT_FIGHTER)
+	_fixture(types)
+	var bays: int = GameManager.carrier_bay_count()
+	GameManager.set_default_loadout()
+	eq("default: deployment stops at the bay count", _deployed().size(), bays)
+	eq("default: and the budget is exactly full",
+		CampaignCmds.bays_used(GameManager), bays)
+
+
+func _test_capitals_use_the_escort_budget() -> void:
+	# Six fighters fill every bay; the capitals must still deploy, because they
+	# draw on the escort budget instead (this is what the old mirror could not
+	# see — it had no capitals in its table at all).
+	_fixture([WT_FIGHTER, WT_FIGHTER, WT_FIGHTER, WT_FIGHTER, WT_FIGHTER,
+		WT_FIGHTER, WT_FRIGATE, WT_FRIGATE, WT_FRIGATE])
+	var bays: int = GameManager.carrier_bay_count()
+	var escorts: int = GameManager.carrier_escort_count()
+	GameManager.set_default_loadout()
+	eq("escorts: capitals cost no bays",
+		CampaignCmds.bays_used(GameManager), bays)
+	eq("escorts: the escort budget fills separately",
+		CampaignCmds.escorts_used(GameManager), escorts)
+	eq("escorts: six small craft plus the escorts that fit",
+		_deployed().size(), bays + escorts)
+	eq("escorts: a frigate claims no bay slot",
+		(GameManager.wings[6] as WingData).bay_slots_used(), 0)
 
 
 func _test_bays_used_counts_deployed_and_reserve() -> void:
-	var wings := [
-		_wing("FIGHTER",      3, 3),  # 1 bay
-		_wing("HEAVY_FIGHTER",3, 3),  # 2 bays
-		_wing("BOMBER",       4, 4),  # 2 bays
-	]
-	var deployed := [0]   # 1 bay
-	var reserve  := [1]   # 2 bays
-	eq("bays_used counts deployed + reserve", _bays_used(wings, deployed, reserve), 3)
+	_fixture([WT_FIGHTER, WT_HEAVY, WT_BOMBER])
+	GameManager.deployed_wing_indices = [0]
+	GameManager.reserve_wing_indices  = [1]
+	eq("bays: deployed and reserve both count",
+		CampaignCmds.bays_used(GameManager),
+		(GameManager.wings[0] as WingData).bay_slots_used()
+			+ (GameManager.wings[1] as WingData).bay_slots_used())
+	eq("bays: a standby wing costs nothing",
+		CampaignCmds.escorts_used(GameManager), 0)
 
 
-func _test_cycle_standby_to_deploy() -> void:
-	var wings := [_wing("FIGHTER", 3, 3)]
-	var result := _cycle_click(0, wings, [], [], 6)
-	ok("STANDBY→DEPLOY: index 0 in deployed", (result[0] as Array).has(0))
-	ok("STANDBY→DEPLOY: index 0 not in reserve", not (result[1] as Array).has(0))
+# ── Row clicks on the live screen ───────────────────────────────────────────
+
+func _test_row_click_toggles_deploy_and_standby() -> void:
+	_fixture([WT_FIGHTER])
+	_click(_row_point(0))
+	ok("row click: STANDBY → DEPLOY", _deployed().has(0))
+	ok("row click: and not into reserve", not _reserve().has(0))
+	_click(_row_point(0))
+	# The live screen frees the bay immediately — it does NOT step through
+	# RESERVE on the way out.
+	ok("row click: DEPLOY → STANDBY, not RESERVE", not _deployed().has(0))
+	ok("row click: still not in reserve", not _reserve().has(0))
 
 
-func _test_cycle_deploy_to_reserve() -> void:
-	var wings := [_wing("FIGHTER", 3, 3)]
-	var result := _cycle_click(0, wings, [0], [], 6)
-	ok("DEPLOY→RESERVE: index 0 not in deployed", not (result[0] as Array).has(0))
-	ok("DEPLOY→RESERVE: index 0 in reserve", (result[1] as Array).has(0))
+func _test_row_click_collapses_reserve_to_standby() -> void:
+	_fixture([WT_FIGHTER])
+	GameManager.reserve_wing_indices = [0]
+	_click(_row_point(0))
+	ok("row click: RESERVE → STANDBY", not _reserve().has(0))
+	ok("row click: and not into deploy", not _deployed().has(0))
 
 
-func _test_cycle_reserve_to_standby() -> void:
-	var wings := [_wing("FIGHTER", 3, 3)]
-	var result := _cycle_click(0, wings, [], [0], 6)
-	ok("RESERVE→STANDBY: index 0 not in deployed", not (result[0] as Array).has(0))
-	ok("RESERVE→STANDBY: index 0 not in reserve", not (result[1] as Array).has(0))
+func _test_row_click_blocked_when_no_bay_space() -> void:
+	# Six fighters fill the Escort carrier's bays; the bomber cannot get in.
+	_fixture([WT_FIGHTER, WT_FIGHTER, WT_FIGHTER, WT_FIGHTER, WT_FIGHTER,
+		WT_FIGHTER, WT_BOMBER])
+	GameManager.set_default_loadout()
+	var before: int = _deployed().size()
+	_click(_row_point(6))
+	eq("row click: a wing that does not fit stays put",
+		_deployed().size(), before)
+	ok("row click: and lands in neither list",
+		not _deployed().has(6) and not _reserve().has(6))
 
 
-func _test_cycle_deploy_blocked_when_no_bay_space() -> void:
-	# Bay limit = 1, wing costs 2 bays → cannot deploy
-	var wings := [_wing("BOMBER", 4, 4)]  # 2 bay slots
-	var result := _cycle_click(0, wings, [], [], 1)
-	ok("deploy blocked: not in deployed", not (result[0] as Array).has(0))
-	ok("deploy blocked: not in reserve",  not (result[1] as Array).has(0))
+func _test_row_click_ignores_an_inoperational_wing() -> void:
+	_fixture([WT_FIGHTER])
+	(GameManager.wings[0] as WingData).craft_count = 0
+	_click(_row_point(0))
+	ok("row click: a wiped wing cannot be deployed", not _deployed().has(0))
 
 
-func _test_can_launch_with_deployed_only() -> void:
-	var deployed := [0]
-	var reserve: Array = []
-	ok("can_launch: deployed only", deployed.size() > 0 or reserve.size() > 0)
+func _test_set_wing_slot_reserve_and_rejections() -> void:
+	_fixture([WT_FIGHTER, WT_BOMBER])
+	ok("slot: RESERVE is reachable through the command",
+		CampaignCmds.set_wing_slot(GameManager, 0, CampaignCmds.SLOT_RESERVE))
+	ok("slot: the wing is in reserve", _reserve().has(0))
+	ok("slot: STANDBY clears it",
+		CampaignCmds.set_wing_slot(GameManager, 0, CampaignCmds.SLOT_STANDBY))
+	ok("slot: and it is in neither list",
+		not _reserve().has(0) and not _deployed().has(0))
+	ok("slot: an out-of-range index is rejected",
+		not CampaignCmds.set_wing_slot(GameManager, 7, CampaignCmds.SLOT_DEPLOY))
+	(GameManager.wings[1] as WingData).craft_count = 0
+	ok("slot: an inoperational wing is rejected",
+		not CampaignCmds.set_wing_slot(GameManager, 1, CampaignCmds.SLOT_DEPLOY))
 
 
-func _test_can_launch_with_reserve_only() -> void:
-	var deployed: Array = []
-	var reserve := [0]
-	ok("can_launch: reserve only", deployed.size() > 0 or reserve.size() > 0)
+# ── Bottom bar ──────────────────────────────────────────────────────────────
+
+func _test_launch_needs_a_wing() -> void:
+	_fixture([WT_FIGHTER])
+	_closed_count = 0
+	_click_rect(_screen._btn_launch)
+	eq("launch: refused with nothing deployed or in reserve", _closed_count, 0)
+
+	GameManager.reserve_wing_indices = [0]
+	_click_rect(_screen._btn_launch)
+	eq("launch: a reserve wing alone is enough", _closed_count, 1)
+	ok("launch: the screen closes as a launch", _closed_launched)
+
+	GameManager.reserve_wing_indices = []
+	GameManager.deployed_wing_indices = [0]
+	_click_rect(_screen._btn_launch)
+	eq("launch: a deployed wing alone is enough", _closed_count, 2)
 
 
-func _test_can_launch_with_both() -> void:
-	var deployed := [0]
-	var reserve  := [1]
-	ok("can_launch: both", deployed.size() > 0 or reserve.size() > 0)
+func _test_back_closes_without_launching() -> void:
+	_fixture([WT_FIGHTER])
+	_closed_count = 0
+	_closed_launched = true
+	_click_rect(_screen._btn_back)
+	eq("back: closes the overlay", _closed_count, 1)
+	ok("back: and does not launch", not _closed_launched)
 
 
-func _test_cannot_launch_with_neither() -> void:
-	var deployed: Array = []
-	var reserve: Array  = []
-	ok("cannot_launch: neither", not (deployed.size() > 0 or reserve.size() > 0))
+# ── Shop purchase gates (CampaignCommands.buy_wing) ─────────────────────────
+
+func _test_buy_wing_needs_points() -> void:
+	_fixture([])
+	GameManager.score = CampaignCmds.wing_cost(FED, WT_FIGHTER) - 1
+	ok("shop: a purchase one point short is refused",
+		not CampaignCmds.buy_wing(GameManager, WT_FIGHTER, 1))
+	eq("shop: nothing was minted", GameManager.wings.size(), 0)
+	GameManager.score = CampaignCmds.wing_cost(FED, WT_FIGHTER)
+	ok("shop: the exact price buys it",
+		CampaignCmds.buy_wing(GameManager, WT_FIGHTER, 1))
+	eq("shop: the wing joined the roster", GameManager.wings.size(), 1)
+	eq("shop: the points were spent", GameManager.score, 0)
+	ok("shop: a bought wing gets a pilot",
+		(GameManager.wings[0] as WingData).pilot != null)
+	ok("shop: and auto-deploys when a bay is free", _deployed().has(0))
 
 
-func _test_shop_blocked_when_score_insufficient() -> void:
-	var wings: Array = []
-	eq("shop: no_score", _buy_check("FIGHTER", 100, wings, [], [], 6), "no_score")
+func _test_buy_wing_needs_a_free_bay() -> void:
+	_fixture([WT_FIGHTER, WT_FIGHTER, WT_FIGHTER, WT_FIGHTER, WT_FIGHTER,
+		WT_FIGHTER])
+	GameManager.set_default_loadout()
+	GameManager.score = 99999
+	ok("shop: no bay left, no purchase",
+		not CampaignCmds.buy_wing(GameManager, WT_FIGHTER, 1))
+	eq("shop: and no points taken", GameManager.score, 99999)
 
 
-func _test_shop_blocked_when_no_bay_space() -> void:
-	# Fill all 6 bays with fighters (1 bay each)
-	var wings := [
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-		_wing("FIGHTER", 3, 3),
-	]
-	var deployed := [0, 1, 2, 3, 4, 5]
-	eq("shop: no_bays when full", _buy_check("FIGHTER", 9999, wings, deployed, [], 6), "no_bays")
+func _test_buy_wing_needs_the_carrier_class() -> void:
+	_fixture([], CLASS_ESCORT)
+	GameManager.score = 99999
+	ok("shop: the Cruiser is gated on the carrier class",
+		not CampaignCmds.buy_wing(GameManager, WT_CRUISER, 1))
+	_fixture([], CLASS_FLEET)
+	GameManager.score = 99999
+	ok("shop: a Fleet carrier may buy one",
+		CampaignCmds.buy_wing(GameManager, WT_CRUISER, 1))
+	eq("shop: it costs escort slots, not bays",
+		CampaignCmds.bays_used(GameManager), 0)
+	ok("shop: and fills the escort budget",
+		CampaignCmds.escorts_used(GameManager) > 0)
 
 
-func _test_shop_allowed_when_score_and_space_ok() -> void:
-	var wings: Array = []
-	eq("shop: ok", _buy_check("FIGHTER", 500, wings, [], [], 6), "ok")
+func _test_buy_wing_needs_the_faction_to_roster_it() -> void:
+	_fixture([], CLASS_ESCORT, CAT)
+	GameManager.score = 99999
+	eq("shop: a role the faction lacks has no price",
+		CampaignCmds.wing_cost(CAT, WT_GUNSHIP), -1)
+	ok("shop: and cannot be bought",
+		not CampaignCmds.buy_wing(GameManager, WT_GUNSHIP, 1))
+	ok("shop: a role it does roster can be",
+		CampaignCmds.buy_wing(GameManager, WT_FIGHTER, 1))
+	eq("shop: the wing flies the buyer's faction",
+		(GameManager.wings[0] as WingData).faction, CAT)
+	_fixture([])
 
 
-func _test_bay_slots_per_wing_type() -> void:
-	eq("scout = 1 bay",        BAY_SLOTS["SCOUT"]        as int, 1)
-	eq("fighter = 1 bay",      BAY_SLOTS["FIGHTER"]      as int, 1)
-	eq("shuttle = 1 bay",      BAY_SLOTS["SHUTTLE"]      as int, 1)
-	eq("heavy_fighter = 2 bay",BAY_SLOTS["HEAVY_FIGHTER"] as int, 2)
-	eq("bomber = 2 bays",      BAY_SLOTS["BOMBER"]       as int, 2)
-	eq("gunship = 2 bays",     BAY_SLOTS["GUNSHIP"]      as int, 2)
+# ── The tables the old mirror copied ────────────────────────────────────────
+
+func _test_slot_tables_are_complete() -> void:
+	var missing_bays := 0
+	var missing_craft := 0
+	for wtype_v in WingData.WingType.values():
+		var wtype: int = int(wtype_v)
+		if not WingData.BAY_SLOTS.has(wtype):
+			missing_bays += 1
+		if not WingData.FIXED_CRAFT.has(wtype):
+			missing_craft += 1
+	eq("tables: every wing type has a bay cost", missing_bays, 0)
+	eq("tables: every wing type has a craft count", missing_craft, 0)
+	for wtype_v in [WT_FRIGATE, WT_DESTROYER, WT_CRUISER]:
+		var wtype: int = int(wtype_v)
+		eq("tables: capital %d costs no bay" % wtype,
+			int(WingData.BAY_SLOTS[wtype]), 0)
+		ok("tables: capital %d costs escort slots" % wtype,
+			int(WingData.ESCORT_SLOTS.get(wtype, 0)) > 0)
+		eq("tables: capital %d flies as a single hull" % wtype,
+			int(WingData.FIXED_CRAFT[wtype]), 1)
+	for wtype_v in [WT_SCOUT, WT_FIGHTER, WT_RECON]:
+		eq("tables: light airframe %d takes one bay" % int(wtype_v),
+			int(WingData.BAY_SLOTS[int(wtype_v)]), 1)
+	for wtype_v in [WT_HEAVY, WT_BOMBER, WT_GUNSHIP]:
+		eq("tables: heavy airframe %d takes two bays" % int(wtype_v),
+			int(WingData.BAY_SLOTS[int(wtype_v)]), 2)
+
+
+func _test_shop_prices_cover_every_rostered_wing() -> void:
+	# Every buyable type the Federation rosters must have a price; the only
+	# wing type with no price is the Shuttle (not a shop item).
+	var priced := 0
+	for wtype_v in WingData.WingType.values():
+		var wtype: int = int(wtype_v)
+		var cost: int = CampaignCmds.wing_cost(FED, wtype)
+		if wtype == WT_SHUTTLE:
+			eq("prices: the shuttle is not for sale", cost, -1)
+			continue
+		ok("prices: %s has a price" % CampaignCmds.wing_type_key(wtype), cost > 0)
+		priced += 1
+	eq("prices: every airframe but the shuttle is priced",
+		priced, WingData.WingType.values().size() - 1)
+	ok("prices: RECON is in the shop", CampaignCmds.wing_cost(FED, WT_RECON) > 0)
+	ok("prices: the shop list is faction-filtered",
+		CampaignCmds.shop_wing_types(CAT).size()
+			< CampaignCmds.shop_wing_types(FED).size())

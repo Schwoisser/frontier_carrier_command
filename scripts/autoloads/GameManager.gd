@@ -37,6 +37,9 @@ var faction: int = 0
 const PlayerStateScript = preload("res://scripts/net/PlayerState.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
 const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
+# Shared BFS over SectorData.adjacent_indices (docs/conventions.md § Naming:
+# preload rather than the bare global name).
+const SGraph = preload("res://scripts/data/SectorGraph.gd")
 
 var local_peer_id: int = 0
 var players: Dictionary = {}   # peer_id (int) -> PlayerState
@@ -226,6 +229,57 @@ func pull_state_to_local(pid: int = local_peer_id) -> void:
 # empty, in which case callers fall back to the flat fields).
 func commanders() -> Array:
 	return players.values()
+
+
+# Display-ready snapshot of the commander registry — the canonical reader for
+# every map / panel / HUD that draws "who is where". Replaces the two verbatim
+# `_read_commanders` + `_cmd_field` copies in StrategicOverlay and
+# WarMapDisplay. Each entry:
+#
+#   {sector, side, is_bot, is_local, name, designation, faction}
+#
+# One superset shape, not a per-caller projection: a consumer that needs only
+# four of the keys ignores the rest, and there is no flags argument to get wrong.
+#
+# READ-ONLY, NON-MINTING. It walks `players.values()` and never calls `player()`.
+# `player()` lazily inserts, and this registry's insertion order is a sim input
+# (commanders_in_sector -> StrategicConductor._spec_for -> carrier spawn order ->
+# unit ids), so a render pass that mints would give two clients two different
+# registries — and a hidden overlay, which never draws, a third. See
+# player_or_null's note and TestCampaignCommands' "no registry entry minted".
+#
+# SORTED by (commander_id, peer_id) — the same total order commanders_in_sector
+# uses. Nothing in the sim reads this, so the order is not a correctness
+# requirement; it is here so the panel row order and WarMapDisplay's
+# co-located-commander fan-out are the same on every client and stable across
+# frames, instead of following Dictionary insertion order.
+#
+# Returns [] when the registry is empty (a legacy new_campaign single-player
+# boot never fills it); callers already treat an empty list as "draw nothing".
+func commander_views() -> Array:
+	var roster: Array = []
+	for ps in players.values():
+		if ps != null:
+			roster.append(ps)
+	# Sort the PlayerStates, then project — peer_id breaks a commander_id tie so
+	# the order never falls through to sort_custom's unstable introsort (which
+	# would order by Dictionary insertion, i.e. per client).
+	roster.sort_custom(func(a, b):
+		if int(a.commander_id) != int(b.commander_id):
+			return int(a.commander_id) < int(b.commander_id)
+		return int(a.peer_id) < int(b.peer_id))
+	var out: Array = []
+	for ps: PlayerState in roster:
+		out.append({
+			"sector": ps.current_sector_idx,
+			"side": ps.side,
+			"is_bot": ps.is_bot,
+			"is_local": ps.peer_id == local_peer_id,
+			"name": ps.display_name,
+			"designation": ps.designated_mission_type,
+			"faction": ps.faction,
+		})
+	return out
 
 
 # Commanders currently occupying a given strategic sector.
@@ -418,21 +472,14 @@ func _pick_commander_start_sector(side: int, anchor: int, rank: int,
 	var want_control: int = (SectorData.SectorControl.FRIENDLY if side == 0
 			else SectorData.SectorControl.ENEMY)
 	# Gather same-side sectors within 2 hops of the anchor (BFS depth 2).
+	# SGraph.distances is the same FIFO level-by-level walk the hand-rolled
+	# frontier expansion was, so its Dictionary insertion order — and therefore
+	# `candidates` order, which the SimRandom tiebreak below walks — is
+	# unchanged. The anchor itself is distance 0 and excluded.
 	var candidates: Array = []
-	var visited := {anchor: true}
-	var frontier: Array = [anchor]
-	for _depth in 2:
-		var next_frontier: Array = []
-		for idx: int in frontier:
-			var s: SectorData = sectors[idx]
-			for nb: int in s.adjacent_indices:
-				if visited.has(nb):
-					continue
-				visited[nb] = true
-				next_frontier.append(nb)
-				if int(sectors[nb].control) == want_control:
-					candidates.append(nb)
-		frontier = next_frontier
+	for nb: int in SGraph.distances(sectors, [anchor], 2):
+		if nb != anchor and int(sectors[nb].control) == want_control:
+			candidates.append(nb)
 	if candidates.is_empty():
 		return anchor
 	# Highest strategic_value wins; SimRandom tiebreak keyed on (seed, pid).

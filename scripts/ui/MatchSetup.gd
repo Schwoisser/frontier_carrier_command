@@ -285,9 +285,9 @@ func _on_start() -> void:
 # ── Seat array ─────────────────────────────────────────────────────────────────
 # Build the shared seat array: one local human friendly commander (peer_id 0),
 # then friendly bots, then enemy bots. Bot ids use the reserved virtual range so
-# the shape matches the MP lobby's _finalize_seats output.
+# the shape matches MatchBoot.build_seats' output.
 #
-# Factions follow the lobby's rule (NetManager.side_factions_of): friendly bots
+# Factions follow the lobby's rule (MatchBoot.side_factions_of): friendly bots
 # fly the human's faction; the human-less enemy side flies `enemy_choice`, or on
 # Factions.RANDOM a pick from `seed_val` that is never the player's faction.
 # Static on its inputs so tests can build seats without the screen.

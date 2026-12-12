@@ -460,6 +460,40 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 	c.mark("UIChrome.draw_kv_band")
 	UIChrome.draw_kv_band(c, 20, 20, 240, "WING STATUS")
 	UIChrome.draw_kv_band(c, 20, 40, 240, "", Color(0.95, 0.22, 0.22))
+	# --- Phase 3 chrome helpers. Each is the canonical form of a motif that was
+	# duplicated across 2-6 screens; the parameters exist so the odd-one-out
+	# call sites can keep their exact look during migration, so exercise both
+	# the default and an overridden path where one exists.
+	c.mark("UIChrome.draw_header_band")
+	UIChrome.draw_header_band(c, font, 20, 20, 240, "FLEET")
+	UIChrome.draw_header_band(c, font, 20, 50, 240, "", UIChrome.C_DIM, 24.0, 10, 8.0, 5.0, 2.0)
+	c.mark("UIChrome.draw_dashed_line")
+	UIChrome.draw_dashed_line(c, Vector2(10, 10), Vector2(200, 90), UIChrome.C_DIM)
+	UIChrome.draw_dashed_line(c, Vector2(10, 10), Vector2(10, 10), UIChrome.C_DIM, 1.0, 6.0, 4.0, 0.5)
+	c.mark("UIChrome.draw_dashed_rect")
+	UIChrome.draw_dashed_rect(c, Rect2(10, 10, 120, 60), UIChrome.C_DIM)
+	UIChrome.draw_dashed_rect(c, Rect2(10, 10, 0, 0), UIChrome.C_DIM)
+	c.mark("UIChrome.draw_dashed_ring")
+	UIChrome.draw_dashed_ring(c, Vector2(120, 120), 40.0, UIChrome.C_DIM)
+	UIChrome.draw_dashed_ring(c, Vector2(120, 120), 0.0, UIChrome.C_DIM, 1.0, 2.0, 8.0)
+	c.mark("UIChrome.draw_pill")
+	UIChrome.draw_pill(c, font, Rect2(20, 20, 70, 16), "LARGE", UIChrome.C_ACCENT)
+	UIChrome.draw_pill(c, font, Rect2(20, 40, 70, 16), "", UIChrome.C_WARN, 0.14)
+	c.mark("UIChrome.draw_pill_right")
+	UIChrome.draw_pill_right(c, font, 300.0, 40.0, "MEDIUM", UIChrome.C_WARN)
+	UIChrome.draw_pill_right(c, font, 300.0, 60.0, "", UIChrome.C_DIM, 0.0)
+	c.mark("UIChrome.draw_button")
+	for st in [UIChrome.BtnState.IDLE, UIChrome.BtnState.HOVER, UIChrome.BtnState.DISABLED]:
+		UIChrome.draw_button(c, font, Rect2(20, 80, 160, 34), "LAUNCH", st)
+	UIChrome.draw_button(c, font, Rect2(20, 120, 160, 34), "JUMP",
+		UIChrome.BtnState.IDLE, UIChrome.C_WARN, "[J]")
+	c.mark("UIChrome.draw_corner_reticles")
+	UIChrome.draw_corner_reticles(c, Rect2(20, 20, 200, 100), UIChrome.C_ACCENT)
+	UIChrome.draw_corner_reticles(c, Rect2(20, 20, 4, 4), UIChrome.C_ACCENT, 12.0, 2.0)
+	c.mark("UIChrome.draw_zebra_row")
+	for row in 3:
+		UIChrome.draw_zebra_row(c, Rect2(20, 20 + row * 22, 240, 22), row)
+		UIChrome.draw_zebra_row(c, Rect2(300, 20 + row * 22, 240, 22), row, false)
 	c.mark("UIChrome.draw_stat_line")
 	UIChrome.draw_stat_line(c, font, 20, 60, 240, "hull", "87%")
 	UIChrome.draw_stat_line(c, font, 20, 76, 240, "", "", Color(0.92, 0.82, 0.12))

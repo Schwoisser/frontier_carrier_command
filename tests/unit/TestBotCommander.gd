@@ -9,6 +9,7 @@ const BotCommanderScript = preload("res://scripts/net/BotCommander.gd")
 const MissionGeneratorScript = preload("res://scripts/autoloads/MissionGenerator.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
+const SGraph = preload("res://scripts/data/SectorGraph.gd")
 
 
 func _init() -> void:
@@ -24,6 +25,7 @@ func run() -> void:
 	_test_shop_respects_budget_and_capacity()
 	_test_shop_class_gate()
 	_test_shop_deterministic()
+	_test_routing_sentinel_direction()
 
 
 # Stub commander matching the M0 PlayerState shape BotCommander touches.
@@ -251,3 +253,52 @@ func _test_shop_deterministic() -> void:
 		for w: WingData in a.wings: pa.append(w.pilot.callsign if w.pilot else "")
 		for w: WingData in b.wings: pb.append(w.pilot.callsign if w.pilot else "")
 		eq("%s same pilots" % Factions.tag(fac), str(pa), str(pb))
+
+
+# Routing now runs on the shared SectorGraph BFS. The sentinel direction is
+# SIM-VISIBLE: _score subtracts hops * W_DIST, so an unreachable target must
+# come back LARGE (sinks the candidate) and never -1 (which would ADD 12 points
+# and make unreachable targets the bot's first pick).
+func _test_routing_sentinel_direction() -> void:
+	var bot := BotCommanderScript.new()
+	# 0 — 1 — 2,  and an ISLAND(3) with no edges.
+	var sectors: Array = []
+	for _i in 4:
+		var s := SectorData.new()
+		s.control = SectorData.SectorControl.ENEMY
+		sectors.append(s)
+	(sectors[0] as SectorData).adjacent_indices = [1]
+	(sectors[1] as SectorData).adjacent_indices = [0, 2]
+	(sectors[2] as SectorData).adjacent_indices = [1]
+	(sectors[3] as SectorData).adjacent_indices = []
+
+	eq("hops to self", bot._hops_to(sectors, 0, 0), 0)
+	eq("hops one away", bot._hops_to(sectors, 0, 1), 1)
+	eq("hops two away", bot._hops_to(sectors, 0, 2), 2)
+	eq("island is UNREACHABLE", bot._hops_to(sectors, 0, 3), SGraph.UNREACHABLE)
+	eq("out of range is UNREACHABLE", bot._hops_to(sectors, 0, 99), SGraph.UNREACHABLE)
+	ok("UNREACHABLE is large and positive, so it sorts last",
+		SGraph.UNREACHABLE > 0 and SGraph.UNREACHABLE > sectors.size())
+
+	# A precomputed prev map (decide() shares one across every candidate) must
+	# answer identically to the on-demand path.
+	var prev: Dictionary = SGraph.prev_map(sectors, 0)
+	eq("shared prev map matches", bot._hops_to(sectors, 0, 2, prev), bot._hops_to(sectors, 0, 2))
+
+	# Reachable-vs-unreachable must order the way the score expects.
+	var reach := bot._score(_mission(MissionData.MissionType.RECON, 1), bot._hops_to(sectors, 0, 2))
+	var island := bot._score(_mission(MissionData.MissionType.RECON, 1), bot._hops_to(sectors, 0, 3))
+	ok("an unreachable candidate scores below a reachable one", island < reach)
+
+	# Routes: excludes the source, ends at the target, empty when unreachable.
+	eq("route 0->2", str(bot._plan_route(sectors, 0, 2)), str([1, 2]))
+	eq("route to self is empty", str(bot._plan_route(sectors, 0, 0)), str([]))
+	eq("route to island is empty", str(bot._plan_route(sectors, 0, 3)), str([]))
+	eq("route out of range is empty", str(bot._plan_route(sectors, 0, 99)), str([]))
+
+
+func _mission(mtype: int, difficulty: int) -> MissionData:
+	var m := MissionData.new()
+	m.mission_type = mtype
+	m.difficulty = difficulty
+	return m

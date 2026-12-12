@@ -13,6 +13,7 @@ func run() -> void:
 	_test_resupply()
 	_test_add_score()
 	_test_apply_wing_result()
+	_test_commander_views()
 
 
 func _make_gm() -> Node:
@@ -142,4 +143,52 @@ func _test_apply_wing_result() -> void:
 	# Pilot KIA — pilot reference cleared
 	gm.apply_wing_result(0, 0, true, false, 0, 0)
 	ok("pilot KIA clears pilot reference", (gm.wings[0] as WingData).pilot == null)
+	gm.free()
+
+
+# commander_views() is the canonical display reader for the commander registry
+# (it replaces the copy-pasted _read_commanders in StrategicOverlay and
+# WarMapDisplay). Two properties matter and neither is obvious from the code:
+# it must NOT mint registry entries (insertion order is a sim input), and its
+# order must be stable across clients rather than Dictionary insertion order.
+func _test_commander_views() -> void:
+	var gm: Node = _make_gm()
+	gm.local_peer_id = 7
+
+	# Insert out of commander_id order so insertion order != sorted order.
+	for spec in [[9, 2, 1, true, "BRAVO"], [7, 0, 0, false, "ALPHA"]]:
+		var ps := PlayerState.new()
+		ps.peer_id = int(spec[0])
+		ps.commander_id = int(spec[1])
+		ps.side = int(spec[2])
+		ps.is_bot = bool(spec[3])
+		ps.display_name = String(spec[4])
+		ps.current_sector_idx = ps.commander_id + 3
+		ps.faction = 1
+		ps.designated_mission_type = 4
+		gm.players[ps.peer_id] = ps
+
+	var before: int = gm.players.size()
+	var views: Array = gm.commander_views()
+	eq("one view per registered commander", views.size(), 2)
+	eq("read is non-minting", gm.players.size(), before)
+
+	# Sorted by commander_id, NOT by Dictionary insertion order.
+	eq("sorted by commander_id", String((views[0] as Dictionary)["name"]), "ALPHA")
+	var v: Dictionary = views[0]
+	eq("sector projected", int(v["sector"]), 3)
+	eq("side projected", int(v["side"]), 0)
+	ok("is_bot projected", not bool(v["is_bot"]))
+	ok("local commander flagged", bool(v["is_local"]))
+	eq("faction projected", int(v["faction"]), 1)
+	eq("designation projected", int(v["designation"]), 4)
+	ok("remote commander not flagged local", not bool((views[1] as Dictionary)["is_local"]))
+
+	# An unknown peer must not appear just because something asked about it.
+	ok("player_or_null does not mint", gm.player_or_null(4242) == null)
+	eq("registry still untouched", gm.players.size(), before)
+
+	# Empty registry -> empty list (callers draw nothing); still no minting.
+	gm.players = {}
+	eq("empty registry yields no views", (gm.commander_views() as Array).size(), 0)
 	gm.free()

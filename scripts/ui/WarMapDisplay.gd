@@ -4,6 +4,7 @@ extends Node2D
 signal sector_selected(idx: int)
 
 # Source map dimensions (from SectorMapGenerator)
+const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
 const SRC_W := 1800.0
 const SRC_H := 1200.0
 
@@ -393,26 +394,13 @@ func _draw_active_route(sectors: Array) -> void:
 	if root_idx == -1 or root_idx == selected_idx:
 		return
 
-	# BFS — record predecessor map
-	var prev: Dictionary = {root_idx: -1}
-	var queue: Array[int] = [root_idx]
-	while queue.size() > 0:
-		var cur: int = queue.pop_front()
-		if cur == selected_idx:
-			break
-		for nb in sectors[cur].adjacent_indices:
-			if not prev.has(nb):
-				prev[nb] = cur
-				queue.append(nb)
+	# Shared BFS: unreachable is ABSENCE from the map, never a sentinel that
+	# could leak into a comparison.
+	var prev: Dictionary = SectorGraph.prev_map(sectors, root_idx)
 	if not prev.has(selected_idx):
 		return
-
-	# Reconstruct path
-	var path: Array[int] = []
-	var node: int = selected_idx
-	while node != -1:
-		path.push_front(node)
-		node = prev[node]
+	var path: Array = SectorGraph.path_via_prev(prev, root_idx, selected_idx)
+	path.push_front(root_idx)   # the draw loop wants the root included
 
 	# Draw thicker accent-green dashed segments along the route
 	var route_col := Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b,
@@ -501,7 +489,7 @@ func _draw_formation_arrow(a: Vector2, b: Vector2, col: Color, size_class: int) 
 # glyph, and the local human's marker pulses + gets a bright ring. Co-located
 # commanders fan out around the hex so a joint battle reads as a cluster.
 func _draw_commanders(sectors: Array) -> void:
-	var commanders: Array = _read_commanders()
+	var commanders: Array = GameManager.commander_views()
 	if commanders.is_empty():
 		return
 	# Group by sector so co-located commanders fan out instead of stacking.
@@ -559,39 +547,6 @@ func _draw_commander_marker(pos: Vector2, c: Dictionary) -> void:
 		var pulse: float = 0.55 + abs(sin(_pulse)) * 0.45
 		draw_arc(pos, r + 4.0, 0.0, TAU, 18,
 			Color(C_SELECTED.r, C_SELECTED.g, C_SELECTED.b, pulse), 1.4)
-
-
-# Read the commander roster defensively. When the M0 commander registry is live
-# (GameManager.commanders()), use it; otherwise synthesize a single local human
-# commander from the flat GameManager fields so the map still reads correctly in
-# the single-commander campaign. Each entry: {sector, side, is_bot, is_local}.
-func _read_commanders() -> Array:
-	if GameManager.has_method("commanders"):
-		var raw: Array = GameManager.commanders()
-		var out: Array = []
-		for ps in raw:
-			out.append({
-				"sector": _cmd_field(ps, "current_sector_idx", -1),
-				"side": _cmd_field(ps, "side", 0),
-				"is_bot": _cmd_field(ps, "is_bot", false),
-				"is_local": int(_cmd_field(ps, "peer_id", -1)) == GameManager.local_peer_id,
-			})
-		return out
-	# Fallback — single local human commander mirrored from the flat fields.
-	return [{
-		"sector": GameManager.current_sector_idx,
-		"side": 0,
-		"is_bot": false,
-		"is_local": true,
-	}]
-
-
-# Read a property off a PlayerState-like object, tolerating absent fields (the
-# pre-M0 PlayerState has no side/current_sector_idx/is_bot).
-func _cmd_field(ps: Object, field: String, fallback: Variant) -> Variant:
-	if ps != null and field in ps:
-		return ps.get(field)
-	return fallback
 
 
 # Bottom-left legend chrome box — C_PANEL fill, header-band title, control

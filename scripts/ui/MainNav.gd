@@ -12,8 +12,8 @@ extends RefCounted
 #   Can't use get_node() with absolute paths from outside the active scene tree
 # the moment the caller is detached — teardown, or a headless run that never
 # mounts Main at all. `get_node_or_null()` returns null instead of throwing in
-# exactly that case, which is the shape `NetManager._enter_tactical` already
-# uses.
+# exactly that case, which is the shape `NetManager` used before match boot and
+# scene navigation were split apart.
 
 # Swap the main scene to `state`. Returns false (and does nothing) when there is
 # no live `Main` — a caller that needs to know can branch on it.

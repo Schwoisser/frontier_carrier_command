@@ -25,6 +25,7 @@ func run() -> void:
 	_test_setup_seats_carry_factions()
 	_test_setup_random_enemy_faction()
 	_test_seats_without_faction_are_federation()
+	_test_seat_builders_agree_where_they_overlap()
 	WarStateManager.side_factions = [Factions.DEFAULT, Factions.DEFAULT]
 
 
@@ -212,3 +213,67 @@ func _test_seats_without_faction_are_federation() -> void:
 	eq("seats without a faction key: both sides Federation",
 		WarStateManager.side_factions, [Factions.DEFAULT, Factions.DEFAULT])
 	gm.free()
+
+
+# ── The two seat builders (pins RefactorPlan 5.5) ───────────────────────────
+#
+# There are two build_seats: MatchSetup's (single-player setup screen) and
+# MatchBoot's, re-exported as NetManager.build_seats (the MP lobby). Unifying
+# them is a later step; this characterizes TODAY'S behaviour so the unification
+# has something to be checked against. Both mint bot ids the SAME way —
+# BOT_PEER_BASE + a running index that starts at 0 and numbers side 0 before
+# side 1 — and for the case both can express they produce byte-identical seats.
+# Everything that differs is listed below; nothing else does.
+func _test_seat_builders_agree_where_they_overlap() -> void:
+	var cat: int = Factions.Id.CAVE_CATS
+	var lyc: int = Factions.Id.LYCEUM
+	var base: int = NetManager.BOT_PEER_BASE
+	# The overlapping case: exactly one human, on side 0, equal bot fill per side.
+	var roster: Array = [{"peer_id": 0, "team": 0, "name": "COMMANDER", "faction": cat}]
+	var lobby: Array = NetManager.build_seats(roster, "4v4", 2, SEED, lyc)
+	var setup: Array = MatchSetup.build_seats(2, 2, cat, lyc, SEED)
+	eq("1 human + 2 bots a side: both builders agree exactly", setup, lobby)
+	eq("bot ids are BOT_PEER_BASE + running index, side 0 numbered first",
+		[int(lobby[1]["peer_id"]), int(lobby[2]["peer_id"]),
+			int(lobby[3]["peer_id"]), int(lobby[4]["peer_id"])],
+		[base, base + 1, base + 2, base + 3])
+	eq("...and the sides follow that index", [int(lobby[1]["side"]),
+		int(lobby[2]["side"]), int(lobby[3]["side"]), int(lobby[4]["side"])],
+		[0, 0, 1, 1])
+
+	# Divergence 1 — the human seats. The lobby seats EVERY roster entry under
+	# its real ENet peer id and lobby name; the setup screen always seats exactly
+	# one local human, as peer 0 / "COMMANDER".
+	var two_humans: Array = NetManager.build_seats([
+		{"peer_id": 1, "team": 0, "name": "HOST", "faction": cat},
+		{"peer_id": 2, "team": 1, "name": "JOINER", "faction": lyc}], "2v2", 1, SEED)
+	eq("lobby: a human seat keeps its peer id", int(two_humans[0]["peer_id"]), 1)
+	eq("lobby: ...and its lobby name", String(two_humans[1]["name"]), "JOINER")
+	eq("setup screen: the local human is always peer 0", int(setup[0]["peer_id"]), 0)
+	eq("setup screen: ...named COMMANDER", String(setup[0]["name"]), "COMMANDER")
+
+	# Divergence 2 — the fill cap. The lobby trims each side's bot fill to the
+	# mode's per-side capacity minus its humans; the setup screen seats the
+	# counts it is given.
+	var tight: Array = NetManager.build_seats(roster, "1v1", 3, SEED, lyc)
+	eq("lobby 1v1: 3 bots asked, the mode seats 1", tight.size(), 2)
+	eq("lobby 1v1: the one bot fills the human-less side", int(tight[1]["side"]), 1)
+	eq("setup screen: 3 bots a side are seated as asked",
+		MatchSetup.build_seats(3, 3, cat, lyc, SEED).size(), 7)
+
+	# Divergence 3 — coop. The lobby's coop skips side 0's fill entirely (the
+	# bots ARE the enemy), so bot index 0 lands on side 1; the setup screen has
+	# no coop mode and always numbers friendly bots first.
+	var coop: Array = NetManager.build_seats(roster, "coop", 2, SEED, lyc)
+	eq("lobby coop: humans + enemy bots only", coop.size(), 3)
+	eq("lobby coop: bot index 0 sits on side 1", int(coop[1]["peer_id"]), base)
+	eq("lobby coop: ...on side 1", int(coop[1]["side"]), 1)
+
+	# Divergence 4 — the faction inputs. Same RULE (a side takes its first
+	# human's faction, a human-less side takes the choice / a seeded pick), but
+	# the lobby reads it off the roster while the setup screen is handed the two
+	# picks directly. Same answer for the same match.
+	eq("both resolve the human-less side the same way on RANDOM",
+		[int(MatchSetup.build_seats(0, 1, cat, Factions.RANDOM, SEED)[1]["faction"])],
+		[int(NetManager.build_seats(roster, "4v4", 1, SEED,
+			Factions.RANDOM)[2]["faction"])])

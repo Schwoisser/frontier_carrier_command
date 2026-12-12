@@ -1844,8 +1844,12 @@ func _draw_armory(font: Font) -> void:
 		_armory_wing_idx >= 0 and _armory_wing_idx < GameManager.wings.size()
 		and (GameManager.wings[_armory_wing_idx] as WingData).is_capital()
 	)
-	var picks_left := _armory_snapshot_picks - maxi(0,
-		_armory_pending_perks.size() - _armory_snapshot_perks.size())
+	# Set difference, not list growth — the same helper armory_apply bills with.
+	# Growth arithmetic let a rank-4 pilot with one pick swap BOTH perks (size
+	# unchanged, so it looked free) and the command then rejected the payload,
+	# making the edit vanish silently on APPLY.
+	var picks_left := _armory_snapshot_picks \
+		- CampaignCmds.perk_picks_used(pilot, _armory_pending_perks)
 	var slots_total: int = pilot.perk_slots() if pilot else 0
 
 	var strip_left_x := 24.0
@@ -2172,10 +2176,12 @@ func _handle_armory_click(p: Vector2) -> void:
 		if equipped:
 			_armory_pending_perks.erase(perk_id)
 		elif rank_ok:
-			var picks_used := maxi(0,
-				_armory_pending_perks.size() - _armory_snapshot_perks.size())
+			var picks_used := CampaignCmds.perk_picks_used(
+				pilot, _armory_pending_perks)
 			var picks_left := _armory_snapshot_picks - picks_used
-			if picks_left > 0 \
+			# Re-adding a perk the pilot already holds is free (the command
+			# bills on set difference), so it must not be blocked at 0 picks.
+			if (_armory_snapshot_perks.has(perk_id) or picks_left > 0) \
 					and _armory_pending_perks.size() < pilot.perk_slots():
 				_armory_pending_perks.append(perk_id)
 		queue_redraw()

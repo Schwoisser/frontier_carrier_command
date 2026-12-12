@@ -12,6 +12,7 @@ const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
 const MainNav = preload("res://scripts/ui/MainNav.gd")
+const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
 # Seconds a missile / torpedo / bolt shows a launch flash at its muzzle.
 const PROJ_MUZZLE_TIME: float = 0.08
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
@@ -13672,32 +13673,11 @@ func _setup_jump_points() -> void:
 # travel-JP objective highlight so the JP leading toward the designated mission
 # reads as the route. BFS over WarStateManager.sectors[].adjacent_indices.
 func _next_hop_toward(target: int) -> int:
-	var sectors: Array = WarStateManager.sectors
-	var root := _current_sector_idx
-	if root < 0 or root >= sectors.size() or target < 0 or target >= sectors.size():
-		return -1
-	if root == target:
-		return target
-	# BFS recording predecessors, then walk back to the first hop off `root`.
-	var prev: Dictionary = {root: -1}
-	var queue: Array[int] = [root]
-	var found := false
-	while queue.size() > 0:
-		var cur: int = queue.pop_front()
-		if cur == target:
-			found = true
-			break
-		for nb in sectors[cur].adjacent_indices:
-			if not prev.has(nb):
-				prev[nb] = cur
-				queue.append(nb)
-	if not found and not prev.has(target):
-		return -1
-	# Walk predecessors back from target until the node whose pred is root.
-	var node: int = target
-	while int(prev.get(node, -1)) != root and int(prev.get(node, -1)) != -1:
-		node = int(prev[node])
-	return node
+	# -1 is this caller's "no route" value; SectorGraph takes it explicitly so
+	# the convention sits next to the comparison that consumes it, rather than
+	# being a magic number baked into the search.
+	return SectorGraph.next_hop(WarStateManager.sectors, _current_sector_idx,
+		target, -1)
 
 
 func _setup_travel_jps() -> void:

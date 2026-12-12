@@ -23,6 +23,7 @@ signal designated(mission: MissionData)   # DESIGNATE pressed with a valid pick
 signal dismissed()                          # CLOSE / Esc — host just closes
 signal quit_to_menu()                       # SAVE & MENU — persist, then exit to MainMenu
 
+const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const UIChrome     = preload("res://scripts/ui/UIChrome.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
@@ -374,7 +375,7 @@ func _draw_fleet_movements(y: float, font: Font) -> float:
 		var to_name := _sector_name(int(f["to"]))
 		var side: int = int(f.get("side", 0))
 		var sc: int = int(f.get("size_class", 1))
-		var label: String = str(f.get("size_label", "SMALL"))
+		var label: String = _move_size_label(sc)
 		var side_col: Color = C_ACCENT if side == 0 else C_DANGER
 		# Route text — "FROM → TO", side-tinted, truncated to leave room for the pill.
 		var route := "%s -> %s" % [from_name, to_name]
@@ -384,6 +385,17 @@ func _draw_fleet_movements(y: float, font: Font) -> float:
 		_draw_pill(font, px + pw - 12.0, ry - 4.0, label, _move_size_col(sc, side_col))
 		ry += row_h
 	return y + panel_h + 6.0
+
+
+# SMALL / MEDIUM / LARGE wording for a 1-3 size_class. Pairs with
+# _move_size_col — both map the sim's numeric size class to presentation, which
+# is why the wording lives here and not on WarStateManager (a sim autoload has
+# no business returning UI strings, let alone stamping them into sim data).
+func _move_size_label(size_class: int) -> String:
+	match size_class:
+		3: return "LARGE"
+		2: return "MEDIUM"
+	return "SMALL"
 
 
 # Size-class pill colour: dim the side colour for SMALL, full for LARGE so the
@@ -425,7 +437,7 @@ func _draw_side_factions(font: Font, right_x: float, base_y: float) -> void:
 # BATTLE badge. Reads the M0 commander registry when present; otherwise falls
 # back to the single local human commander.
 func _draw_commanders_panel(y: float, font: Font) -> float:
-	var commanders: Array = _read_commanders()
+	var commanders: Array = GameManager.commander_views()
 	if commanders.is_empty():
 		return y
 	var px := PANEL_X - 4
@@ -472,42 +484,6 @@ func _draw_commanders_panel(y: float, font: Font) -> float:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
 		ry += row_h
 	return y + panel_h + 6.0
-
-
-# Defensive commander reader — mirrors WarMapDisplay._read_commanders. Uses the
-# M0 registry (GameManager.commanders()) when available, else synthesizes the
-# single local human commander from the flat fields. Each entry:
-# {sector, side, is_bot, is_local, name, designation, faction}.
-func _read_commanders() -> Array:
-	if GameManager.has_method("commanders"):
-		var raw: Array = GameManager.commanders()
-		var out: Array = []
-		for ps in raw:
-			out.append({
-				"sector": _cmd_field(ps, "current_sector_idx", -1),
-				"side": _cmd_field(ps, "side", 0),
-				"is_bot": _cmd_field(ps, "is_bot", false),
-				"is_local": int(_cmd_field(ps, "peer_id", -1)) == GameManager.local_peer_id,
-				"name": str(_cmd_field(ps, "display_name", "")),
-				"designation": int(_cmd_field(ps, "designated_mission_type", 0)),
-				"faction": int(_cmd_field(ps, "faction", Factions.DEFAULT)),
-			})
-		return out
-	return [{
-		"sector": GameManager.current_sector_idx,
-		"side": 0,
-		"is_bot": false,
-		"is_local": true,
-		"name": "CMDR",
-		"designation": GameManager.designated_mission_type,
-		"faction": GameManager.faction,
-	}]
-
-
-func _cmd_field(ps: Object, field: String, fallback: Variant) -> Variant:
-	if ps != null and field in ps:
-		return ps.get(field)
-	return fallback
 
 
 func _draw_sector_intel(y: float, font: Font) -> float:
@@ -762,23 +738,9 @@ func _on_designate() -> void:
 # BFS hop count from the carrier's current sector to a target. Returns -1 when
 # unreachable / unknown. Mirrors WarMapDisplay's route BFS for the card readout.
 func _hops_to(target_idx: int) -> int:
-	var sectors: Array = WarStateManager.sectors
-	var root := GameManager.current_sector_idx
-	if root < 0 or root >= sectors.size() or target_idx < 0 or target_idx >= sectors.size():
-		return -1
-	if root == target_idx:
-		return 0
-	var dist: Dictionary = {root: 0}
-	var queue: Array[int] = [root]
-	while queue.size() > 0:
-		var cur: int = queue.pop_front()
-		for nb in sectors[cur].adjacent_indices:
-			if not dist.has(nb):
-				dist[nb] = int(dist[cur]) + 1
-				if nb == target_idx:
-					return int(dist[nb])
-				queue.append(nb)
-	return -1
+	# -1 means "no route" here — the caller tests `hops >= 0`.
+	return SectorGraph.hops(WarStateManager.sectors,
+		GameManager.current_sector_idx, target_idx, -1)
 
 
 func _sector_name(idx: int) -> String:

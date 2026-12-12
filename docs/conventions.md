@@ -23,6 +23,11 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 - **`abs(sin(...))` returns `Variant` — wrap with `float(...)` only when the receiving slot is strictly-typed `float` and the compiler complains.**
   Why: the unsuffixed `abs()` widens its return to `Variant`, but the implicit Variant→float coercion works in untyped sites and most function arguments. Don't preemptively wrap every site; reach for `absf(...)` instead if you want a typed result up front.
 
+## Reflection on scripts
+
+- **A `const X = preload(...)` resolves to the CLASS, not to a `Script` object — call non-static `Script` methods through a `Script`-typed local.**
+  Why: `X.get_script_method_list()` / `X.get_script_constant_map()` are parse errors ("Cannot call non-static function ... on the class ... directly. Make an instance instead."), and a parse error in a test file aborts the whole `TestRunner` at suite construction, so you get zero results rather than one red suite. Assign first: `var sc: Script = X` then `sc.get_script_constant_map()`. This bit three separate suites in one session (`TestAbstractCombat`, `TestTacticalPalette` ×2).
+
 ## Variant Pitfalls
 
 - **`Dictionary.get()` returns `Variant` — always annotate or cast.**

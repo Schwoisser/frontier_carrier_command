@@ -37,6 +37,7 @@ func run() -> void:
 	_test_shop_buy_mod()
 	_test_shop_refit()
 	_test_armory_apply()
+	_test_armory_apply_validates_the_payload()
 	_test_carrier_upgrade()
 	_test_drydock_repair()
 	_test_unknown_peer_is_dropped()
@@ -329,6 +330,89 @@ func _test_armory_apply() -> void:
 		["AVIONICS", "THRUSTERS", "ECM_SUITE"], []), BOT_ALLY))
 	eq("over-slotted mods rejected", w.mods, ["AVIONICS"])
 	_unmount(v)
+
+
+# ARMORY_APPLY carries a payload straight from a client's overlay, so the
+# COMMAND owns every gate the armory screen draws — a payload that never went
+# through LoadoutScreen (a bot, a remote peer, a stale overlay) is rejected on
+# every client alike. And rejected means nothing moved: no points, no ownership
+# row, no spent pick, no half-applied wing.
+func _test_armory_apply_validates_the_payload() -> void:
+	var v := _mount()
+	_fund(5000)
+	var ally: PlayerState = GameManager.player(BOT_ALLY)
+	var pick: Dictionary = _armory_pick(ally.wings)
+	ok("armory gate: the ally has an armory-capable wing", not pick.is_empty())
+	if pick.is_empty():
+		_unmount(v)
+		return
+	var widx: int = int(pick["wing"])
+	var w: WingData = ally.wings[widx]
+	var slot: int = int(pick["slot"])
+	var slot_class: String = String(pick["class"])
+	var classes: Array = CampaignCmds.slot_classes(w)
+	var choices_before: Array = w.weapon_choices.duplicate()
+	var mods_before: Array = w.mods.duplicate()
+
+	# A real variant id of the WRONG class on that hardpoint. It prices at 0
+	# (the lookup misses), so only the slot-class check can stop it.
+	var foreign: String = _foreign_variant_id(slot_class)
+	ok("armory gate: a variant id from another class exists", foreign != "")
+	var bad_choices: Array = []
+	for s in classes.size():
+		bad_choices.append(foreign if s == slot else "")
+	v._apply_command(_as(CommandDataScript.armory_apply(widx, bad_choices, [],
+		w.pilot.perks.duplicate() if w.pilot != null else []), BOT_ALLY))
+	eq("armory gate: a foreign variant id does not equip",
+		w.weapon_choices, choices_before)
+	ok("armory gate: and leaves no ownership row",
+		not CampaignCmds.is_variant_owned(ally, slot_class, foreign))
+	eq("armory gate: ally score untouched", ally.score, 5000)
+
+	# An over-rank perk on the same wing: the pilot's rank gate is the
+	# command's job too, not the screen's.
+	if w.pilot != null:
+		var catalog: Dictionary = CampaignCmds.perk_catalog(w)
+		var over := ""
+		for k in catalog:
+			if int((catalog[k] as Dictionary).get("rank_req", 1)) \
+					> w.pilot.skill_level:
+				over = String(k)
+				break
+		ok("armory gate: the catalog has a perk above the pilot's rank", over != "")
+		w.pilot.perks = []
+		w.pilot.perk_picks_available = 1
+		v._apply_command(_as(CommandDataScript.armory_apply(widx,
+			choices_before, [], [over]), BOT_ALLY))
+		eq("armory gate: an over-rank perk does not equip", w.pilot.perks, [])
+		eq("armory gate: and the pick is not spent",
+			w.pilot.perk_picks_available, 1)
+	eq("armory gate: mods untouched throughout", w.mods, mods_before)
+	eq("armory gate: ally still unbilled", ally.score, 5000)
+
+	# The same edit with a variant that belongs to the slot still goes through.
+	var good_choices: Array = []
+	for s in classes.size():
+		good_choices.append(String(pick["vid"]) if s == slot else "")
+	var cost: int = CampaignCmds.armory_cost(ally, classes, good_choices)
+	v._apply_command(_as(CommandDataScript.armory_apply(widx, good_choices,
+		[], []), BOT_ALLY))
+	eq("armory gate: a legitimate edit still applies",
+		w.weapon_choices, good_choices)
+	eq("armory gate: and is billed exactly once", ally.score, 5000 - cost)
+	_unmount(v)
+
+
+# A non-stock variant id from some class OTHER than `slot_class` — a real id
+# that is nonetheless illegal on a `slot_class` hardpoint.
+func _foreign_variant_id(slot_class: String) -> String:
+	for k in Weapons.WEAPON_VARIANTS:
+		if String(k) == slot_class:
+			continue
+		var variants: Array = Weapons.WEAPON_VARIANTS[k]
+		if variants.size() >= 2:
+			return String((variants[1] as Dictionary)["id"])
+	return ""
 
 
 func _test_carrier_upgrade() -> void:

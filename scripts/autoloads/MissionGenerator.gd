@@ -40,6 +40,10 @@ extends Node
 # ---------------------------------------------------------------------------
 
 const SimRand = preload("res://scripts/net/SimRandom.gd")
+# Shared BFS over SectorData.adjacent_indices. Preloaded rather than named
+# globally (docs/conventions.md § Naming — a brand-new class_name may not be
+# in the global script-class cache on a cold headless boot).
+const SGraph = preload("res://scripts/data/SectorGraph.gd")
 
 const ESCORT_PICK_CHANCE := 0.35
 const RECON_PICK_CHANCE  := 0.30
@@ -275,7 +279,7 @@ func _try_priority_strike(sectors: Array, hq_idx: int, ctx: MissionContext) -> M
 	var dists := _side_dists(sectors, ctx.side)
 	var foe := foe_control(ctx)
 	var best_idx := -1
-	var best_dist := 9999
+	var best_dist := SGraph.UNREACHABLE
 	for i in sectors.size():
 		var s: SectorData = sectors[i]
 		if s.control == foe and _foe_fleet(s, ctx).get("carriers", 0) > 0:
@@ -731,7 +735,7 @@ func _fallback_recon(sectors: Array, _hq_idx: int, ctx: MissionContext) -> Missi
 	var own := own_control(ctx)
 	var best_idx := 0
 	var dists := _side_dists(sectors, ctx.side)
-	var best_dist := 9999
+	var best_dist := SGraph.UNREACHABLE
 	for i in sectors.size():
 		if sectors[i].control != own and dists[i] < best_dist:
 			best_dist = dists[i]
@@ -790,26 +794,16 @@ func _side_dists(sectors: Array, side: int) -> Array[int]:
 
 # Per-sector hop distance from the nearest sector under `side` control. Replaces
 # the friendly-only _bfs_from_friendly; the friendly path passes side=FRIENDLY.
+#
+# The BFS itself lives in SectorGraph. The sentinel is SGraph.UNREACHABLE
+# (9999), NOT -1: every builder below either filters on an exact hop count
+# (`dists[i] != 1`), keeps a running minimum seeded with UNREACHABLE, or sorts
+# ascending — all three need "unreachable" to sort LAST and to never win a
+# minimum. A -1 sentinel would make every unreachable sector the closest one.
 func _bfs_from_side(sectors: Array, side: int) -> Array[int]:
-	var n := sectors.size()
-	var dist: Array[int] = []
-	dist.resize(n)
-	dist.fill(-1)
-	var queue: Array[int] = []
-	for i in n:
-		if sectors[i].control == side:
-			dist[i] = 0
-			queue.append(i)
-	while queue.size() > 0:
-		var cur: int = queue.pop_front()
-		for nb in sectors[cur].adjacent_indices:
-			if dist[nb] == -1:
-				dist[nb] = dist[cur] + 1
-				queue.append(nb)
-	for i in n:
-		if dist[i] == -1:
-			dist[i] = 9999
-	return dist
+	return SGraph.dist_array(
+		sectors, SGraph.sectors_controlled_by(sectors, side),
+		SGraph.UNREACHABLE)
 
 
 # Home anchor for a side — HQ for friendly, enemy origin for enemy. Returns -1

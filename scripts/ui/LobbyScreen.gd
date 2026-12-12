@@ -7,8 +7,14 @@ extends Control
 # selector (1v1 / 2v2 / 4v4 / coop), campaign bot fill, co-op AI difficulty, the
 # faction of a side with no human (host setting), player-name + address + port
 # fields, a live roster list (connected players + team + faction tag), the
-# local player's faction picker with its brief, and READY / START. Wires its controls to the NetManager autoload; on match start
-# NetManager hands off to the tactical view via Main.
+# local player's faction picker with its brief, and READY / START. Wires its
+# controls to the NetManager autoload.
+#
+# THIS SCREEN OWNS THE HANDOFF into the tactical view (RefactorPlan 5.4). The
+# transport announces the match with `match_started`; the swap to TacticalView is
+# done here, because the lobby is the one screen live on the HOST (which started
+# the match itself) and on every CLIENT (which learns about it from the start
+# handshake) when the match begins.
 #
 # This is UI chrome, not the tactical draw layer — plain Control nodes are fine
 # (per the work-package note). The radar palette is loosely mirrored. The node
@@ -292,8 +298,19 @@ func _wire_net() -> void:
 	NetManager.lobby_changed.connect(_refresh)
 	NetManager.match_ended.connect(_refresh)
 	NetManager.peer_dropped.connect(_on_peer_dropped)
-	# match_started transitions the scene from inside NetManager; nothing to do
-	# here beyond letting Main swap to TacticalView.
+	# Connected LAST of the lobby's handlers, and after the LockstepEngine
+	# autoload's: NetManager emits match_started once the world is built, the
+	# engine arms on it, and only then does the scene swap below start.
+	NetManager.match_started.connect(_on_match_started)
+
+
+# Both start paths land here — the host's own start_match() and a client's
+# _begin_match handshake — so neither can end up in a match without its screen.
+# NetManager has already built the match's world and armed the LockstepEngine by
+# now; Main's fade keeps this screen alive until the swap, so leaving the match
+# announcement and the navigation in one frame matches the old ordering exactly.
+func _on_match_started(_seed: int, _players: Array) -> void:
+	MainNav.go_to(self, GameManager.State.TACTICAL)
 
 
 func _on_host() -> void:

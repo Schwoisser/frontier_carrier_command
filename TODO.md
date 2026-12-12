@@ -212,6 +212,20 @@ list CLAUDE.md says it is.
 
 ## Known issues / cleanup
 
+- [ ] **DECIDED 2026-12-12 — mirror a friendly base for side 1.** Closes the last
+      open hazard in `specs/multiplayer-plan.md` §11.9: today an enemy-side human can
+      fly, fight, travel and designate but can never dock, heal, refill, or use
+      SHOP / DRYDOCK, so a side-1 roster can only degrade.
+      Known starting points: `_commander_at_friendly_base` hard-returns false for
+      `side_of(pid) != 0`; `has_friendly_base()` tests `control == FRIENDLY`;
+      `_spawn_friendly_base` spawns one base for side 0. The docking, replenish and
+      base-service paths are already per-commander and pid-keyed
+      (`_docked_at_base`, `_base_service_allowed`), so most plumbing exists.
+      Scope it as a sim change: the base is a spawned unit, so it must appear
+      identically on every client and its position must come from synchronized
+      state, not from `_local_team`. The golden determinism fixture will catch a
+      mistake here.
+
 - [ ] **Four `PilotData` skill-bonus functions have no production callers:**
       `accuracy_bonus()`, `evasion_bonus()`, `formation_bonus()`,
       `ammo_efficiency()` — referenced only by `TestPilotData`. This is unwired
@@ -234,6 +248,12 @@ list CLAUDE.md says it is.
       code reader and was deleted as dead; it survives in two explanatory
       comments. Keep it as documentation of the AI seat id, or remove it.
 
+- [ ] **DECIDED 2026-12-12 — raise `SCOUT_SAFE_DIST` above 620.** "Safe" standoff
+      must mean outside every enemy sensor envelope; the frigate picket's 620 now
+      exceeds it. Pick the new value deliberately (the picket is the longest-ranged
+      scout threat, so just clearing it is the floor, not the answer), and update
+      `TestFogOfWar`'s assertion — which currently pins the broken relationship as
+      reality. Original finding:
 - [ ] **`SCOUT_SAFE_DIST` no longer clears enemy sensors.** It is 520, and the enemy
       frigate picket's detect range is now 620 (`ENEMY_STATS["frigate"][4]`), so a
       scout holding "safe" standoff sits inside frigate sensors. The old fog test

@@ -53,6 +53,9 @@ const _CANDIDATE_COUNT := 5
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
 const SimRand = preload("res://scripts/net/SimRandom.gd")
+# Shared BFS over SectorData.adjacent_indices (docs/conventions.md § Naming:
+# preload rather than the bare global name).
+const SGraph = preload("res://scripts/data/SectorGraph.gd")
 
 # ── Purchases (specs/factions.md F4) ─────────────────────────────────────────
 # What a bot wants in its hangar, per faction: wing type → desire weight. A
@@ -136,7 +139,7 @@ func decide(ps, gen = null, war_tick: int = -1, match_seed: int = -1) -> void:
 	# chosen route (it was recomputed per call before; same graph, same result).
 	var prev: Dictionary = {}
 	if from_idx >= 0 and from_idx < sectors.size():
-		prev = _bfs_prev(sectors, from_idx)
+		prev = SGraph.prev_map(sectors, from_idx)
 
 	var best_i := -1
 	var best_score := -INF
@@ -309,70 +312,40 @@ func _score(m: MissionData, hops: int) -> float:
 
 
 # ── Routing (BFS over adjacency) ────────────────────────────────────────────────
+#
+# The traversal lives in SectorGraph; the wrappers below keep this module's
+# own edge-case contract (from == to answers 0 BEFORE the bounds check; an
+# out-of-range pair is unreachable).
+#
+# UNREACHABLE must stay a LARGE POSITIVE number here, not -1. _score subtracts
+# `hops * W_DIST`, so a large value sinks an unreachable candidate to the
+# bottom of the pick; -1 would ADD 12 points and make unreachable targets the
+# bot's FIRST choice. This is synchronized sim state — see CLAUDE.md.
 
 # Hop count from `from_idx` to `to_idx` over the adjacency graph. Returns a
 # large number when unreachable so it sorts last.
-# `prev` is an optional precomputed _bfs_prev(sectors, from_idx); empty = compute.
+# `prev` is an optional precomputed SGraph.prev_map(sectors, from_idx); empty = compute.
 func _hops_to(sectors: Array, from_idx: int, to_idx: int, prev: Dictionary = {}) -> int:
 	if from_idx == to_idx:
 		return 0
 	if from_idx < 0 or from_idx >= sectors.size() or to_idx < 0 or to_idx >= sectors.size():
-		return 9999
+		return SGraph.UNREACHABLE
 	if prev.is_empty():
-		prev = _bfs_prev(sectors, from_idx)
-	if int(prev.get(to_idx, -1)) == -1 and to_idx != from_idx:
-		return 9999
-	# Walk back from target to source counting hops.
-	var n := 0
-	var cur := to_idx
-	while cur != from_idx:
-		var p: int = int(prev.get(cur, -1))
-		if p == -1:
-			return 9999
-		cur = p
-		n += 1
-	return n
+		prev = SGraph.prev_map(sectors, from_idx)
+	return SGraph.hops_via_prev(prev, from_idx, to_idx, SGraph.UNREACHABLE)
 
 
 # Shortest path from `from_idx` to `to_idx` as an ordered list of sector indices
 # (excluding `from_idx`, ending at `to_idx`). Empty when already there or
 # unreachable.
 func _plan_route(sectors: Array, from_idx: int, to_idx: int, prev: Dictionary = {}) -> Array:
-	var out: Array = []
 	if from_idx == to_idx or from_idx < 0 or to_idx < 0:
-		return out
+		return []
 	if from_idx >= sectors.size() or to_idx >= sectors.size():
-		return out
+		return []
 	if prev.is_empty():
-		prev = _bfs_prev(sectors, from_idx)
-	if int(prev.get(to_idx, -1)) == -1:
-		return out
-	# Reconstruct path target → source, then reverse.
-	var rev: Array = []
-	var cur := to_idx
-	while cur != from_idx:
-		rev.append(cur)
-		var p: int = int(prev.get(cur, -1))
-		if p == -1:
-			return []   # broken chain — unreachable
-		cur = p
-	rev.reverse()
-	return rev
-
-
-# BFS predecessor map from `src`. prev[i] = the node we reached i from
-# (prev[src] = src). Deterministic: neighbours are visited in adjacency-list
-# order, which is itself derived from the seeded sector map.
-func _bfs_prev(sectors: Array, src: int) -> Dictionary:
-	var prev: Dictionary = {src: src}
-	var queue: Array[int] = [src]
-	while queue.size() > 0:
-		var cur: int = queue.pop_front()
-		for nb in sectors[cur].adjacent_indices:
-			if not prev.has(nb):
-				prev[nb] = cur
-				queue.append(nb)
-	return prev
+		prev = SGraph.prev_map(sectors, from_idx)
+	return SGraph.path_via_prev(prev, from_idx, to_idx)
 
 
 func _is_adjacent(sectors: Array, a: int, b: int) -> bool:

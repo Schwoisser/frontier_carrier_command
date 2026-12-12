@@ -2,6 +2,7 @@ extends "res://tests/TestBase.gd"
 
 
 const MissionGenScript = preload("res://scripts/autoloads/MissionGenerator.gd")
+const SGraph = preload("res://scripts/data/SectorGraph.gd")
 
 
 func _init() -> void:
@@ -20,6 +21,8 @@ func run() -> void:
 	_test_dispatch_gate_varies()
 	_test_build_recon_uses_foe_fleet()
 	_test_strike_posture_per_campaign()
+	_test_sector_graph_dist_array()
+	_test_unreachable_sorts_last()
 
 
 func _make_gen() -> Node:
@@ -359,4 +362,72 @@ func _test_strike_posture_per_campaign() -> void:
 	ok("strike posture differs across campaign seeds", seen.size() > 1)
 
 	WarStateManager.campaign_seed = saved_seed
+	gen.free()
+
+
+# SectorGraph is the one BFS over SectorData.adjacent_indices. dist_array is the
+# flat form MissionGenerator's builders index by sector; the sentinel is a
+# required argument so no call site can inherit the wrong one silently.
+func _test_sector_graph_dist_array() -> void:
+	# F(0) — C(1) — E(2) — E(3),  plus an ISOLATED E(4) with no edges.
+	var sectors: Array = []
+	for _i in 5:
+		sectors.append(_make_sector(SectorData.SectorControl.ENEMY))
+	(sectors[0] as SectorData).control = SectorData.SectorControl.FRIENDLY
+	(sectors[1] as SectorData).control = SectorData.SectorControl.CONTESTED
+	(sectors[0] as SectorData).adjacent_indices = [1]
+	(sectors[1] as SectorData).adjacent_indices = [0, 2]
+	(sectors[2] as SectorData).adjacent_indices = [1, 3]
+	(sectors[3] as SectorData).adjacent_indices = [2]
+	(sectors[4] as SectorData).adjacent_indices = []
+
+	var d := SGraph.dist_array(sectors, [0], SGraph.UNREACHABLE)
+	eq("dist_array source = 0", d[0], 0)
+	eq("dist_array 1 hop", d[1], 1)
+	eq("dist_array 3 hops", d[3], 3)
+	eq("dist_array isolated = UNREACHABLE", d[4], SGraph.UNREACHABLE)
+	ok("UNREACHABLE sorts after every real hop count", SGraph.UNREACHABLE > d[3])
+
+	# The caller owns the sentinel: the same graph with a -1 convention.
+	var dn := SGraph.dist_array(sectors, [0], -1)
+	eq("caller-chosen sentinel is honoured", dn[4], -1)
+
+	# Reachable-only Dictionary form — "unreachable" is absence, so it cannot
+	# take part in a comparison at all.
+	var dict := SGraph.distances(sectors, [0])
+	ok("distances omits the unreachable sector", not dict.has(4))
+	eq("distances covers the reachable component", dict.size(), 4)
+
+	# Multi-source: every FRIENDLY sector is a source at distance 0.
+	var from_side := SGraph.dist_array(
+		sectors, SGraph.sectors_controlled_by(sectors, SectorData.SectorControl.FRIENDLY),
+		SGraph.UNREACHABLE)
+	eq("side BFS matches the generator helper", str(from_side.slice(0, 4)), str([0, 1, 2, 3]))
+
+	# max_hops bounds the walk (GameManager's start-sector radius query).
+	var near := SGraph.distances(sectors, [0], 2)
+	ok("max_hops stops at the radius", near.has(2) and not near.has(3))
+
+
+# The generator's builders rely on UNREACHABLE sorting LAST. A -1 sentinel would
+# invert every one of them, so pin the direction here rather than in prose.
+func _test_unreachable_sorts_last() -> void:
+	var gen: Node = _make_gen()
+	# F(0) — E(1),  and an unreachable E(2) with no edges at all.
+	var f := _make_sector(SectorData.SectorControl.FRIENDLY)
+	var near := _make_sector(SectorData.SectorControl.ENEMY, false, {"frigates": 1})
+	var island := _make_sector(SectorData.SectorControl.ENEMY, false, {"frigates": 1})
+	f.adjacent_indices = [1]
+	near.adjacent_indices = [0]
+	island.adjacent_indices = []
+	var sectors: Array = [f, near, island]
+
+	var dists: Array[int] = gen._bfs_from_friendly(sectors)
+	eq("reachable enemy is 1 hop", dists[1], 1)
+	ok("island is unreachable, not nearest", dists[2] > dists[1])
+
+	# The ascending sort the RECON top-up uses must put the island LAST.
+	var ordered: Array[int] = [2, 1]
+	ordered.sort_custom(func(a, b): return dists[a] < dists[b])
+	eq("ascending sort puts the unreachable sector last", str(ordered), str([1, 2]))
 	gen.free()

@@ -113,6 +113,8 @@ func _ready() -> void:
 		load("res://tests/unit/TestShipSprites.gd").new(),
 		load("res://tests/unit/TestHudGlyphs.gd").new(),
 		load("res://tests/unit/TestSpaceBackdrop.gd").new(),
+		load("res://tests/unit/TestArmory.gd").new(),
+		load("res://tests/unit/TestTacticalPalette.gd").new(),
 		load("res://tests/unit/TestStaticDraw.gd").new(),
 	]
 

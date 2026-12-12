@@ -18,6 +18,7 @@ func run() -> void:
 	_test_occupied_sector_exempt()
 	_test_eval_flip_defer()
 	_test_reinforcement_side_routing()
+	_test_formations_carry_no_ui_label()
 
 
 func _make_sectors(controls: Array) -> Array:
@@ -319,4 +320,30 @@ func _test_reinforcement_side_routing() -> void:
 	# Out-of-range sector is a safe no-op.
 	wsm.apply_enemy_reinforcement(99, {"frigates": 1})
 	ok("out-of-range reinforcement is a no-op", true)
+	wsm.free()
+
+
+# top_migration_formations hands the UI a numeric size_class and nothing else:
+# this autoload is sim state and must not mint presentation strings (the
+# SMALL/MEDIUM/LARGE wording now lives with the panel that draws it).
+func _test_formations_carry_no_ui_label() -> void:
+	var wsm: Node = load("res://scripts/autoloads/WarStateManager.gd").new()
+	wsm.sectors = _make_sectors([
+		SectorData.SectorControl.FRIENDLY, SectorData.SectorControl.CONTESTED])
+	wsm.migration_events = [
+		{"from": 0, "to": 1, "side": 0, "frigates": 1, "capitals": 0, "size_class": 1},
+		{"from": 1, "to": 0, "side": 1, "frigates": 1, "capitals": 1, "size_class": 3},
+	]
+	var top: Array = wsm.top_migration_formations(6)
+	eq("both formations returned", top.size(), 2)
+	eq("sorted largest-first", int((top[0] as Dictionary)["size_class"]), 3)
+	ok("entries carry the numeric size class", (top[0] as Dictionary).has("size_class"))
+	ok("no UI label stamped into sim data", not (top[0] as Dictionary).has("size_label"))
+	ok("migration_size_label is gone from the sim autoload",
+		not wsm.has_method("migration_size_label"))
+	# Copies, not the live log — mutating the result must not reach the autoload.
+	(top[0] as Dictionary)["size_class"] = 99
+	var again: Array = wsm.top_migration_formations(6)
+	eq("returned entries are copies", int((again[0] as Dictionary)["size_class"]), 3)
+	eq("limit caps the count", (wsm.top_migration_formations(1) as Array).size(), 1)
 	wsm.free()

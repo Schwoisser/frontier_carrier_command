@@ -18,10 +18,16 @@ extends "res://tests/TestBase.gd"
 #   5. Base-service commands re-check the issuer's dock on the sim side.
 #   6. No campaign save is written in a match; the war-tick exemption ignores
 #      the client-local current sector.
+#   7. MatchBoot is the ONE implementation of the match shape (RefactorPlan 5.4):
+#      NetManager's constants and statics delegate to it, team assignment and
+#      seats are deterministic, boot() depends on its local-peer argument only
+#      through the flat mirror, and the transport no longer navigates.
 
 const TacticalScene = preload("res://scenes/TacticalView.tscn")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
+const MatchBoot = preload("res://scripts/net/MatchBoot.gd")
+const Factions = preload("res://scripts/data/Factions.gd")
 
 const SEED: int = 777123
 const HOST_PID := 1
@@ -36,6 +42,9 @@ func _init() -> void:
 
 func run() -> void:
 	_test_build_seats()
+	_test_matchboot_is_the_one_implementation()
+	_test_assign_teams_per_mode()
+	_test_boot_is_deterministic()
 	_test_two_clients_boot_identically()
 	_test_campaign_gates_on()
 	_test_skirmish_gates_off()
@@ -223,6 +232,158 @@ func _test_build_seats() -> void:
 	eq("coop: 2 humans + 2 enemy bots", sc.size(), 4)
 	ok("coop bots are all side 1",
 		int(sc[2]["side"]) == 1 and int(sc[3]["side"]) == 1)
+
+
+# ── MatchBoot seam (RefactorPlan 5.4) ───────────────────────────────────────
+
+# Both humans on side 0: the side with no human is the one whose faction the
+# host's ai_side_faction decides, so this roster is what exercises `ai_choice`.
+func _coop_roster() -> Array:
+	return [
+		{"peer_id": HOST_PID,   "team": 0, "name": "HOST"},
+		{"peer_id": CLIENT_PID, "team": 0, "name": "WINGMAN"},
+	]
+
+
+# NetManager's match-shape surface must be a re-export of MatchBoot, not a
+# second copy that can drift: a drifting seat rule is a desync, and the
+# multi-process harness is the only other thing that would catch it.
+func _test_matchboot_is_the_one_implementation() -> void:
+	eq("MODE_TEAMS re-export", NetManager.MODE_TEAMS, MatchBoot.MODE_TEAMS)
+	eq("MAX_CLIENTS re-export", NetManager.MAX_CLIENTS, MatchBoot.MAX_CLIENTS)
+	eq("TEAM_AI re-export", NetManager.TEAM_AI, MatchBoot.TEAM_AI)
+	eq("MATCH_MAP_SIZE re-export", NetManager.MATCH_MAP_SIZE, MatchBoot.MATCH_MAP_SIZE)
+	eq("BOT_PEER_BASE re-export", NetManager.BOT_PEER_BASE, MatchBoot.BOT_PEER_BASE)
+	eq("match kinds re-export",
+		[NetManager.KIND_CAMPAIGN, NetManager.KIND_SKIRMISH, NetManager.MATCH_KINDS],
+		[MatchBoot.KIND_CAMPAIGN, MatchBoot.KIND_SKIRMISH, MatchBoot.MATCH_KINDS])
+
+	# Seats: same answer through the autoload and direct, and the same answer
+	# twice — the property the whole lockstep boot rests on.
+	for mode: String in ["1v1", "2v2", "4v4", "coop"]:
+		for bots: int in [0, 1, 3]:
+			for ai: int in [Factions.RANDOM, Factions.Id.LITANY]:
+				# ri 0: one human a side. ri 1: both humans on side 0, so side 1
+				# has none and `ai` decides its faction.
+				for ri: int in 2:
+					var roster: Array = _roster() if ri == 0 else _coop_roster()
+					var label := "%s/%d bots/ai %d/roster %d" % [mode, bots, ai, ri]
+					var direct: Array = MatchBoot.build_seats(roster, mode, bots, SEED, ai)
+					eq("%s: NetManager delegates" % label,
+						NetManager.build_seats(roster, mode, bots, SEED, ai), direct)
+					eq("%s: same inputs, same seats" % label,
+						MatchBoot.build_seats(roster, mode, bots, SEED, ai), direct)
+					eq("%s: side factions delegate" % label,
+						NetManager.side_factions_of(roster, SEED, ai),
+						MatchBoot.side_factions_of(roster, SEED, ai))
+	eq("entry_faction delegates",
+		NetManager.entry_faction({"peer_id": 1, "team": 0, "name": "X",
+			"faction": Factions.Id.LYCEUM}),
+		MatchBoot.entry_faction({"peer_id": 1, "team": 0, "name": "X",
+			"faction": Factions.Id.LYCEUM}))
+	eq("entry_faction_tag delegates",
+		NetManager.entry_faction_tag({"peer_id": 1, "team": 0, "name": "X"}),
+		MatchBoot.entry_faction_tag({"peer_id": 1, "team": 0, "name": "X"}))
+
+	# The transport announces the match; the lobby navigates.
+	ok("the transport no longer navigates",
+		not NetManager.has_method("_enter_tactical"))
+	var lobby_methods: Array = []
+	for m: Dictionary in load("res://scripts/ui/LobbyScreen.gd").get_script_method_list():
+		lobby_methods.append(String(m["name"]))
+	ok("the lobby owns the handoff", lobby_methods.has("_on_match_started"))
+
+
+# Team assignment is join-order + mode capacity, with a least-full fallback once
+# the mode is over capacity. Host-only, but every client's seats are built from
+# the result, so it has to be a function of the roster alone.
+func _test_assign_teams_per_mode() -> void:
+	var want := {
+		"1v1":  [0, 1, 0, 1, 0],
+		"2v2":  [0, 0, 1, 1, 0],
+		"4v4":  [0, 0, 0, 0, 1],
+		"coop": [0, 0, 0, 0, 0],
+	}
+	for mode: String in want.keys():
+		var roster: Array = _join_order(5)
+		MatchBoot.assign_teams(roster, mode)
+		eq("%s: teams by join order" % mode, _teams_of(roster), want[mode])
+		# Running it again on the result is a no-op, and a fresh roster gives the
+		# same answer: no hidden state between calls.
+		MatchBoot.assign_teams(roster, mode)
+		eq("%s: assignment is stable" % mode, _teams_of(roster), want[mode])
+		var fresh: Array = _join_order(5)
+		MatchBoot.assign_teams(fresh, mode)
+		eq("%s: assignment is a function of the roster" % mode,
+			_teams_of(fresh), want[mode])
+	var unknown: Array = _join_order(3)
+	MatchBoot.assign_teams(unknown, "7v7")
+	eq("an unknown mode falls back to 1v1", _teams_of(unknown), [0, 1, 0])
+
+
+func _join_order(n: int) -> Array:
+	var out: Array = []
+	for i in n:
+		out.append({"peer_id": i + 1, "team": -1, "name": "P%d" % i})
+	return out
+
+
+func _teams_of(roster: Array) -> Array:
+	var out: Array = []
+	for p: Dictionary in roster:
+		out.append(int(p["team"]))
+	return out
+
+
+# boot() is the world construction itself. Same inputs → same world, and its one
+# per-client input (local_peer) may move the FLAT mirror and nothing else.
+func _test_boot_is_deterministic() -> void:
+	var seats: Array = MatchBoot.build_seats(_roster(), "2v2", 1, SEED)
+
+	MatchBoot.boot(SEED, _roster(), MatchBoot.KIND_CAMPAIGN, seats, HOST_PID,
+		Factions.RANDOM)
+	var reg_host: Array = _registry_snapshot()
+	var sides_host: Array = Array(WarStateManager.side_factions)
+	MatchBoot.boot(SEED, _roster(), MatchBoot.KIND_CAMPAIGN, seats, HOST_PID,
+		Factions.RANDOM)
+	eq("campaign boot: same inputs, same registry", _registry_snapshot(), reg_host)
+	eq("campaign boot: same inputs, same side factions",
+		Array(WarStateManager.side_factions), sides_host)
+
+	MatchBoot.boot(SEED, _roster(), MatchBoot.KIND_CAMPAIGN, seats, CLIENT_PID,
+		Factions.RANDOM)
+	eq("campaign boot: the world ignores which peer is local",
+		_registry_snapshot(), reg_host)
+	eq("campaign boot: side factions ignore which peer is local",
+		Array(WarStateManager.side_factions), sides_host)
+	eq("campaign boot: the flat fields mirror the LOCAL commander",
+		int(GameManager.current_sector_idx),
+		int(GameManager.player(CLIENT_PID).current_sector_idx))
+
+	# Skirmish takes the other branch: no seats, a per-player skirmish fleet.
+	# The registry is cleared by hand each time because — unlike the campaign
+	# branch — skirmish boot writes one entry per roster seat and leaves any
+	# other entry alone (here, the bot commanders the campaign boots above left).
+	GameManager.players.clear()
+	MatchBoot.boot(SEED, _roster(), MatchBoot.KIND_SKIRMISH, [], HOST_PID,
+		Factions.RANDOM)
+	var reg_skirmish: Array = _registry_snapshot()
+	var sides_skirmish: Array = Array(WarStateManager.side_factions)
+	eq("skirmish boot: one PlayerState per roster entry",
+		GameManager.players.size(), _roster().size())
+	GameManager.players.clear()
+	MatchBoot.boot(SEED, _roster(), MatchBoot.KIND_SKIRMISH, [], HOST_PID,
+		Factions.RANDOM)
+	eq("skirmish boot: same inputs, same registry",
+		_registry_snapshot(), reg_skirmish)
+	eq("skirmish boot: same inputs, same side factions",
+		Array(WarStateManager.side_factions), sides_skirmish)
+	GameManager.players.clear()
+	MatchBoot.boot(SEED, _roster(), MatchBoot.KIND_SKIRMISH, [], CLIENT_PID,
+		Factions.RANDOM)
+	eq("skirmish boot: the world ignores which peer is local",
+		_registry_snapshot(), reg_skirmish)
+	_cleanup_net()
 
 
 func _test_two_clients_boot_identically() -> void:
