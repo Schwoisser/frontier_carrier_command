@@ -34,6 +34,7 @@ extends "res://tests/TestBase.gd"
 const LoadoutScene = preload("res://scenes/LoadoutScreen.tscn")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
+const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 
 const FED: int = Factions.Id.FEDERATION
 const CAT: int = Factions.Id.CAVE_CATS
@@ -88,6 +89,7 @@ func run() -> void:
 
 	_test_slot_tables_are_complete()
 	_test_shop_prices_cover_every_rostered_wing()
+	_test_craft_ladder_keeps_its_own_thresholds()
 
 	_teardown()
 
@@ -438,3 +440,37 @@ func _test_shop_prices_cover_every_rostered_wing() -> void:
 	ok("prices: the shop list is faction-filtered",
 		CampaignCmds.shop_wing_types(CAT).size()
 			< CampaignCmds.shop_wing_types(FED).size())
+
+
+# ── The craft-count ladder ──────────────────────────────────────────────────
+#
+# _craft_col is NOT the 0.60 / 0.30 hull ladder the rest of the game uses: it
+# is thirds of a wing's craft count, and RefactorPlan Phase 3 kept it separate
+# on purpose. Its body now routes through UIChrome.pct_col with its own
+# thresholds, so pin the thresholds here — a future "cleanup" that drops the
+# 0.66 / 0.33 arguments would silently recolour every craft-count readout.
+func _test_craft_ladder_keeps_its_own_thresholds() -> void:
+	if _screen == null:
+		return
+	ok("craft ladder: 1.00 is accent",
+		_col_eq(_craft_col_at(1.0), UIChrome.C_ACCENT))
+	ok("craft ladder: exactly 0.66 is still accent",
+		_col_eq(_craft_col_at(0.66), UIChrome.C_ACCENT))
+	ok("craft ladder: 0.60 is warn, not accent (the hull ladder would say accent)",
+		_col_eq(_craft_col_at(0.60), UIChrome.C_WARN))
+	ok("craft ladder: exactly 0.33 is warn",
+		_col_eq(_craft_col_at(0.33), UIChrome.C_WARN))
+	ok("craft ladder: 0.30 is danger (the hull ladder would say warn)",
+		_col_eq(_craft_col_at(0.30), UIChrome.C_DANGER))
+	ok("craft ladder: 0.00 is danger",
+		_col_eq(_craft_col_at(0.0), UIChrome.C_DANGER))
+
+
+func _craft_col_at(pct: float) -> Color:
+	var c: Color = _screen.call("_craft_col", pct)
+	return c
+
+
+func _col_eq(a: Color, b: Color) -> bool:
+	return absf(a.r - b.r) < 0.0005 and absf(a.g - b.g) < 0.0005 \
+		and absf(a.b - b.b) < 0.0005 and absf(a.a - b.a) < 0.0005

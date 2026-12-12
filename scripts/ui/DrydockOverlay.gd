@@ -18,22 +18,24 @@ signal confirmed(target_hull: float)   # CONFIRM with a target above current hul
 signal dismissed()                       # CLOSE / Esc / CANCEL — host just closes
 
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
+const Pal      = preload("res://scripts/render/TacticalPalette.gd")
 
-# Palette (matches StrategicOverlay / the radar C_* set).
-const C_BORDER     := Color(0.14, 0.26, 0.20)
-const C_TEXT       := Color(0.65, 0.88, 0.75)
-const C_DIM        := Color(0.35, 0.52, 0.43)
-const C_ACCENT     := Color(0.22, 0.92, 0.48)
-const C_WARN       := Color(0.92, 0.82, 0.12)
-const C_DANGER     := Color(0.92, 0.22, 0.22)
-const C_BTN_IDLE   := Color(0.06, 0.22, 0.14)
-const C_BTN_HOVER  := Color(0.10, 0.38, 0.22)
-const C_BTN_BORDER := Color(0.22, 0.88, 0.48)
-const C_BTN_TEXT   := Color(0.28, 1.00, 0.55)
+# Palette — aliased onto TacticalPalette (Phase 3). Every token here was
+# already byte-identical to the shared value, so the aliases change nothing.
+const C_BORDER     = Pal.C_BORDER
+const C_TEXT       = Pal.C_TEXT
+const C_DIM        = Pal.C_DIM
+const C_ACCENT     = Pal.C_ACCENT
+const C_WARN       = Pal.C_WARN
+const C_DANGER     = Pal.C_DANGER
+const C_BTN_IDLE   = Pal.C_BTN_IDLE
+const C_BTN_HOVER  = Pal.C_BTN_HOVER
+const C_BTN_BORDER = Pal.C_BTN_BDR
+const C_BTN_TEXT   = Pal.C_BTN_TEXT
 
 # §UI-pass elevation + intel tokens (procedural fill tiers — no shadows).
-const C_PANEL      := Color(0.039, 0.086, 0.125)
-const C_PANEL_HI   := Color(0.071, 0.133, 0.184)
+const C_PANEL      = Pal.C_PANEL
+const C_PANEL_HI   = Pal.C_PANEL_HI
 
 # Discrete repair targets the player can pick from. Mirrors
 # the overlay's own list; options at or below current hull render as
@@ -82,14 +84,6 @@ func _ticks_for(target: float) -> int:
 	return WarStateManager.ticks_for_repair(_current_hull, target)
 
 
-func _pct_col(p: float) -> Color:
-	if p < 0.30:
-		return C_DANGER
-	elif p < 0.60:
-		return C_WARN
-	return C_ACCENT
-
-
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 
@@ -98,8 +92,12 @@ func _draw() -> void:
 	var py := (SCREEN_H - PANEL_H) * 0.5
 	draw_rect(Rect2(px, py, PANEL_W, PANEL_H), C_PANEL)
 	draw_rect(Rect2(px, py, PANEL_W, PANEL_H), C_BORDER, false, 1.0)
-	_draw_corner_reticles(px, py, PANEL_W, PANEL_H)
-	_draw_header_band(font, px, py, PANEL_W, "DRYDOCK — HULL REPAIR")
+	UIChrome.draw_corner_reticles(self, Rect2(px, py, PANEL_W, PANEL_H),
+		Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.8), 12.0)
+	# 24 px band with a size-22 label and a baseline 1 px below the formula the
+	# other bands use — both preserved through the helper's parameters.
+	UIChrome.draw_header_band(self, font, px, py, PANEL_W,
+		"DRYDOCK — HULL REPAIR", C_ACCENT, 24.0, 22, 12.0, 5.0)
 
 	var ix := px + 16.0
 	var iw := PANEL_W - 32.0
@@ -107,7 +105,7 @@ func _draw() -> void:
 
 	# Current hull line.
 	UIChrome.draw_stat_line(self, font, px, y, PANEL_W, "CURRENT HULL",
-		"%.0f%%" % (_current_hull * 100.0), _pct_col(_current_hull))
+		"%.0f%%" % (_current_hull * 100.0), UIChrome.pct_col(_current_hull))
 	y += 24.0
 
 	UIChrome.draw_dashed_rule(self, ix, ix + iw, y, C_BORDER)
@@ -236,33 +234,6 @@ func _draw() -> void:
 			_btn_cancel.position.x + (_btn_cancel.size.x - cl_size.x) * 0.5,
 			strip_y + 20.0),
 		cl_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, cl_txt)
-
-
-# §UI-pass header band — C_PANEL_HI fill + 3 px left accent stripe + label.
-func _draw_header_band(font: Font, x: float, y: float, w: float,
-		label: String) -> void:
-	draw_rect(Rect2(x, y, w, 24.0), C_PANEL_HI)
-	draw_rect(Rect2(x, y, 3.0, 24.0), C_ACCENT)
-	draw_string(font, Vector2(x + 12.0, y + 17.0), label,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 22, C_ACCENT)
-
-
-# §UI-pass corner reticles — L-brackets framing the panel edges.
-func _draw_corner_reticles(x: float, y: float, w: float, h: float) -> void:
-	var s := 12.0
-	var col := Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.8)
-	# Top-left
-	draw_line(Vector2(x, y), Vector2(x + s, y), col, 1.0)
-	draw_line(Vector2(x, y), Vector2(x, y + s), col, 1.0)
-	# Top-right
-	draw_line(Vector2(x + w, y), Vector2(x + w - s, y), col, 1.0)
-	draw_line(Vector2(x + w, y), Vector2(x + w, y + s), col, 1.0)
-	# Bottom-left
-	draw_line(Vector2(x, y + h), Vector2(x + s, y + h), col, 1.0)
-	draw_line(Vector2(x, y + h), Vector2(x, y + h - s), col, 1.0)
-	# Bottom-right
-	draw_line(Vector2(x + w, y + h), Vector2(x + w - s, y + h), col, 1.0)
-	draw_line(Vector2(x + w, y + h), Vector2(x + w, y + h - s), col, 1.0)
 
 
 func _input(event: InputEvent) -> void:

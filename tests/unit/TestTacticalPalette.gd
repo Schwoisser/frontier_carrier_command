@@ -29,13 +29,20 @@ const SCAN_DIRS: Array = ["res://scripts/ui", "res://scripts/render"]
 
 # name -> number of distinct values across the scanned sources. Every entry is
 # a drift TacticalPalette documents, with a recommendation, in its section 2/3.
+# Only the conflicts that still exist AFTER Phase 3 wave 2 (2026-12-12).
+# Resolved that round, by the owner's decision, and deliberately NOT listed:
+#   C_DANGER     PilotPortrait's +0.03 red unified onto the 7-file value.
+#   C_CONTESTED  DebriefScreen's orphan yellow now points at C_WARN.
+#   C_SELECT     WarMapDisplay's C_SELECTED unified onto TacticalView's value.
+#   C_FRIENDLY   not unified — SPLIT INTO TWO NAMED FAMILIES. The war map
+#   C_ENEMY      deliberately uses the HUD semantic trio while tactical screens
+#                use the deeper blip trio, so they are CTRL_STRATEGIC /
+#                CTRL_TACTICAL now and the name-keyed scan sees one value each.
+#   C_DIM        down to a single declarer: every migrated screen aliases
+#                C_DIM_MENU, and TacticalView (unmigrated, Phase 4 owns it)
+#                is the only file still declaring a C_DIM literal.
 const EXPECTED_CONFLICTS: Dictionary = {
 	"C_BG": 2,          # 9 menus + palette vs TacticalView's darker world fill
-	"C_DIM": 3,         # menu / HUD / war map
-	"C_DANGER": 2,      # 7 files + palette vs PilotPortrait's +0.03 red
-	"C_FRIENDLY": 2,    # tactical blip green vs the war map's accent green
-	"C_ENEMY": 2,       # tactical blip red vs the war map's danger red
-	"C_CONTESTED": 2,   # DebriefScreen's orphan yellow vs C_WARN
 	"C_GRID": 2,        # world radar grid (has alpha) vs MainMenu's backdrop
 }
 

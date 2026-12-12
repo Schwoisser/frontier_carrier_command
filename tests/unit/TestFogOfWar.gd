@@ -45,6 +45,7 @@ func run() -> void:
 	_test_stat_table_columns(v)
 	_test_detect_ranges(v)
 	_test_enemy_detect_ranges()
+	_test_scout_standoff_clears_every_sensor()
 
 	_test_basic_visibility(v)
 	_test_visibility_is_reciprocal(v)
@@ -225,6 +226,46 @@ func _test_enemy_detect_ranges() -> void:
 		approx("%s detect matches the player %s" % pair,
 			float(TV.ENEMY_STATS[pair[0]][E_DETECT]),
 			float(TV.WING_STATS[pair[1]][W_DETECT]))
+
+
+# SCOUT_SAFE_DIST is the standoff a SCOUT / RECON airframe holds on RECON order.
+# Enemy detect range IS aggro range (docs/combat.md § Fog of War), so "safe" can
+# only mean OUTSIDE EVERY enemy sensor envelope — and the standoff must still
+# sit inside the retreating airframe's own sensors, because the retreat only
+# considers enemies in the side's visibility set.
+#
+# This used to pin the opposite: the constant was 520 against a 620 px frigate
+# picket, and the suite asserted `> destroyer(500)` and `< frigate(620)` — the
+# broken relationship recorded as reality. Both bounds are now DERIVED from the
+# live tables, so a stat change that re-breaks the invariant fails here instead
+# of being retyped into agreement.
+func _test_scout_standoff_clears_every_sensor() -> void:
+	var worst: float = 0.0
+	var worst_name: String = ""
+	for key_v in TV.ENEMY_STATS:
+		var d: float = float(TV.ENEMY_STATS[key_v][E_DETECT])
+		if d > worst:
+			worst = d
+			worst_name = String(key_v)
+	# Carrier-launched enemy small craft fly the player airframes, so their
+	# sensors count toward the envelope too (docs/combat-units.md).
+	for key: String in ["FIGHTER", "HEAVY_FIGHTER", "BOMBER"]:
+		var dw: float = float(TV.WING_STATS[key][W_DETECT])
+		if dw > worst:
+			worst = dw
+			worst_name = key
+	ok("the longest enemy sensor reach is the %s at %.0f px" % [worst_name, worst],
+		worst > 0.0)
+	ok("SCOUT_SAFE_DIST %.0f clears every enemy sensor envelope (%s, %.0f)"
+			% [TV.SCOUT_SAFE_DIST, worst_name, worst],
+		TV.SCOUT_SAFE_DIST > worst)
+	# The other bound: a standoff at or beyond the airframe's own detect range
+	# would make it break away from contacts it cannot see, so it could never
+	# observe anything.
+	for key: String in ["SCOUT", "RECON"]:
+		ok("%s out-senses its own standoff (%.0f > %.0f)"
+				% [key, float(TV.WING_STATS[key][W_DETECT]), TV.SCOUT_SAFE_DIST],
+			float(TV.WING_STATS[key][W_DETECT]) > TV.SCOUT_SAFE_DIST)
 
 
 # ---------------------------------------------------------------------------

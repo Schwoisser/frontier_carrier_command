@@ -360,17 +360,19 @@ func _test_recon_order_value() -> void:
 
 
 func _test_scout_safe_dist() -> void:
-	approx("SCOUT_SAFE_DIST", TV.SCOUT_SAFE_DIST, 520.0)
-	# NOTE: the safe distance is NOT outside every enemy sensor envelope any
-	# more. The enemy frigate picket reaches 620 px, so a sweeping scout
-	# holding "safe" distance from a frigate is already inside its sensors.
-	# Asserted as it is so a deliberate rebalance has to come through here.
+	approx("SCOUT_SAFE_DIST", TV.SCOUT_SAFE_DIST, 700.0)
+	# Raised from 520 (owner decision, 2026-12-12): enemy detect range is aggro
+	# range, so a scout holding the old "safe" distance from a frigate sat
+	# inside the 620 px picket. The full bracket — above every enemy sensor,
+	# below the retreating airframe's own — is derived from the live tables in
+	# TestFogOfWar._test_scout_standoff_clears_every_sensor; these two are the
+	# headline relationships kept here next to the RECON behaviour tests.
 	var frigate: float = float(TV.ENEMY_STATS["frigate"][4])
 	var destroyer: float = float(TV.ENEMY_STATS["destroyer"][4])
 	ok("safe dist clears the destroyer/cruiser envelope",
 		TV.SCOUT_SAFE_DIST > destroyer)
-	ok("safe dist does NOT clear the frigate picket (620)",
-		TV.SCOUT_SAFE_DIST < frigate)
+	ok("safe dist clears the frigate picket, the longest enemy sensor",
+		TV.SCOUT_SAFE_DIST > frigate)
 
 
 func _test_recon_detect_range() -> void:
@@ -409,9 +411,15 @@ func _test_recon_retreats_when_enemy_close(v: Node) -> void:
 
 
 func _test_recon_holds_course_when_enemy_is_far(v: Node) -> void:
-	# Same contact at 600 px — outside SCOUT_SAFE_DIST (520), still well inside
-	# the Recon's 800 px sensors, so visibility is not what gates the retreat.
-	var dx := _recon_sweep_drift_x(v, -600.0)
+	# Derived, not retyped: the contact must sit OUTSIDE SCOUT_SAFE_DIST but
+	# still INSIDE the Recon's own sensors, or the test proves nothing — if it
+	# were invisible the wing would hold course for the wrong reason. A literal
+	# 600 px was "outside" at the old 520 standoff and is inside the new 700.
+	var detect: float = float(TV.WING_STATS["RECON"][6])
+	var far: float = TV.SCOUT_SAFE_DIST + 50.0
+	ok("the far contact is still inside the Recon's sensors (%.0f < %.0f)"
+		% [far, detect], far < detect)
+	var dx := _recon_sweep_drift_x(v, -far)
 	ok("a contact outside SCOUT_SAFE_DIST does not push the sweep off course",
 		dx <= 1.0)
 

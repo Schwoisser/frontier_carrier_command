@@ -1,6 +1,7 @@
 extends Node2D
 
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
@@ -31,31 +32,37 @@ var command_sink: Callable = Callable()
 # =============================================================================
 
 # ---------------------------------------------------------------------------
-# Palette (matches project style)
+# Palette — tokens from TacticalPalette (RefactorPlan Phase 3). Every value
+# this file declared was already byte-identical to the canonical token, so
+# aliasing them is a no-op on screen. The local names stay: ~400 references
+# below, and C_GOOD / C_BTN_* / C_LCH_BDR are this screen's names for shared
+# colours (accent green, the button ladder, the warn amber).
 # ---------------------------------------------------------------------------
-const C_BG        := Color(0.04, 0.06, 0.10)
-const C_BORDER    := Color(0.14, 0.26, 0.20)
-const C_HEADER    := Color(0.24, 0.40, 0.32)
-const C_TEXT      := Color(0.65, 0.88, 0.75)
-const C_DIM       := Color(0.35, 0.52, 0.43)
-const C_ACCENT    := Color(0.22, 0.92, 0.48)
-const C_GOOD      := Color(0.22, 0.92, 0.48)
-const C_WARN      := Color(0.92, 0.82, 0.12)
-const C_DANGER    := Color(0.92, 0.22, 0.22)
-const C_UNAVAIL   := Color(0.20, 0.24, 0.22)
-const C_BTN_IDLE  := Color(0.06, 0.22, 0.14)
-const C_BTN_HOV   := Color(0.10, 0.38, 0.22)
-const C_BTN_BDR   := Color(0.22, 0.88, 0.48)
-const C_BTN_TXT   := Color(0.28, 1.00, 0.55)
+const C_BG        := Pal.C_BG
+const C_BORDER    := Pal.C_BORDER
+const C_HEADER    := Pal.C_HEADER
+const C_TEXT      := Pal.C_TEXT
+const C_DIM       := Pal.C_DIM_MENU
+const C_ACCENT    := Pal.C_ACCENT
+const C_GOOD      := Pal.C_GOOD
+const C_WARN      := Pal.C_WARN
+const C_DANGER    := Pal.C_DANGER
+const C_UNAVAIL   := Pal.C_UNAVAIL
+const C_BTN_IDLE  := Pal.C_BTN_IDLE
+const C_BTN_HOV   := Pal.C_BTN_HOVER
+const C_BTN_BDR   := Pal.C_BTN_BDR
+const C_BTN_TXT   := Pal.C_BTN_TEXT
+const C_LCH_BDR   := Pal.C_WARN
+# The LAUNCH button's amber fills/label exist only here — the one genuinely
+# file-specific part of its ladder.
 const C_LCH_IDLE  := Color(0.14, 0.10, 0.03)
 const C_LCH_HOV   := Color(0.38, 0.26, 0.06)
-const C_LCH_BDR   := Color(0.92, 0.82, 0.12)
 const C_LCH_TXT   := Color(1.00, 0.92, 0.28)
 # ── Session-2 design-system additions (elevation fills + intel cyan) ──
-const C_PANEL    := Color(0.039, 0.086, 0.125)   # base panel fill (tier 1)
-const C_PANEL_HI := Color(0.071, 0.133, 0.184)   # raised / selected fill (tier 2)
-const C_INTEL    := Color(0.310, 0.769, 0.878)   # purchase / scan / info cyan
-const C_STEEL    := Color(0.23, 0.31, 0.28)      # standby state-rail (neutral)
+const C_PANEL    := Pal.C_PANEL      # base panel fill (tier 1)
+const C_PANEL_HI := Pal.C_PANEL_HI   # raised / selected fill (tier 2)
+const C_INTEL    := Pal.C_INTEL      # purchase / scan / info cyan
+const C_STEEL    := Pal.C_STEEL      # standby state-rail (neutral)
 
 # ---------------------------------------------------------------------------
 # Layout
@@ -511,11 +518,11 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 	# STATUS overview — header band + zebra kv rows.
 	_draw_header_band(font, rx + 8, ry, RIGHT_W - 16, "STATUS")
 	ry += 24.0
-	draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(0))
+	UIChrome.draw_zebra_row(self, Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), 0)
 	_draw_kv_row(rx + 8, ry, RIGHT_W - 16, "Score",
 		"%d PTS" % GameManager.score, C_ACCENT)
 	ry += 18.0
-	draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(1))
+	UIChrome.draw_zebra_row(self, Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), 1)
 	_draw_kv_row(rx + 8, ry, RIGHT_W - 16, "Carrier",
 		CARRIER_LABEL[int(GameManager.carrier_class)] \
 			if int(GameManager.carrier_class) < CARRIER_LABEL.size() else "",
@@ -559,7 +566,7 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 		for i: int in deployed:
 			var w: WingData = GameManager.wings[i]
 			var pilot_str := w.pilot.callsign if w.pilot else "???"
-			draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(z))
+			UIChrome.draw_zebra_row(self, Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), z)
 			draw_string(font, Vector2(rx + 14, ry + 13),
 				"> %s" % w.type_label().to_upper(),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
@@ -571,7 +578,7 @@ func _draw_loadout_panel(font: Font, rx: float, ry: float) -> void:
 			z += 1
 		for i: int in reserve:
 			var w: WingData = GameManager.wings[i]
-			draw_rect(Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), _zebra_col(z))
+			UIChrome.draw_zebra_row(self, Rect2(rx + 8, ry, RIGHT_W - 16, 18.0), z)
 			draw_string(font, Vector2(rx + 14, ry + 13),
 				"- %s" % w.type_label().to_upper(),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_WARN)
@@ -722,7 +729,7 @@ func _draw_upgrade_class_card(font: Font, x: float, y: float, w: float, h: float
 
 func _draw_upgrade_delta_row(font: Font, x: float, y: float, zidx: int,
 		label: String, cur_str: String, nxt_str: String, delta_str: String) -> void:
-	draw_rect(Rect2(x - 4, y, RIGHT_W - 16, 20.0), _zebra_col(zidx))
+	UIChrome.draw_zebra_row(self, Rect2(x - 4, y, RIGHT_W - 16, 20.0), zidx)
 	draw_string(font, Vector2(x + 4, y + 14), label,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
 	# A → B centred; +Δ is the hero, right-aligned in C_ACCENT.
@@ -779,16 +786,16 @@ func _draw_shop_panel(font: Font, rx: float, ry: float) -> void:
 	# Header band + status zebra rows (score / free bays / free escorts).
 	_draw_header_band(font, rx + 6, ry, RIGHT_W - 12, "WING SHOP")
 	ry += 24.0
-	draw_rect(Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), _zebra_col(0))
+	UIChrome.draw_zebra_row(self, Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), 0)
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "SCORE",
 		"%d PTS" % GameManager.score, C_ACCENT)
 	ry += 16.0
-	draw_rect(Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), _zebra_col(1))
+	UIChrome.draw_zebra_row(self, Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), 1)
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE BAYS",
 		"%d / %d" % [bays_free, bays_total],
 		C_WARN if bays_free == 0 else C_TEXT)
 	ry += 16.0
-	draw_rect(Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), _zebra_col(2))
+	UIChrome.draw_zebra_row(self, Rect2(rx + 6, ry, RIGHT_W - 12, 16.0), 2)
 	_draw_kv_row(rx + 6, ry, RIGHT_W - 12, "FREE ESCORTS",
 		"%d / %d" % [escorts_free, escorts_total],
 		C_WARN if escorts_free == 0 else C_TEXT)
@@ -1365,12 +1372,11 @@ func _escorts_used() -> int:
 	return CampaignCmds.escorts_used(GameManager)
 
 
+# Craft-count ladder — thirds of a wing's craft, NOT the 0.60/0.30 hull ladder
+# the rest of the game uses. Deliberately its own thresholds; the shared helper
+# takes them as parameters so the body is not retyped here.
 func _craft_col(pct: float) -> Color:
-	if pct >= 0.66:
-		return C_GOOD
-	if pct >= 0.33:
-		return C_WARN
-	return C_DANGER
+	return UIChrome.pct_col(pct, 0.66, 0.33)
 
 
 # kv-row per SPRITES.md §14 — dim key on left, body value on right of width w.
@@ -1395,81 +1401,31 @@ func _draw_kv_row(x: float, y: float, w: float, key: String, value: String,
 func _draw_button(font: Font, rect: Rect2, label: String,
 		state: int, accent: Color = C_ACCENT, hint: String = "",
 		label_size: int = 13) -> void:
-	# state: 0 idle · 1 hover · 2 active · 3 disabled
-	var fill: Color
-	var bdr: Color
-	var txt: Color
-	var bw := 1.0
-	match state:
-		1:   # hover
-			fill = Color(accent.r, accent.g, accent.b, 0.12)
-			bdr  = accent
-			txt  = accent
-		2:   # active / selected
-			fill = C_PANEL_HI
-			bdr  = accent
-			txt  = accent
-			bw   = 1.5
-		3:   # disabled
-			fill = Color(C_PANEL.r * 0.7, C_PANEL.g * 0.7, C_PANEL.b * 0.7, 1.0)
-			bdr  = Color(C_BORDER.r, C_BORDER.g, C_BORDER.b, 0.45)
-			txt  = C_DIM
-		_:   # idle
-			fill = C_PANEL
-			bdr  = C_BORDER
-			txt  = Color(accent.r, accent.g, accent.b, 0.78)
-	draw_rect(rect, fill)
-	draw_rect(rect, bdr, false, bw)
-	if state == 2:
-		draw_rect(Rect2(rect.position.x, rect.position.y, 3.0, rect.size.y), accent)
-	var lw: float = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
-	var ly := rect.position.y + rect.size.y * 0.5 + label_size * 0.36
-	if hint != "":
-		ly = rect.position.y + rect.size.y * 0.5 - 1.0
-	draw_string(font,
-		Vector2(rect.position.x + (rect.size.x - lw) * 0.5, ly),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, label_size, txt)
-	if hint != "":
-		var hw: float = font.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 7).x
-		draw_string(font,
-			Vector2(rect.position.x + (rect.size.x - hw) * 0.5,
-				rect.position.y + rect.size.y * 0.5 + 11.0),
-			hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 7,
-			Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.8))
+	# state: 0 idle · 1 hover · 2 active · 3 disabled — the same four values as
+	# UIChrome.BtnState, which took this screen's ladder as canonical (it is the
+	# only copy that covered all four states). The defaults it was given are
+	# this ladder's own, so nothing here changes.
+	UIChrome.draw_button(self, font, rect, label, state, accent, hint, label_size)
 
 
 # HEADER BAND — filled raised strip + left accent stripe + label (section 16).
 func _draw_header_band(font: Font, x: float, y: float, w: float,
 		label: String, col: Color = C_ACCENT, band_h: float = 22.0) -> void:
-	draw_rect(Rect2(x, y, w, band_h), C_PANEL_HI)
-	draw_rect(Rect2(x, y, 3.0, band_h), col)
-	draw_string(font, Vector2(x + 12, y + band_h * 0.5 + 4.0),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
+	# This screen's band is the canonical one — the helper's defaults (size 11,
+	# label inset 12, baseline y + h/2 + 4, 3 px stripe) are taken from here.
+	UIChrome.draw_header_band(self, font, x, y, w, label, col, band_h)
 
 
 # PILL — stroked stadium capsule with a semantic tint + centred label (size 9).
 # `filled` paints a faint raised fill (used for the active/selected pill).
 func _draw_pill(font: Font, rect: Rect2, label: String, col: Color,
 		filled: bool = false) -> void:
-	if filled:
-		draw_rect(rect, Color(col.r, col.g, col.b, 0.14))
-	var r := rect.size.y * 0.5
-	# stadium = mid rect + two end caps
-	draw_rect(Rect2(rect.position.x + r, rect.position.y,
-		rect.size.x - r * 2.0, rect.size.y),
-		Color(col.r, col.g, col.b, 0.14) if filled else Color(0, 0, 0, 0))
-	draw_arc(Vector2(rect.position.x + r, rect.position.y + r), r,
-		PI * 0.5, PI * 1.5, 10, col, 1.0)
-	draw_arc(Vector2(rect.position.x + rect.size.x - r, rect.position.y + r), r,
-		-PI * 0.5, PI * 0.5, 10, col, 1.0)
-	draw_line(Vector2(rect.position.x + r, rect.position.y),
-		Vector2(rect.position.x + rect.size.x - r, rect.position.y), col, 1.0)
-	draw_line(Vector2(rect.position.x + r, rect.position.y + rect.size.y),
-		Vector2(rect.position.x + rect.size.x - r, rect.position.y + rect.size.y), col, 1.0)
-	var lw: float = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-	draw_string(font,
-		Vector2(rect.position.x + (rect.size.x - lw) * 0.5, rect.position.y + rect.size.y * 0.5 + 3.0),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col)
+	# The local copy painted the 0.14 tint TWICE over the middle span — once as
+	# the full rect, once as a "mid rect" — so a filled pill read ~0.26 in the
+	# centre against 0.14 at its caps, a visible seam at each cap. The shared
+	# helper fills once, so an active/selected pill is now evenly tinted (and
+	# slightly flatter in the middle than before).
+	UIChrome.draw_pill(self, font, rect, label, col, 0.14 if filled else 0.0)
 
 
 # SEGMENTED GAUGE — one filled C_ACCENT rect per used slot + one stroked empty
@@ -1493,8 +1449,11 @@ func _draw_segmented_gauge(font: Font, x: float, y: float,
 
 
 # ZEBRA ROW — alternate C_PANEL / C_PANEL_HI by index for scannable lists.
+# This screen's parity (raise the ODD rows, so row 0 sits on the base fill) is
+# the canonical one; kept as a named helper for the sites that pick between a
+# zebra fill and a selected fill.
 func _zebra_col(idx: int) -> Color:
-	return C_PANEL_HI if (idx % 2 == 1) else C_PANEL
+	return UIChrome.zebra_col(idx)
 
 
 func _mission_tip() -> String:
@@ -2038,12 +1997,15 @@ func _draw_armory_panel(x: float, y: float, w: float, h: float,
 		title: String) -> void:
 	draw_rect(Rect2(x, y, w, h), C_PANEL)
 	draw_rect(Rect2(x, y, w, h), C_BORDER, false, 1.0)
-	# Header band: raised fill + left accent stripe + label.
-	draw_rect(Rect2(x, y, w, 22), C_PANEL_HI)
-	draw_rect(Rect2(x, y, 3.0, 22), C_ACCENT)
+	# Header band: raised fill + left accent stripe + label, then a rule along
+	# its bottom edge (this copy's own addition — _draw_header_band has none).
+	# NOTE: this inlined copy's baseline is y + 16 where the formula every other
+	# band uses gives y + band_h/2 + 4 = y + 15. Preserved via baseline_pad 5.0
+	# rather than normalised — see the report; same 1 px accident as
+	# DrydockOverlay._draw_header_band.
+	UIChrome.draw_header_band(self, ThemeDB.fallback_font, x, y, w, title,
+		C_ACCENT, 22.0, 11, 12.0, 5.0, 3.0)
 	draw_line(Vector2(x, y + 22), Vector2(x + w, y + 22), C_BORDER, 1.0)
-	draw_string(ThemeDB.fallback_font, Vector2(x + 12, y + 16),
-		title, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
 
 
 func _armory_input(event: InputEvent) -> void:

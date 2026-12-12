@@ -306,6 +306,19 @@ These share one shape: a render function writes state the sim reads, and hidden 
 >   top bar and the strategic overlay at exactly 60 % and 30 % hull; the drydock
 >   overlay and debrief already behave this way. `LoadoutScreen._craft_col` keeps its
 >   own 0.66/0.33 ladder — a different scale over craft counts, deliberately not folded in.
+> - **`UIChrome.draw_button` cannot serve any real button yet** (found migrating the
+>   overlays, 2026-12-12). Five button pairs across StrategicOverlay / DrydockOverlay /
+>   DebriefScreen all failed to migrate, for three structural reasons: the 3 px left
+>   stripe is hard-wired to the ACTIVE state (DESIGNATE draws it in all three states,
+>   RESUME draws a 2 px stripe always); border width is hard-wired (1.0, or 1.5 for
+>   ACTIVE) while live buttons use 1.4, 1.5-when-picked, and 1.5-for-both-idle-and-hover;
+>   and the fills are the `C_BTN_*` ladder, not the `C_PANEL` ladder, with only
+>   `hover_fill` overridable. Two live buttons also pulse their BORDER ALPHA off
+>   `_pulse`, which the ladder has no concept of.
+>   **Before Phase 4 step 15 peels TacticalView's HUD**, extend it with
+>   `(stripe_w, stripe_states, border_width, idle_fill, idle_bdr, baseline_pad)` —
+>   TacticalView's `_draw_button_state` / `_draw_button_disabled` pair needs exactly
+>   that same set, so doing it once serves both.
 > - **Zebra striping: raise the ODD rows** (LoadoutScreen's parity). Row 0 is the
 >   first row and should sit on the base fill. `stripe_odd = false` reproduces
 >   DebriefScreen exactly for any call site that wants it.

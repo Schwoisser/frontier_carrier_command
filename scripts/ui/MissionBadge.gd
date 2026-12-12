@@ -9,15 +9,21 @@ extends RefCounted
 #   MissionBadge.draw(self, Vector2(40, 40),
 #       MissionData.MissionType.STRIKE, "HIGH", 1.0)
 
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
+
 const BADGE_R := 16.0   # base radius (32 px diameter)
 
-const C_BG     := Color(0.04, 0.06, 0.10)
-const C_ACCENT := Color(0.22, 0.92, 0.48)
-const C_DIM    := Color(0.35, 0.52, 0.43)
+# Palette tokens from TacticalPalette (RefactorPlan Phase 3). The threat tiers
+# are local NAMES for shared colours: MED is the warn amber, HIGH the alert
+# orange, CRIT the danger red. C_LOW is this file's own -- a lighter green
+# that exists nowhere else, so it stays a literal.
+const C_BG     := Pal.C_BG
+const C_ACCENT := Pal.C_ACCENT
+const C_DIM    := Pal.C_DIM_MENU
 const C_LOW    := Color(0.40, 0.85, 0.55)
-const C_MED    := Color(0.92, 0.82, 0.12)
-const C_HIGH   := Color(0.95, 0.52, 0.12)
-const C_CRIT   := Color(0.92, 0.22, 0.22)
+const C_MED    := Pal.C_WARN
+const C_HIGH   := Pal.C_ALERT
+const C_CRIT   := Pal.C_DANGER
 
 
 static func draw(c: CanvasItem, center: Vector2, mission_type: int,

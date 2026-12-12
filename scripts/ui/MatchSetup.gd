@@ -21,9 +21,13 @@ extends Control
 # layer. The radar palette is loosely mirrored; the node tree is built in code so
 # the .tscn stays a thin root-Control stub.
 
-const C_BG     := Color(0.04, 0.06, 0.10)
-const C_TEXT   := Color(0.65, 0.88, 0.75)
-const C_ACCENT := Color(0.22, 0.92, 0.48)
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
+
+# Palette tokens from TacticalPalette (RefactorPlan Phase 3); all three were
+# already the canonical values, so nothing moves on screen.
+const C_BG     := Pal.C_BG
+const C_TEXT   := Pal.C_TEXT
+const C_ACCENT := Pal.C_ACCENT
 
 # Campaign size tiers — mirror MainMenu's SMALL / MEDIUM / LARGE.
 const SIZE_SMALL  := 18

@@ -26,6 +26,7 @@ signal quit_to_menu()                       # SAVE & MENU — persist, then exit
 const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const UIChrome     = preload("res://scripts/ui/UIChrome.gd")
+const Pal          = preload("res://scripts/render/TacticalPalette.gd")
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const Factions     = preload("res://scripts/data/Factions.gd")
 
@@ -38,22 +39,26 @@ const PANEL_X      := 896.0    # left edge of side panel
 const PANEL_W      := 376.0    # side panel width
 const SCREEN_H     := 720.0
 
-# Palette (terminal green-on-dark radar look — matches BaseScreen / C_* set)
-const C_BORDER     := Color(0.14, 0.26, 0.20)
-const C_TEXT       := Color(0.65, 0.88, 0.75)
-const C_DIM        := Color(0.35, 0.52, 0.43)
-const C_ACCENT     := Color(0.22, 0.92, 0.48)
-const C_WARN       := Color(0.92, 0.82, 0.12)
-const C_DANGER     := Color(0.92, 0.22, 0.22)
-const C_PRIMARY    := Color(1.00, 0.70, 0.10)   # mission-target accent (orange)
-const C_BTN_IDLE   := Color(0.06, 0.22, 0.14)
-const C_BTN_HOVER  := Color(0.10, 0.38, 0.22)
-const C_BTN_BORDER := Color(0.22, 0.88, 0.48)
-const C_BTN_TEXT   := Color(0.28, 1.00, 0.55)
+# Palette (terminal green-on-dark radar look) — aliased onto TacticalPalette
+# (Phase 3). Every token here was already byte-identical to the shared value,
+# so these aliases change nothing on screen; the local names stay so the
+# references below read unchanged.
+const C_BORDER     = Pal.C_BORDER
+const C_TEXT       = Pal.C_TEXT
+const C_DIM        = Pal.C_DIM
+const C_ACCENT     = Pal.C_ACCENT
+const C_WARN       = Pal.C_WARN
+const C_DANGER     = Pal.C_DANGER
+const C_PRIMARY    = Pal.C_PRIMARY       # mission-target accent (orange)
+const C_ALERT      = Pal.C_ALERT         # HIGH threat / DIFF 4 orange
+const C_BTN_IDLE   = Pal.C_BTN_IDLE
+const C_BTN_HOVER  = Pal.C_BTN_HOVER
+const C_BTN_BORDER = Pal.C_BTN_BDR
+const C_BTN_TEXT   = Pal.C_BTN_TEXT
 # Elevation-fill + intel tokens (board palette additions — draw-trivial tints).
-const C_PANEL      := Color(0.039, 0.086, 0.125)
-const C_PANEL_HI   := Color(0.071, 0.133, 0.184)
-const C_INTEL      := Color(0.310, 0.769, 0.878)
+const C_PANEL      = Pal.C_PANEL
+const C_PANEL_HI   = Pal.C_PANEL_HI
+const C_INTEL      = Pal.C_INTEL
 
 var _map: WarMapDisplay
 var _mission_options: Array[MissionData] = []
@@ -133,7 +138,7 @@ func _draw() -> void:
 		class_labels[GameManager.carrier_class], C_ACCENT); sy += 16
 	UIChrome.draw_stat_line(self, font, px, sy, pw, "HULL",
 		"%.0f%%" % (GameManager.carrier_hull_pct * 100),
-		_pct_col(GameManager.carrier_hull_pct)); sy += 16
+		UIChrome.pct_col(GameManager.carrier_hull_pct)); sy += 16
 	UIChrome.draw_stat_line(self, font, px, sy, pw, "SCORE",
 		"%d PTS" % GameManager.score, C_TEXT); sy += 16
 	var tier := WarStateManager.supply_tier
@@ -274,7 +279,8 @@ func _draw_mission_options(y: float, font: Font) -> float:
 
 		if recon_locked and not is_sel:
 			# Dashed dim border signals "scout this first".
-			_dashed_rect(rect, C_DIM if not is_hov else C_ACCENT, 4.0, 3.0)
+			UIChrome.draw_dashed_rect(self, rect,
+				C_DIM if not is_hov else C_ACCENT, 4.0, 3.0)
 		elif is_sel:
 			draw_rect(rect, C_ACCENT, false, 1.5)
 			# 3 px accent left stripe.
@@ -312,7 +318,8 @@ func _draw_mission_options(y: float, font: Font) -> float:
 				else Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, text_alpha)
 		draw_string(font, Vector2(rect.position.x + 36, rect.position.y + 18),
 			m.type_label(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, type_col)
-		_draw_pill(font, rect.position.x + rect.size.x - 8.0, rect.position.y + 14.0,
+		UIChrome.draw_pill_right(self, font,
+			rect.position.x + rect.size.x - 8.0, rect.position.y + 14.0,
 			m.threat_level, _threat_col(m.threat_level))
 
 		# Row 2: sector name (left) + difficulty + hop count (right)
@@ -382,7 +389,8 @@ func _draw_fleet_movements(y: float, font: Font) -> float:
 		draw_string(font, Vector2(px + 12, ry), route,
 			HORIZONTAL_ALIGNMENT_LEFT, pw - 96, 9, side_col)
 		# Size pill, right-anchored.
-		_draw_pill(font, px + pw - 12.0, ry - 4.0, label, _move_size_col(sc, side_col))
+		UIChrome.draw_pill_right(self, font, px + pw - 12.0, ry - 4.0,
+			label, _move_size_col(sc, side_col))
 		ry += row_h
 	return y + panel_h + 6.0
 
@@ -474,7 +482,8 @@ func _draw_commanders_panel(y: float, font: Font) -> float:
 		# Sector + JOINT BATTLE badge (right side).
 		var sec_name := _sector_name(si)
 		if int(per_sector.get(si, 0)) >= 2:
-			var pill_left := _draw_pill(font, px + pw - 12.0, ry - 4.0, "JOINT BATTLE", C_WARN)
+			var pill_left := UIChrome.draw_pill_right(self, font,
+				px + pw - 12.0, ry - 4.0, "JOINT BATTLE", C_WARN)
 			var sz := font.get_string_size(sec_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
 			draw_string(font, Vector2(pill_left - 6.0 - sz.x, ry), sec_name,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
@@ -509,13 +518,15 @@ func _draw_sector_intel(y: float, font: Font) -> float:
 	# A live intel-reveal (RECON / SWEEP reward) shows a cyan [ REVEALED ] pill;
 	# otherwise the scan-status pill (SCANNED / NO INTEL).
 	if WarStateManager.is_sector_intel_revealed(idx):
-		_draw_pill(font, px + pw - 12.0, row_y - 4.0, "REVEALED", C_INTEL)
+		UIChrome.draw_pill_right(self, font, px + pw - 12.0, row_y - 4.0,
+			"REVEALED", C_INTEL)
 	else:
 		var pill := "SCANNED" if s.scanned else "NO INTEL"
 		var pill_col: Color = C_ACCENT if s.scanned else C_WARN
 		if not s.scanned and s.control == SectorData.SectorControl.ENEMY:
 			pill_col = C_DANGER
-		_draw_pill(font, px + pw - 12.0, row_y - 4.0, pill, pill_col)
+		UIChrome.draw_pill_right(self, font, px + pw - 12.0, row_y - 4.0,
+			pill, pill_col)
 
 	# Row 2: explicit FRIENDLY / ENEMY column heads + 1 px divider
 	row_y += 18.0
@@ -535,8 +546,10 @@ func _draw_sector_intel(y: float, font: Font) -> float:
 	for i in FLEET_CLASSES.size():
 		var key: String = FLEET_CLASSES[i][0]
 		var ry: float = rows_top + float(i) * row_h
-		var zebra: Color = C_PANEL_HI if (i % 2 == 0) else C_PANEL
-		draw_rect(Rect2(px + 8.0, ry, rows_w + 8.0, row_h), zebra)
+		# Canonical zebra parity raises the ODD rows (Phase 3 owner decision);
+		# this copy used to raise the even ones, so the intel table's striping
+		# is inverted from before. UIChrome.zebra_col(i, false) restores it.
+		draw_rect(Rect2(px + 8.0, ry, rows_w + 8.0, row_h), UIChrome.zebra_col(i))
 		var label_y := ry + 12.0
 		# Class label (left of the friendly column).
 		draw_string(font, Vector2(col_friendly_x, label_y),
@@ -565,7 +578,7 @@ func _draw_sector_intel(y: float, font: Font) -> float:
 	if not intel:
 		var box := Rect2(col_enemy_x + 6.0, rows_top,
 			col_w - 18.0, FLEET_CLASSES.size() * row_h - 2.0)
-		_dashed_rect(box, C_WARN, 4.0, 3.0)
+		UIChrome.draw_dashed_rect(self, box, C_WARN, 4.0, 3.0)
 		var msg := "REQUIRES RECON"
 		var sz := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
 		draw_string(font, Vector2(box.position.x + (box.size.x - sz.x) * 0.5,
@@ -583,56 +596,6 @@ func _draw_fleet_count(font: Font, right_x: float, baseline_y: float,
 	var sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
 	draw_string(font, Vector2(right_x - sz.x, baseline_y),
 		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
-
-
-func _dashed_rect(r: Rect2, col: Color, dash: float, gap: float) -> void:
-	var pts := [
-		[r.position, r.position + Vector2(r.size.x, 0)],
-		[r.position + Vector2(r.size.x, 0), r.position + r.size],
-		[r.position + r.size, r.position + Vector2(0, r.size.y)],
-		[r.position + Vector2(0, r.size.y), r.position],
-	]
-	for p in pts:
-		_dashed_line(p[0], p[1], col, 1.0, dash, gap)
-
-
-func _dashed_line(a: Vector2, b: Vector2, col: Color,
-		width: float, dash: float, gap: float) -> void:
-	var total := a.distance_to(b)
-	if total < 1.0:
-		return
-	var dir := (b - a) / total
-	var t := 0.0
-	var on := true
-	while t < total:
-		var seg: float = dash if on else gap
-		if on:
-			draw_line(a + dir * t, a + dir * minf(t + seg, total), col, width)
-		t += seg
-		on = !on
-
-
-# Stroked-capsule PILL — 1 px outline tinted by the semantic colour, a faint
-# fill of the same hue, and a centred label at size 9. Right-anchored at
-# (right_x, mid_y); returns the pill's left edge so callers can chain pills.
-func _draw_pill(font: Font, right_x: float, mid_y: float,
-		label: String, col: Color) -> float:
-	var sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
-	var pw := sz.x + 14.0
-	var ph := 15.0
-	var x := right_x - pw
-	var y := mid_y - ph * 0.5
-	var rect := Rect2(x, y, pw, ph)
-	draw_rect(rect, Color(col.r, col.g, col.b, 0.10))
-	# Stadium caps — two arcs + a connecting body rect read as a capsule.
-	var rad := ph * 0.5
-	draw_arc(Vector2(x + rad, mid_y), rad, PI * 0.5, PI * 1.5, 10, col, 1.0)
-	draw_arc(Vector2(x + pw - rad, mid_y), rad, -PI * 0.5, PI * 0.5, 10, col, 1.0)
-	draw_line(Vector2(x + rad, y), Vector2(x + pw - rad, y), col, 1.0)
-	draw_line(Vector2(x + rad, y + ph), Vector2(x + pw - rad, y + ph), col, 1.0)
-	draw_string(font, Vector2(x + (pw - sz.x) * 0.5, mid_y + 3.0),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col)
-	return x
 
 
 # ---------------------------------------------------------------------------
@@ -750,31 +713,23 @@ func _sector_name(idx: int) -> String:
 	return sectors[idx].sector_name
 
 
+# Strategic surface -> the semantic trio (TacticalPalette §3); the out-of-range
+# fallback is C_TEXT either way.
 func _control_color(control: int) -> Color:
-	match control:
-		SectorData.SectorControl.FRIENDLY:  return C_ACCENT
-		SectorData.SectorControl.CONTESTED: return C_WARN
-		SectorData.SectorControl.ENEMY:     return C_DANGER
-	return C_TEXT
+	return UIChrome.control_color(control, Pal.CTRL_STRATEGIC)
 
 
 func _diff_col(diff: int) -> Color:
 	if diff >= 5: return C_DANGER
-	if diff >= 4: return Color(0.95, 0.52, 0.12)
+	if diff >= 4: return C_ALERT
 	if diff >= 3: return C_WARN
 	return C_ACCENT
-
-
-func _pct_col(pct: float) -> Color:
-	if pct > 0.6:  return C_ACCENT
-	if pct > 0.3:  return C_WARN
-	return C_DANGER
 
 
 func _threat_col(threat: String) -> Color:
 	match threat:
 		"CRITICAL": return C_DANGER
-		"HIGH":     return Color(0.95, 0.52, 0.12)
+		"HIGH":     return C_ALERT
 		"MEDIUM":   return C_WARN
 		"LOW":      return C_TEXT
 	return C_DIM

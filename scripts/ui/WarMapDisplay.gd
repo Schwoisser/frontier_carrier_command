@@ -3,8 +3,11 @@ extends Node2D
 
 signal sector_selected(idx: int)
 
-# Source map dimensions (from SectorMapGenerator)
 const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
+const UIChrome    = preload("res://scripts/ui/UIChrome.gd")
+const Pal         = preload("res://scripts/render/TacticalPalette.gd")
+
+# Source map dimensions (from SectorMapGenerator)
 const SRC_W := 1800.0
 const SRC_H := 1200.0
 
@@ -20,25 +23,34 @@ const BLIP_R      := 14.0   # hex circumradius
 const HIT_R       := 20.0   # click hit radius
 const RING_R      := 18.0   # dashed selection / HQ ring
 
-# Palette
-const C_BG        := Color(0.04, 0.06, 0.10)
-const C_BORDER    := Color(0.14, 0.26, 0.20)
-const C_FRIENDLY  := Color(0.22, 0.92, 0.48)
-const C_CONTESTED := Color(0.92, 0.82, 0.12)
-const C_ENEMY     := Color(0.92, 0.22, 0.22)
-const C_LANE      := Color(0.14, 0.22, 0.28, 0.55)
-const C_TEXT      := Color(0.65, 0.88, 0.75)
-const C_SELECTED  := Color(1.00, 1.00, 0.55)
-const C_DIM       := Color(0.30, 0.45, 0.38)
+# Palette — aliased onto TacticalPalette (Phase 3). Local names stay so the
+# ~90 references below read unchanged.
+#
+# C_FRIENDLY / C_CONTESTED / C_ENEMY are the war map's local names for the HUD
+# SEMANTIC trio (accent / warn / danger) and always were — they are byte-
+# identical to it. The strategic surfaces paint sector control in the semantic
+# trio; the tactical surfaces use the deeper blip trio. See TacticalPalette §3.
+const C_BG        = Pal.C_BG
+const C_BORDER    = Pal.C_BORDER
+const C_FRIENDLY  = Pal.C_ACCENT
+const C_CONTESTED = Pal.C_WARN
+const C_ENEMY     = Pal.C_DANGER
+const C_LANE      = Pal.C_LANE
+const C_TEXT      = Pal.C_TEXT
+# Unified drift (Phase 3 owner decision): was (1.00, 1.00, 0.55) here.
+const C_SELECTED  = Pal.C_SELECT
+# Unified drift (Phase 3 owner decision): was (0.30, 0.45, 0.38) here — the
+# darkest of the three C_DIM values. Sector-name labels lift slightly.
+const C_DIM       = Pal.C_DIM
 # Elevation-fill + intel tokens (board palette additions — draw-trivial tints).
-const C_PANEL     := Color(0.039, 0.086, 0.125)
-const C_PANEL_HI  := Color(0.071, 0.133, 0.184)
+const C_PANEL     = Pal.C_PANEL
+const C_PANEL_HI  = Pal.C_PANEL_HI
 
 # Hex fills (semantic per SVG)
-const HEX_FILL_FRIENDLY  := Color(0.04, 0.06, 0.10)        # near-black
-const HEX_FILL_CONTESTED := Color(0.10, 0.10, 0.04)        # dark amber
-const HEX_FILL_ENEMY     := Color(0.23, 0.06, 0.06)        # dark red (#3A0E0E)
-const HEX_FILL_HQ        := Color(0.22, 0.92, 0.48, 0.10)  # faint accent
+const HEX_FILL_FRIENDLY  = Pal.HEX_FILL_FRIENDLY    # near-black
+const HEX_FILL_CONTESTED = Pal.HEX_FILL_CONTESTED   # dark amber
+const HEX_FILL_ENEMY     = Pal.HEX_FILL_ENEMY       # dark red (#3A0E0E)
+const HEX_FILL_HQ        = Pal.HEX_FILL_HQ          # faint accent
 
 var selected_idx: int = -1
 # Carrier's current sector — drawn with a distinct "YOU ARE HERE" marker and
@@ -77,7 +89,7 @@ func _draw() -> void:
 			if j <= i:
 				continue
 			var b := _map_to_screen(sectors[j].position)
-			_draw_dashed(a, b, C_LANE, 1.5, 7.0, 5.0)
+			UIChrome.draw_dashed_line(self, a, b, C_LANE, 1.5, 7.0, 5.0)
 
 	# NPC fleet formations — directional arrows along migration edges, drawn over
 	# the static jump lanes but under the sector blips (M5 legibility layer).
@@ -112,7 +124,7 @@ func _draw() -> void:
 
 		# HQ overlay: dashed outer ring + "HQ" text centered
 		if s.is_hq:
-			_draw_dashed_ring(sp, RING_R, C_FRIENDLY, 1.6, 3.0, 3.0)
+			UIChrome.draw_dashed_ring(self, sp, RING_R, C_FRIENDLY, 1.6, 3.0, 3.0)
 			var hq_sz := ThemeDB.fallback_font.get_string_size(
 				"HQ", HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
 			draw_string(ThemeDB.fallback_font,
@@ -141,7 +153,7 @@ func _draw() -> void:
 		if i == selected_idx:
 			var pulse_alpha: float = 0.7 + 0.3 * float(abs(sin(_pulse)))
 			var sel := Color(C_SELECTED.r, C_SELECTED.g, C_SELECTED.b, pulse_alpha)
-			_draw_dashed_ring(sp, RING_R, sel, 1.5, 3.0, 3.0)
+			UIChrome.draw_dashed_ring(self, sp, RING_R, sel, 1.5, 3.0, 3.0)
 
 		# Threat pulse brackets on high-threat sectors
 		var thr := s.threat_level()
@@ -224,22 +236,6 @@ func _sector_at(local_pos: Vector2) -> int:
 # Draw helpers
 # ---------------------------------------------------------------------------
 
-func _draw_dashed(a: Vector2, b: Vector2, col: Color,
-		width: float, dash: float, gap: float) -> void:
-	var total := a.distance_to(b)
-	if total < 1.0:
-		return
-	var dir := (b - a) / total
-	var t := 0.0
-	var on := true
-	while t < total:
-		var seg := dash if on else gap
-		if on:
-			draw_line(a + dir * t, a + dir * minf(t + seg, total), col, width)
-		t += seg
-		on = !on
-
-
 # "YOU ARE HERE" — carrier location marker. Glow-ring motif (three concentric
 # arcs at 0.20 / 0.40 / 0.85 alpha) plus four outward chevrons, gently pulsing.
 # Distinct from the dashed selection ring (single dashed yellow loop) and the
@@ -286,19 +282,6 @@ func _hex_points(center: Vector2, r: float) -> PackedVector2Array:
 	return pts
 
 
-# Dashed circular ring around a center.
-func _draw_dashed_ring(center: Vector2, r: float, col: Color, w: float,
-		dash_arc_deg: float, gap_arc_deg: float) -> void:
-	var dash_a: float = deg_to_rad(dash_arc_deg)
-	var gap_a:  float = deg_to_rad(gap_arc_deg)
-	var step: float = dash_a + gap_a
-	var t: float = 0.0
-	while t < TAU:
-		var seg_end: float = minf(t + dash_a, TAU)
-		draw_arc(center, r, t, seg_end, 6, col, w)
-		t += step
-
-
 # Small dashed scan crescent — sits above the hex on scanned enemy sectors
 # and lightly pulses to read as "intel locked, fleet visible in the panel".
 func _draw_scan_marker(center: Vector2) -> void:
@@ -325,12 +308,11 @@ func _draw_skull_glyph(center: Vector2, col: Color) -> void:
 	draw_rect(Rect2(center.x - 0.8, center.y + 0.6, 1.6, 0.8), col)
 
 
+# Strategic surface -> the semantic trio (TacticalPalette §3). Out-of-range
+# now falls back to C_TEXT (the shared helper's default) instead of white;
+# SectorControl only ever produces 0-2, so no live call reaches it.
 func _control_color(control: int) -> Color:
-	match control:
-		SectorData.SectorControl.FRIENDLY:  return C_FRIENDLY
-		SectorData.SectorControl.CONTESTED: return C_CONTESTED
-		SectorData.SectorControl.ENEMY:     return C_ENEMY
-	return Color.WHITE
+	return UIChrome.control_color(control, Pal.CTRL_STRATEGIC)
 
 
 func _hex_fill(control: int) -> Color:
@@ -345,23 +327,12 @@ func _hex_fill(control: int) -> Color:
 # §10 chrome
 # ---------------------------------------------------------------------------
 
-# L-shaped reticles at each corner (12-px arms, 0.6 alpha accent)
+# L-shaped reticles at each corner (14-px arms, 8 px inset, 0.6 alpha accent).
 func _draw_corner_reticles(w: float, h: float) -> void:
-	var col := Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.6)
-	var arm := 14.0
 	var inset := 8.0
-	# Top-left
-	draw_line(Vector2(inset, inset + arm), Vector2(inset, inset), col, 0.8)
-	draw_line(Vector2(inset, inset), Vector2(inset + arm, inset), col, 0.8)
-	# Top-right
-	draw_line(Vector2(w - inset - arm, inset), Vector2(w - inset, inset), col, 0.8)
-	draw_line(Vector2(w - inset, inset), Vector2(w - inset, inset + arm), col, 0.8)
-	# Bottom-left
-	draw_line(Vector2(inset, h - inset - arm), Vector2(inset, h - inset), col, 0.8)
-	draw_line(Vector2(inset, h - inset), Vector2(inset + arm, h - inset), col, 0.8)
-	# Bottom-right
-	draw_line(Vector2(w - inset - arm, h - inset), Vector2(w - inset, h - inset), col, 0.8)
-	draw_line(Vector2(w - inset, h - inset - arm), Vector2(w - inset, h - inset), col, 0.8)
+	UIChrome.draw_corner_reticles(self,
+		Rect2(inset, inset, w - inset * 2.0, h - inset * 2.0),
+		Color(C_FRIENDLY.r, C_FRIENDLY.g, C_FRIENDLY.b, 0.6), 14.0, 0.8)
 
 
 # Top-left ops label chip — header-band motif (C_PANEL_HI fill + 3 px accent
@@ -370,13 +341,10 @@ func _draw_header_chip() -> void:
 	var x := MARGIN
 	var y := MARGIN
 	var chip_w := 200.0
-	var chip_h := 18.0
-	draw_rect(Rect2(x, y, chip_w, chip_h), C_PANEL_HI)
-	draw_rect(Rect2(x, y, 3.0, chip_h), C_FRIENDLY)
 	var ticks := WarStateManager.supply_tier
 	var label := "FRONTIER MAP // OPS-%02d" % ticks
-	draw_string(ThemeDB.fallback_font, Vector2(x + 10, y + 13),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_FRIENDLY)
+	UIChrome.draw_header_band(self, ThemeDB.fallback_font, x, y, chip_w, label,
+		C_FRIENDLY, 18.0, 9, 10.0)
 
 
 # BFS shortest path from the carrier's current sector → selected_idx (falls
@@ -408,7 +376,7 @@ func _draw_active_route(sectors: Array) -> void:
 	for i in path.size() - 1:
 		var a: Vector2 = _map_to_screen(sectors[path[i]].position)
 		var b: Vector2 = _map_to_screen(sectors[path[i + 1]].position)
-		_draw_dashed(a, b, route_col, 2.2, 8.0, 4.0)
+		UIChrome.draw_dashed_line(self, a, b, route_col, 2.2, 8.0, 4.0)
 
 
 # ---------------------------------------------------------------------------
@@ -559,10 +527,8 @@ func _draw_legend(_total_w: float, total_h: float) -> void:
 	draw_rect(Rect2(lx, ly, lw, lh), C_PANEL)
 	draw_rect(Rect2(lx, ly, lw, lh), C_BORDER, false, 1.0)
 	var font := ThemeDB.fallback_font
-	draw_rect(Rect2(lx, ly, lw, 16.0), C_PANEL_HI)
-	draw_rect(Rect2(lx, ly, 3.0, 16.0), C_FRIENDLY)
-	draw_string(font, Vector2(lx + 10, ly + 12),
-		"LEGEND", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_FRIENDLY)
+	UIChrome.draw_header_band(self, font, lx, ly, lw, "LEGEND",
+		C_FRIENDLY, 16.0, 9, 10.0)
 
 	# Two columns of control swatches
 	var rows := [
@@ -585,6 +551,7 @@ func _draw_legend(_total_w: float, total_h: float) -> void:
 			C_TEXT if lbl == "FRIENDLY" else stroke)
 	# Active-route swatch (brighter/thicker dash, matches _draw_active_route)
 	var jp := Vector2(lx, ly) + Vector2(120, 54)
-	_draw_dashed(jp, jp + Vector2(24, 0), C_FRIENDLY, 2.2, 6.0, 3.0)
+	UIChrome.draw_dashed_line(self, jp, jp + Vector2(24, 0),
+		C_FRIENDLY, 2.2, 6.0, 3.0)
 	draw_string(font, jp + Vector2(30, 3),
 		"ROUTE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_TEXT)

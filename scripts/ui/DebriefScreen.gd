@@ -1,6 +1,7 @@
 extends Node2D
 
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 
 # =============================================================================
@@ -22,29 +23,32 @@ const LEFT_W    := 1248.0   # full-width single panel — refit/upgrades moved t
 const SCREEN_H  := 720.0
 
 # ---------------------------------------------------------------------------
-# Palette
+# Palette — aliased onto TacticalPalette (Phase 3). Every token here was
+# already byte-identical to the shared value, so the aliases change nothing.
+#
+# The sector-control trio moved out: the debrief is a TACTICAL surface, so it
+# reads Pal.CTRL_TACTICAL (blip green / C_WARN / blip red) through
+# UIChrome.control_color. Its old contested yellow (0.90, 0.80, 0.10) was a
+# fourth value existing nowhere else and is gone (owner decision).
 # ---------------------------------------------------------------------------
-const C_BG       := Color(0.04, 0.06, 0.10)
-const C_BORDER   := Color(0.14, 0.26, 0.20)
-const C_TEXT     := Color(0.65, 0.88, 0.75)
-const C_DIM      := Color(0.35, 0.52, 0.43)
-const C_ACCENT   := Color(0.22, 0.92, 0.48)
-const C_WARN     := Color(0.92, 0.82, 0.12)
-const C_DANGER   := Color(0.92, 0.22, 0.22)
-const C_SUCCESS  := Color(0.22, 0.92, 0.48)
-const C_FAILURE  := Color(0.92, 0.22, 0.22)
-const C_FRIENDLY := Color(0.20, 0.90, 0.45)
-const C_CONTESTED:= Color(0.90, 0.80, 0.10)
-const C_ENEMY    := Color(0.90, 0.22, 0.22)
-const C_BTN_IDLE := Color(0.06, 0.22, 0.14)
-const C_BTN_HOV  := Color(0.10, 0.38, 0.22)
-const C_BTN_BDR  := Color(0.22, 0.88, 0.48)
-const C_BTN_TXT  := Color(0.28, 1.00, 0.55)
+const C_BG       = Pal.C_BG
+const C_BORDER   = Pal.C_BORDER
+const C_TEXT     = Pal.C_TEXT
+const C_DIM      = Pal.C_DIM
+const C_ACCENT   = Pal.C_ACCENT
+const C_WARN     = Pal.C_WARN
+const C_DANGER   = Pal.C_DANGER
+const C_SUCCESS  = Pal.C_SUCCESS
+const C_FAILURE  = Pal.C_FAILURE
+const C_BTN_IDLE = Pal.C_BTN_IDLE
+const C_BTN_HOV  = Pal.C_BTN_HOVER
+const C_BTN_BDR  = Pal.C_BTN_BDR
+const C_BTN_TXT  = Pal.C_BTN_TEXT
 
 # §UI-pass elevation + intel tokens (procedural fill tiers — no shadows).
-const C_PANEL    := Color(0.039, 0.086, 0.125)
-const C_PANEL_HI := Color(0.071, 0.133, 0.184)
-const C_INTEL    := Color(0.310, 0.769, 0.878)
+const C_PANEL    = Pal.C_PANEL
+const C_PANEL_HI = Pal.C_PANEL_HI
+const C_INTEL    = Pal.C_INTEL
 
 # ---------------------------------------------------------------------------
 # State
@@ -127,11 +131,7 @@ func _draw_head(font: Font) -> float:
 
 	y += 60
 	# Dashed bottom rule — segments of 6 px on, 4 off
-	var dx := 20.0
-	while dx < 1260.0:
-		var x2: float = minf(dx + 6.0, 1260.0)
-		draw_line(Vector2(dx, y), Vector2(x2, y), C_BORDER, 1.0)
-		dx += 10.0
+	UIChrome.draw_dashed_rule(self, 20.0, 1260.0, y, C_BORDER)
 	return y + 12.0
 
 
@@ -174,7 +174,7 @@ func _draw_left(font: Font, y: float) -> void:
 	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "SUPPLY TIER", st_str, st_col); sy += 18
 	var hull_pct := float(_data.get("hull_pct_at_rtb", 1.0))
-	var hull_col := C_ACCENT if hull_pct >= 0.6 else (C_WARN if hull_pct >= 0.3 else C_DANGER)
+	var hull_col := UIChrome.pct_col(hull_pct)
 	_zebra_fill(px, sy, pw, 18.0, ri); ri += 1
 	_stat_line(font, px, sy, pw, "CARRIER HULL",
 		"%.0f%%" % (hull_pct * 100.0), hull_col); sy += 18
@@ -330,7 +330,7 @@ func _draw_continue(font: Font) -> void:
 	# friendly base — the mission ending no longer heals the carrier.
 	# Hull status is colour-coded; the repair hint is promoted to C_INTEL.
 	var hull_pct := float(_data.get("hull_pct_at_rtb", GameManager.carrier_hull_pct))
-	var hull_col: Color = C_ACCENT if hull_pct >= 0.6 else (C_WARN if hull_pct >= 0.3 else C_DANGER)
+	var hull_col: Color = UIChrome.pct_col(hull_pct)
 	var hull_tag: String
 	if hull_pct >= 0.6:
 		hull_tag = "NOMINAL"
@@ -397,32 +397,26 @@ func _draw_panel_chrome(x: float, y: float, w: float, h: float) -> void:
 
 
 # §UI-pass section header band — C_PANEL_HI fill + 3 px left accent stripe.
+# 18 px band, size-11 label at x + 12, baseline y + h/2 + 4 — unchanged.
 func _draw_section_band(font: Font, x: float, y: float, w: float,
 		label: String) -> void:
-	draw_rect(Rect2(x, y, w, 18.0), C_PANEL_HI)
-	draw_rect(Rect2(x, y, 3.0, 18.0), C_ACCENT)
-	draw_string(font, Vector2(x + 12.0, y + 13.0), label,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
+	UIChrome.draw_header_band(self, font, x, y, w, label, C_ACCENT, 18.0, 11)
 
 
 # §UI-pass zebra-row fill — alternating C_PANEL / C_PANEL_HI per index.
+# CHANGED (Phase 3 owner decision): the canonical parity raises the ODD rows,
+# so every table on this screen is striped the other way round from before.
+# UIChrome.draw_zebra_row(..., false) restores the old parity.
 func _zebra_fill(x: float, y: float, w: float, h: float, idx: int) -> void:
-	draw_rect(Rect2(x, y, w, h), C_PANEL_HI if (idx % 2 == 0) else C_PANEL)
+	UIChrome.draw_zebra_row(self, Rect2(x, y, w, h), idx)
 
 
 # §UI-pass stadium pill — stroked capsule with semantic tint + centred label 9.
+# No fill, 14-point arcs, baseline cy + 3.5 — unchanged.
 func _draw_pill(font: Font, x: float, y: float, w: float, h: float,
 		label: String, tint: Color) -> void:
-	var r := h * 0.5
-	var cy := y + r
-	# Stroked capsule outline — two side arcs + top/bottom lines (fill: none).
-	draw_arc(Vector2(x + r, cy), r, PI * 0.5, PI * 1.5, 14, tint, 1.0)
-	draw_arc(Vector2(x + w - r, cy), r, -PI * 0.5, PI * 0.5, 14, tint, 1.0)
-	draw_line(Vector2(x + r, y), Vector2(x + w - r, y), tint, 1.0)
-	draw_line(Vector2(x + r, y + h), Vector2(x + w - r, y + h), tint, 1.0)
-	var s := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
-	draw_string(font, Vector2(x + (w - s.x) * 0.5, cy + 3.5),
-		label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, tint)
+	UIChrome.draw_pill(self, font, Rect2(x, y, w, h), label, tint,
+		0.0, 9, 14, 3.5)
 
 
 # Stat-line is +2 px lower in DebriefScreen than the shared default;
@@ -432,12 +426,12 @@ func _stat_line(font: Font, x: float, y: float, w: float,
 	UIChrome.draw_stat_line(self, font, x, y + 2.0, w, key, value, val_col)
 
 
+# Tactical surface -> the deeper BLIP trio (TacticalPalette §3). CHANGED:
+# contested now reads C_WARN (0.92, 0.82, 0.12) instead of this screen's own
+# (0.90, 0.80, 0.10), and an out-of-range control falls back to C_TEXT rather
+# than C_DIM — SectorControl only ever produces 0-2, so nothing live hits it.
 func _ctrl_col(control: int) -> Color:
-	match control:
-		0: return C_FRIENDLY
-		1: return C_CONTESTED
-		2: return C_ENEMY
-	return C_DIM
+	return UIChrome.control_color(control, Pal.CTRL_TACTICAL)
 
 
 func _ctrl_lbl(control: int) -> String:

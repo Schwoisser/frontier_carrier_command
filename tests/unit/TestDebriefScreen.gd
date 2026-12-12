@@ -1,6 +1,8 @@
 extends "res://tests/TestBase.gd"
 
 const WingDataScript = preload("res://scripts/data/WingData.gd")
+const UIChrome = preload("res://scripts/ui/UIChrome.gd")
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
 
 # =============================================================================
 #  TestDebriefScreen — covers the pure helpers in DebriefScreen.gd:
@@ -14,10 +16,15 @@ const WingDataScript = preload("res://scripts/data/WingData.gd")
 #  TestUpgradeScreen / TestNewFeatures.
 # =============================================================================
 
+# Expected sector-control colours, written out as literals so this suite still
+# pins the values rather than restating whatever the palette happens to say.
+# The debrief is a TACTICAL surface: the deeper blip green / red, with C_WARN
+# standing in for contested (Phase 3 owner decision — the screen's own
+# (0.90, 0.80, 0.10) was a fourth yellow existing nowhere else).
 const C_FRIENDLY := Color(0.20, 0.90, 0.45)
-const C_CONTESTED:= Color(0.90, 0.80, 0.10)
+const C_CONTESTED:= Color(0.92, 0.82, 0.12)   # == TacticalPalette.C_WARN
 const C_ENEMY    := Color(0.90, 0.22, 0.22)
-const C_DIM      := Color(0.35, 0.52, 0.43)
+const C_TEXT     := Color(0.65, 0.88, 0.75)   # out-of-range fallback
 
 
 func _init() -> void:
@@ -107,14 +114,13 @@ func _test_format_duration() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Mirror of _ctrl_col / _ctrl_lbl (matches SectorData.SectorControl ordering)
+# _ctrl_col is no longer mirrored: DebriefScreen._ctrl_col is a one-liner onto
+# UIChrome.control_color(control, Pal.CTRL_TACTICAL), so the suite calls the
+# real shared helper with the real trio. _ctrl_lbl is still a mirror (it is a
+# plain string match living on the screen).
 # ---------------------------------------------------------------------------
 func _ctrl_col(control: int) -> Color:
-	match control:
-		0: return C_FRIENDLY
-		1: return C_CONTESTED
-		2: return C_ENEMY
-	return C_DIM
+	return UIChrome.control_color(control, Pal.CTRL_TACTICAL)
 
 
 func _ctrl_lbl(control: int) -> String:
@@ -126,11 +132,17 @@ func _ctrl_lbl(control: int) -> String:
 
 
 func _test_ctrl_col() -> void:
-	eq("0 → friendly green", _ctrl_col(0), C_FRIENDLY)
-	eq("1 → contested gold", _ctrl_col(1), C_CONTESTED)
-	eq("2 → enemy red",      _ctrl_col(2), C_ENEMY)
-	eq("out of range → dim", _ctrl_col(99), C_DIM)
-	eq("negative → dim",     _ctrl_col(-1), C_DIM)
+	eq("0 → friendly blip green", _ctrl_col(0), C_FRIENDLY)
+	eq("1 → contested warn amber", _ctrl_col(1), C_CONTESTED)
+	eq("2 → enemy blip red",      _ctrl_col(2), C_ENEMY)
+	eq("out of range → text",     _ctrl_col(99), C_TEXT)
+	eq("negative → text",         _ctrl_col(-1), C_TEXT)
+	# The tactical trio must stay distinct from the strategic one: a debrief
+	# that silently started drawing accent green would pass every test above.
+	var tac_friendly: Color = Pal.CTRL_TACTICAL[0]
+	var str_friendly: Color = Pal.CTRL_STRATEGIC[0]
+	ok("tactical friendly != strategic friendly", tac_friendly != str_friendly)
+	eq("tactical trio has three members", Pal.CTRL_TACTICAL.size(), 3)
 
 
 # ---------------------------------------------------------------------------

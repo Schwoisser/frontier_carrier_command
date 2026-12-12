@@ -13,6 +13,7 @@ const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
 const MainNav = preload("res://scripts/ui/MainNav.gd")
 const SectorGraph = preload("res://scripts/data/SectorGraph.gd")
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
 # Seconds a missile / torpedo / bolt shows a launch flash at its muzzle.
 const PROJ_MUZZLE_TIME: float = 0.08
 const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
@@ -68,7 +69,10 @@ const C_ENEMY    := Color(0.90, 0.22, 0.22)
 # appears in multiplayer. (Agent #5 — see docs/rendering.md § Colors.)
 const C_ALLY     := Color(0.28, 0.76, 0.72)
 const C_TEXT     := Color(0.65, 0.88, 0.75)
-const C_DIM      := Color(0.32, 0.50, 0.40)
+# Unified onto the palette's canonical dim (owner decision, 2026-12-12).
+# This LIFTS secondary HUD text slightly: the HUD's old 0.32/0.50/0.40 was
+# the last declarer of a third C_DIM value.
+const C_DIM      = Pal.C_DIM
 const C_ACCENT   := Color(0.22, 0.92, 0.48)
 const C_WARN     := Color(0.92, 0.82, 0.12)
 const C_DANGER   := Color(0.92, 0.22, 0.22)
@@ -238,8 +242,24 @@ const _FORMATION_V: Array = [
 	Vector2( 44.0,  40.0),    # outer-right trailer
 ]
 
-# Safe distance for RECON wings on SCOUT order (just above max enemy detect range)
-const SCOUT_SAFE_DIST := 520.0
+# Standoff a SCOUT / RECON airframe holds on RECON order: it breaks away from
+# any VISIBLE enemy closer than this. "Safe" means outside every enemy sensor
+# envelope, so the value is bracketed by two live tables, not picked freely:
+#
+#   floor — max(ENEMY_STATS[*][4]) = the frigate picket at 620. Enemy detect
+#     range IS aggro range (docs/combat.md § Fog of War), so a standoff below it
+#     parks the scout inside the picket's acquisition radius; at 520 it did.
+#   ceiling — min(WING_STATS["RECON"/"SCOUT"][6]) = RECON's own 800 px sensors.
+#     The retreat only triggers on enemies in the side's visibility set, so a
+#     standoff at or past the airframe's own detect range makes it flee the
+#     instant anything appears and never observe at all.
+#
+# 700 sits inside that 620..800 window with the margin weighted toward the
+# ceiling: the 100 px of sensor headroom is a hard functional requirement (no
+# sight, no retreat), while the 80 px over the picket is a soft buffer — ample,
+# since a frigate closes at 92 px/s against a 270 px/s scout that re-evaluates
+# every sim tick. TestFogOfWar pins both sides of the bracket off the tables.
+const SCOUT_SAFE_DIST := 700.0
 
 # ESCORT order: any visible enemy within this radius of the carrier is engaged
 const ESCORT_THREAT_RANGE := 600.0

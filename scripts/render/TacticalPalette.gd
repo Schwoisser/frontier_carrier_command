@@ -107,17 +107,17 @@ const C_LANE        := Color(0.14, 0.22, 0.28, 0.55)   # WarMapDisplay
 #    Each variant keeps its own name so the drift stays visible in a diff.
 # ===========================================================================
 
-# ── C_DIM — three values ───────────────────────────────────────────────────
-# C_DIM_MENU  (0.35, 0.52, 0.43)  DebriefScreen, DrydockOverlay, LoadoutScreen,
-#                                 LobbyScreen, MainMenu, MissionBadge,
-#                                 StrategicOverlay, UIChrome   (8 files)
-# C_DIM_HUD   (0.32, 0.50, 0.40)  TacticalView                 (-0.02/-0.02/-0.03)
-# C_DIM_MAP   (0.30, 0.45, 0.38)  WarMapDisplay                (-0.05/-0.07/-0.05)
-# They form a monotone darkening ladder with no comment anywhere explaining
-# it. RECOMMENDATION: unify on C_DIM_MENU. The deltas are below a JND against
-# the near-black radar ground, nothing reads "deliberately darker here", and
-# the two outliers are exactly the two files that were written first. Flagged,
-# not done: unifying repaints secondary text on the live HUD and the war map.
+# ── C_DIM — RESOLVED 2026-12-12 (owner decision: unify on C_DIM_MENU) ──────
+# C_DIM_MENU  (0.35, 0.52, 0.43)  the canonical value; `C_DIM` aliases it and
+#                                 every migrated screen now points at it.
+# C_DIM_MAP   (0.30, 0.45, 0.38)  WarMapDisplay's old darker value — NO LONGER
+#                                 USED, kept only so the diff stays legible.
+#                                 Delete once nobody is eyeballing the change.
+# C_DIM_HUD   (0.32, 0.50, 0.40)  TacticalView's old value — NO LONGER USED.
+#                                 It was the last declarer of a third C_DIM, so
+#                                 pointing it at the canonical token is what
+#                                 actually closed this conflict. Kept only so
+#                                 the change stays legible in a diff.
 const C_DIM_MENU := Color(0.35, 0.52, 0.43)
 const C_DIM_HUD  := Color(0.32, 0.50, 0.40)
 const C_DIM_MAP  := Color(0.30, 0.45, 0.38)

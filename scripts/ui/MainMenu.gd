@@ -3,6 +3,8 @@ extends Node2D
 const Factions = preload("res://scripts/data/Factions.gd")
 const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
 const MainNav = preload("res://scripts/ui/MainNav.gd")
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
+const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 
 # ---------------------------------------------------------------------------
 # Layout constants — mirrors `Frontier Carrier Command UI.html`
@@ -11,23 +13,29 @@ const SCREEN_W := 1280.0
 const SCREEN_H := 720.0
 const CENTER   := Vector2(640.0, 360.0)
 
-# Palette — same vocabulary as BaseScreen.gd
-const C_BG          := Color(0.04, 0.06, 0.10)
-const C_BG_DEEP     := Color(0.02, 0.03, 0.06)
+# Palette — tokens come from TacticalPalette (RefactorPlan Phase 3). Every one
+# of these was already byte-identical to the canonical value, so aliasing them
+# changes nothing on screen. C_ACCENT_HOT is this screen's name for the shared
+# button-label green (Pal.C_BTN_TEXT).
+const C_BG          := Pal.C_BG
+const C_BG_DEEP     := Pal.C_BG_DEEP
+const C_HEADER      := Pal.C_HEADER
+const C_DIM         := Pal.C_DIM_MENU
+const C_TEXT        := Pal.C_TEXT
+const C_ACCENT      := Pal.C_ACCENT
+const C_ACCENT_HOT  := Pal.C_BTN_TEXT
+const C_DANGER      := Pal.C_DANGER
+const C_PANEL       := Pal.C_PANEL
+const C_PANEL_HI    := Pal.C_PANEL_HI
+
+# File-specific. The two red chrome tints exist only here (the QUIT / overwrite
+# ladder), and the menu backdrop grid is NOT the world radar grid that shares
+# its name — see TacticalPalette section 2, which keeps the two deliberately
+# apart. Left as literals so that documented split stays visible in a diff.
 const C_GRID        := Color(0.08, 0.15, 0.12)
 const C_GRID_FAINT  := Color(0.05, 0.10, 0.08)
-const C_HEADER      := Color(0.24, 0.40, 0.32)
-const C_DIM         := Color(0.35, 0.52, 0.43)
-const C_TEXT        := Color(0.65, 0.88, 0.75)
-const C_ACCENT      := Color(0.22, 0.92, 0.48)
-const C_ACCENT_HOT  := Color(0.28, 1.00, 0.55)
-const C_DANGER      := Color(0.92, 0.22, 0.22)
 const C_DANGER_BDR  := Color(0.60, 0.20, 0.20)
 const C_DANGER_TEXT := Color(1.00, 0.46, 0.46)
-
-# Elevation-fill tiers + intel cyan (shared design-system additions).
-const C_PANEL    := Color(0.039, 0.086, 0.125)
-const C_PANEL_HI := Color(0.071, 0.133, 0.184)
 
 # Button geometry — seven stacked (3 size variants + LOAD + SKIRMISH + MULTIPLAYER + EXIT)
 const BTN_W      := 480.0
@@ -144,19 +152,15 @@ func _draw_radar_rings() -> void:
 	var col := Color(C_GRID.r, C_GRID.g, C_GRID.b, 0.55)
 	draw_arc(CENTER, 120.0, 0.0, TAU, 96, col, 1.0)
 	draw_arc(CENTER, 220.0, 0.0, TAU, 96, col, 1.0)
-	# Dashed ring at 320 — emulate via short arc segments
-	_draw_dashed_ring(320.0, 3.0, 5.0, col)
-	# Faint outer dashed ring
-	_draw_dashed_ring(420.0, 2.0, 8.0, Color(col.r, col.g, col.b, 0.4))
-
-
-func _draw_dashed_ring(radius: float, dash_arc_deg: float, gap_arc_deg: float, col: Color) -> void:
-	var step := deg_to_rad(dash_arc_deg + gap_arc_deg)
-	var on   := deg_to_rad(dash_arc_deg)
-	var a := 0.0
-	while a < TAU:
-		draw_arc(CENTER, radius, a, a + on, 6, col, 1.0)
-		a += step
+	# Dashed rings at 320 / 420 — short arc segments, 6 points each.
+	# The local copy this replaced never clamped its final dash to TAU, so the
+	# loop (which accumulates in radians while the call sites divide 360 evenly
+	# in DEGREES) always landed a few ULPs short and drew one extra dash over
+	# the first one: a double-bright nick at 3 o'clock on both rings.
+	# UIChrome.draw_dashed_ring clamps, so that nick is gone.
+	UIChrome.draw_dashed_ring(self, CENTER, 320.0, col, 1.0, 3.0, 5.0, 6)
+	UIChrome.draw_dashed_ring(self, CENTER, 420.0,
+		Color(col.r, col.g, col.b, 0.4), 1.0, 2.0, 8.0, 6)
 
 
 func _draw_radar_sweep() -> void:
@@ -187,22 +191,13 @@ func _draw_radar_sweep() -> void:
 
 
 func _draw_corner_brackets() -> void:
-	var len := 36.0
+	# Eight L-brackets inset from the screen edge. The shared helper takes the
+	# already-inset rect and the already-alpha'd colour, so the geometry and
+	# the draw order are byte-for-byte what the local copy produced.
 	var pad := 18.0
-	var col := Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.85)
-	var w := 1.5
-	# top-left
-	draw_line(Vector2(pad, pad), Vector2(pad + len, pad), col, w)
-	draw_line(Vector2(pad, pad), Vector2(pad, pad + len), col, w)
-	# top-right
-	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad - len, pad), col, w)
-	draw_line(Vector2(SCREEN_W - pad, pad), Vector2(SCREEN_W - pad, pad + len), col, w)
-	# bottom-left
-	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad + len, SCREEN_H - pad), col, w)
-	draw_line(Vector2(pad, SCREEN_H - pad), Vector2(pad, SCREEN_H - pad - len), col, w)
-	# bottom-right
-	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad - len, SCREEN_H - pad), col, w)
-	draw_line(Vector2(SCREEN_W - pad, SCREEN_H - pad), Vector2(SCREEN_W - pad, SCREEN_H - pad - len), col, w)
+	UIChrome.draw_corner_reticles(self,
+		Rect2(pad, pad, SCREEN_W - pad * 2.0, SCREEN_H - pad * 2.0),
+		Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.85), 36.0, 1.5)
 
 
 func _draw_title(font: Font) -> void:
@@ -366,11 +361,11 @@ func _draw_faction_panel(font: Font, x: float, heading: String, key: String,
 	draw_rect(rect, Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.92))
 	draw_rect(rect, edge, false, 1.0)
 
-	# Header band — stripe + heading (left), hotkey (right).
-	draw_rect(Rect2(x, FAC_Y, FAC_W, FAC_BAND_H), C_PANEL_HI)
-	draw_rect(Rect2(x, FAC_Y, BTN_STRIPE, FAC_BAND_H), mark)
-	draw_string(font, Vector2(x + FAC_PAD, FAC_Y + 13.0), heading,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, mark)
+	# Header band — stripe + heading (left), hotkey (right). The band is the
+	# shared motif: FAC_BAND_H (18) tall, size-10 label at FAC_PAD, baseline
+	# y + h/2 + 4 — exactly what the helper's parameters express.
+	UIChrome.draw_header_band(self, font, x, FAC_Y, FAC_W, heading, mark,
+		FAC_BAND_H, 10, FAC_PAD, 4.0, BTN_STRIPE)
 	var key_lbl := "[%s] NEXT" % key
 	var key_w := font.get_string_size(key_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
 	draw_string(font, Vector2(x + FAC_W - FAC_PAD - key_w, FAC_Y + 13.0), key_lbl,

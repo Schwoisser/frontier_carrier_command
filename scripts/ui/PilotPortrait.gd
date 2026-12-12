@@ -11,13 +11,21 @@ extends RefCounted
 # Usage from any CanvasItem _draw():
 #   PilotPortrait.draw(self, Vector2(x, y), pilot, 1.0)
 
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
+
 const TILE := 32.0
 
-const C_BG     := Color(0.04, 0.06, 0.10)
-const C_ACCENT := Color(0.22, 0.92, 0.48)
-const C_BODY   := Color(0.65, 0.88, 0.75)
-const C_WARN   := Color(0.92, 0.82, 0.12)
-const C_DANGER := Color(0.95, 0.22, 0.22)
+# Palette tokens come from TacticalPalette (RefactorPlan Phase 3); the local
+# names stay so the draw body below is untouched.
+# C_DANGER was the one outlier in the whole repo at (0.95, 0.22, 0.22) -- a
+# 3 % red lift on one 32 px widget against eleven other uses of the same
+# semantic red. Unified on the owner's call, so the KIA border and cross are
+# very slightly less red than before.
+const C_BG     := Pal.C_BG
+const C_ACCENT := Pal.C_ACCENT
+const C_BODY   := Pal.C_TEXT
+const C_WARN   := Pal.C_WARN
+const C_DANGER := Pal.C_DANGER
 
 
 static func draw(c: CanvasItem, top_left: Vector2, pilot: PilotData,

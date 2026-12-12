@@ -21,11 +21,16 @@ extends Control
 # tree is built in code so the .tscn stays a thin root-Control stub; everything
 # the player touches is created and laid out here in _ready.
 
-const C_BG     := Color(0.04, 0.06, 0.10)
-const C_TEXT   := Color(0.65, 0.88, 0.75)
-const C_DIM    := Color(0.35, 0.52, 0.43)
-const C_ACCENT := Color(0.22, 0.92, 0.48)
-const C_DANGER := Color(0.92, 0.22, 0.22)
+const Pal = preload("res://scripts/render/TacticalPalette.gd")
+
+# Palette tokens from TacticalPalette (RefactorPlan Phase 3). Every value here
+# was already byte-identical to the canonical token, so this is an aliasing
+# change with no visual effect.
+const C_BG     := Pal.C_BG
+const C_TEXT   := Pal.C_TEXT
+const C_DIM    := Pal.C_DIM_MENU
+const C_ACCENT := Pal.C_ACCENT
+const C_DANGER := Pal.C_DANGER
 
 const Factions = preload("res://scripts/data/Factions.gd")
 const FactionBrief = preload("res://scripts/ui/FactionBrief.gd")
