@@ -212,9 +212,10 @@ Files:
 |---|---|
 | `scripts/data/Factions.gd` | Registry: ids, names, tags, rosters, hull names. |
 | `scripts/data/factions/FactionBase.gd` | Base class of a faction package. Documents the hull-definition shape and every hook. |
-| `scripts/data/factions/Federation.gd`, `CaveCats.gd`, `Lyceum.gd`, `Litany.gd` | One package per faction. The three non-Federation files are stubs. |
+| `scripts/data/factions/Federation.gd`, `CaveCats.gd`, `Lyceum.gd`, `Litany.gd` | One package per faction. (Written during F0a, when the three non-Federation files were stubs; F1–F3 filled them in — `842a7e5`.) |
 | `scripts/data/FactionHulls.gd` | The one resolver: stats, weapons, ordnance, slots, cost, hull points by `(faction, role)`; role substitution; the handler registry. |
-| `scripts/render/ShipVisuals.gd` | The one draw entry point and the visual-key resolver. |
+| `scripts/render/ShipVisuals.gd` | The one draw entry point and the visual-key resolver. Also `draw_icon` (wing-panel / shop / loadout list icons) and the `LENGTH_PX` size table. |
+| `scripts/render/FxVisuals.gd` | Weapon and effect sprites, plus the per-faction `ENGINE` / `MUZZLE` / `TRACER_TINT` looks (added with the sprite pass, `bb0855b`). Render only. |
 
 Reference all of them with `const X = preload(...)`, never by bare class name.
 
@@ -332,7 +333,9 @@ Rules for a trait:
   shooter's `team` (a tracer may add `variant_id` and `lighten`); the view
   colours it with `_tracer_color` / `_team_color` against `_local_team`. A
   sim hook never reads a view colour. A fixed-colour cue stores `col` and no
-  `team`.
+  `team`. A shot also stores the shooter's `faction` as *render data only*, for
+  `FxVisuals.projectile_sprite` / `TRACER_TINT` / `MUZZLE`; side still reads as
+  side because the side marker is drawn on top.
 - **Random numbers** come from `SimRandom` with a key built from the sim tick
   and unit ids.
 - **Limits of the hooks today.** A projectile whose shooter died before impact
@@ -348,21 +351,27 @@ Rules for a trait:
 #### Draw seam
 
 `ShipVisuals.draw_ship(canvas, faction, unit_type, carrier_class, pos, facing,
-col, hull = 1.0, variant = "")` is the only call that draws a ship. A ship is
-drawn by the first of these that applies:
+col, hull = 1.0, variant = "", size_px = 0.0)` is the only call that draws a
+ship. A ship is drawn by the first of these that applies:
 
-1. **Its sprite**, found by `ShipVisuals.texture_for()` through
-   `key_chain()`. The lookup and its cache exist; the texture draw step is not
-   wired, because no file exists yet. Wire it in `draw_ship` when the first PNG
-   lands (size table and side marker: `specs/sprite-assets.md` §2.2 and §3).
+1. **Its sprite**, found by `ShipVisuals.sprite_entry()` through `key_chain()`
+   and drawn by `_draw_sprite` at its `LENGTH_PX` / `CARRIER_LENGTH_PX` length,
+   with a baked side-colour outline (size table and side marker:
+   `specs/sprite-assets.md` §2.2 and §3).
 2. **Its faction's placeholder**: `draw_placeholder(...)` returning `true`.
 3. **The Federation blip**: the canvas' own `_draw_federation_ship(unit_type,
    carrier_class, pos, facing, col, hull, variant)`. `TacticalView` and
    `LoadoutScreen` each have one; it calls the existing `_blip_*` / icon
    functions, which were not moved or changed.
 
-Today every ship ends at step 3. `variant` is `""`, `stealth` or `decoy` and
-only means something to the procedural blip.
+**Status 2026-12-11:** the draw step is wired (`bb0855b`) and all 35 roster keys
+have a PNG, so every rostered ship ends at step 1. Steps 2–3 still carry the
+hulls with no file: the group-B variants (`carrier_escort`, `carrier_super`,
+`support_carrier`, `transport`, `station`, `shuttle`) after their own fallbacks
+run out. `variant` is `""`, `stealth` or `decoy` and only means something to the
+procedural blip. A sibling entry point, `ShipVisuals.draw_icon(...)`, draws the
+simplified list icon from `assets/sprites/icons/<faction>/<role>.png` for the
+wing panel / shop / loadout rows, falling back to `draw_ship`.
 
 **Visual key:** `ShipVisuals.visual_key(faction, unit_type, carrier_class)` →
 `"<faction>/<role>"`, lower-case. Texture path:
@@ -422,6 +431,10 @@ always showed.
 | F3 | **Litany:** data file, traits (aegis, plasma bolts, zeal, rout), placeholder silhouettes, tests. | F0a |
 | F4 | **Balance and integration:** headless faction-duel tool (equal-cost bot fleets, N seeds, win-rate table for all six pairings), `AbstractCombat` weights, bot purchases, docs, `mp_match_test` with mixed factions. | F1–F3 |
 
+**Status:** F0a–F0b `b739984`, F1–F3 `842a7e5` (+ the §7.2 fix pass `9ccfc05`), F4
+`4d25974` / `fd157df` / `427b729`. All six packages have landed; the *balance
+pass* F4 was meant to enable has not been run — see §7.1 and §7.10.
+
 Tests every faction package must add: registry integrity (every rostered role
 resolves stats, weapons and a visual key), each trait in isolation, a determinism
 replay with that faction on both sides, and a Federation regression (all
@@ -432,8 +445,23 @@ existing suites green).
 - Carrier classes (Escort / Fleet / Super) keep their meaning for every
   faction. Each faction has one carrier sprite first; the Escort and Super
   variants are group B of `specs/sprite-assets.md`.
+  *(State 2026-12-11: still true. Group B is undelivered, so
+  `ShipVisuals.key_chain` falls `carrier_escort` / `carrier_super` /
+  `support_carrier` back to `<faction>/carrier.png`, drawn at its own length
+  from `CARRIER_LENGTH_PX` / `LENGTH_PX`.)*
 - Armory: faction weapons reuse the existing slot classes where they fit. A
   slot with no variants shows stock only.
+  *(State 2026-12-11: still the rule, and the no-variant case is unexercised —
+  every `slot_classes` entry in `CaveCats.gd` / `Lyceum.gd` / `Litany.gd` is one
+  of `L_CANNON`, `M_CANNON`, `H_CANNON`, `CAP_CANNON_LIGHT/MEDIUM/HEAVY`,
+  `MISSILE`, `TORPEDO`, `CAP_MISSILE`, `CAP_TORPEDO_LR`, and each of those has
+  entries in `Weapons.WEAPON_VARIANTS`. If a faction ever did add a class with
+  no variants, the armory would render an **empty** variant column rather than a
+  synthesized stock row: `LoadoutScreen` iterates `WEAPON_VARIANTS.get(class, [])`
+  and `CampaignCommands.stock_variant_id` returns `""`. Decide which of the two
+  you meant before adding such a class. Slot *labels* are faction-aware
+  (`Weapons.WING_SLOT_LABEL`, keyed on `(faction, role)`); variant *names* are
+  not — see §7.5.)
 - Pilot names and portraits per faction: not in this pass.
 - Faction-specific missions or war-map behaviour: not in this pass.
 
@@ -441,8 +469,10 @@ existing suites green).
 
 Written mid-flight so a fresh session can pick up. F1–F3 is committed and
 pushed as `842a7e5`; the fix pass on top of it (§7.2) was reviewed, verified
-and committed on 2026-12-07. F4 (§7.2a step 5) is done in the working tree,
-uncommitted, as of 2026-12-08; results and open items are in §7.10.
+and committed on 2026-12-07. **F4 landed on `main` across three commits**
+(see §7.2a step 5 and §7.10 for what is in which); results and the open
+balance items are in §7.10. Everything below this line that still says
+"uncommitted" has been corrected in place.
 
 ### 7.1 State
 
@@ -451,12 +481,16 @@ uncommitted, as of 2026-12-08; results and open items are in §7.10.
 | F1–F3 combined tree (`842a7e5`) | Committed, pushed | 2026-12-06: full suite 41 suites / 5103 assertions pass; 12 lockstep matches all LOCKSTEP OK (FED-only `1v1`/`coop`/`campaign` with AI=FED, `1v1` CAT,LYC / LYC,LIT / LIT,CAT, `campaign` CAT,LYC, `coop` with AI = CAT, LYC, LIT). |
 | Whole-diff review of `842a7e5` | Done 2026-12-06 | Review agent. No desync bugs. Findings triaged with Milan into Fix / Drop; see §7.3 and §7.8 status blocks. |
 | `campaign: sector instances live` harness FAIL | Cause found | 2/5 runs on HEAD and 2/5 on `b739984`, so it predates factions. The harness jumps the host to `adjacent_indices[0]`; when that is the guest's sector the two merge and only one instance is left. Reproducible with match seed 2283737433. |
-| Fix pass (§7.2) | Reviewed, committed 2026-12-07 | Diff review: no desync, no loosened assertion; stale hash comment fixed. Full suite 41 suites / 5120 assertions pass. 9 lockstep matches all LOCKSTEP OK with zero `[MPTEST] FAIL`: FED `1v1`, `1v1` LYC,LIT and LIT,CAT, `coop` AI=LIT, and 5× `campaign` AI=FED (the instance check failed 2/5 before H1). |
+| Fix pass (§7.2) | Reviewed, committed 2026-12-07 as `9ccfc05` | Diff review: no desync, no loosened assertion; stale hash comment fixed. Full suite 41 suites / 5120 assertions pass. 9 lockstep matches all LOCKSTEP OK with zero `[MPTEST] FAIL`: FED `1v1`, `1v1` LYC,LIT and LIT,CAT, `coop` AI=LIT, and 5× `campaign` AI=FED (the instance check failed 2/5 before H1). |
+| F4 (§7.10) | Committed 2026-12-08 as `4d25974` + `fd157df` + `427b729` | Duel tables in §7.10. No stat tuned, every `abstract_mul` still 1.0 — the balance pass itself is **not** done. |
+| Phase-1 audit fix pass (`88b4a22`, 2026-12-11) | Committed | 14 defects, several faction-visible: the debrief tagged three of four factions' wings "W" (`WingData.TAG_LETTER` now keyed on the enum); the armory rendered "Slot N" placeholders and mis-aligned short labels (`Weapons.WING_SLOT_LABEL`, keyed on `(faction, role)`); every sector-spawn RNG moved onto `_sector_seed()`. Full suite green, 44 suites. |
 
-### 7.2 Fix pass in the working tree (2026-12-07)
+### 7.2 Fix pass (2026-12-07)
 
-Seven approved fixes, made by one agent that was stopped before its match
-runs. Its edits look complete for all seven; nobody has reviewed them.
+Seven approved fixes, made by one agent that was stopped before its match runs.
+**Since reviewed, verified and committed** — see the §7.1 row; the "working
+tree / nobody has reviewed them" framing below is the state at the time of
+writing, kept for the record.
 
 1. **Shot colours by side.** Tracers and projectiles store the shooter's
    `team` (plus optional `variant_id` / `lighten`); `TacticalView._team_color`
@@ -500,14 +534,39 @@ Steps 1–4 done 2026-12-07.
    `campaign 2` on seed 2283737433 (or 5 runs of
    `MPTEST_AI_FACTION=FED campaign 2`). All LOCKSTEP OK, zero `[MPTEST] FAIL`.
 4. Commit (one `fix(factions)` commit is fine) and push.
-5. **Done 2026-12-08, uncommitted (§7.10).** F4 (§5): headless faction-duel tool (equal-cost bot fleets, N seeds,
-   win-rate table for all six pairings), `AbstractCombat` weights per faction,
-   bot purchases per faction, docs. Balance flags to feed it: §7.5, §7.7,
-   §7.8, §7.9.
+5. **Done and committed (§7.10).** F4 (§5): headless faction-duel tool (equal-cost
+   bot fleets, N seeds, win-rate table for all six pairings), `AbstractCombat`
+   weights per faction, bot purchases per faction, docs. It landed in three
+   commits, not one:
+   - `4d25974` *feat(factions): duel tool, off-screen faction weights, bot
+     purchases (F4)* — `tests/tools/FactionDuel.gd`, `FactionHulls.abstract_mul`
+     + the `AbstractCombat` read, `BotCommander.next_purchase` / `shop` and
+     `StrategicConductor._bot_shop`, the `TacticalBotController` `INF`-radius
+     fix, `TestAbstractCombat` / `TestBotCommander` /
+     `TestTacticalBotController`, `docs/war-simulation.md`, this §7.10.
+   - `fd157df` — the hardpoints-on-painted-guns move (`mounts.json`,
+     `FactionHulls.hull_length`).
+   - `427b729` — the bot carrier standoff + wing targeting rewrite and the
+     team-1 fixes in `TacticalView`.
 
-Not traced: in two HEAD `campaign` runs before the fix, only the host printed
-the FAIL (the host disconnected first). Likely teardown order; recheck once
-H1 is in.
+   **Not done in F4:** no stat was tuned, every `abstract_mul` is still 1.0, and
+   the balance flags from §7.5, §7.7, §7.8 and §7.9 have not been fed through
+   the duel. That is §7.10's "Next, before balance work" item 3, and it is the
+   live task.
+
+On the earlier note "only the host printed the FAIL in two `campaign` runs":
+the FAIL itself (`campaign: sector instances live`) was caused by the host
+jumping into the guest's sector, which H1 fixed — `_plan_travel` now picks a
+neighbour no human holds and drops `_expect_instances` to 1 when none is free.
+The *asymmetry* is a harness artefact, not a sim one, and it is unrelated to
+§11.9 hazard 8 in `specs/multiplayer-plan.md` (that change compares only the
+common prefix of the HASH logs; it never touched `[MPTEST] FAIL` lines): every
+role runs the same `_report()`, but `_report` fires on wall-clock
+`RUN_SECONDS` while the transition it checks fires on `TRAVEL_AT_TICK`, so two
+peers at different confirmed ticks can straddle it. `427b729`'s wall-clock
+pacing in `LockstepEngine.drive()` narrows that window but does not remove it.
+Not reproduced since H1; if it returns, make `_report` fire on a confirmed
+tick rather than on elapsed seconds.
 
 ### 7.3 Review findings (F2 Lyceum)
 
@@ -525,16 +584,13 @@ Found in a first read of the F2 diff. None is a desync.
   factions; the circular Lyceum price test; `on_tick` walking every unit
   (revisit in WP5 profiling).
 
-- **Beam colour reads `team == 0`.** `Lyceum.gd` `outgoing_damage` and
-  `on_tick` pick `view.C_FRIENDLY if u.team == 0 else view.C_ENEMY` for the
-  beam tracer. A side-1 player in PvP sees their own beams in the enemy
-  colour. Use the view's "on my side" test (`_is_friendly_view(u)`), the way
-  the other tracers do. Check F1 and F3 for the same pattern.
-- **Dead guard in `tests/unit/TestFactions.gd` `_test_determinism`.** The
-  "stub-faction game plays out exactly like the Federation one" block is now
-  wrapped in `if FactionHulls.traits(CAT) == null and FactionHulls.traits(LIT) == null`,
-  which is false for every non-Federation faction. Delete the block; each
-  package's own suite replays its battles.
+- ~~**Beam colour reads `team == 0`.**~~ **Fixed** — no faction file references
+  `C_FRIENDLY` / `C_ENEMY` / `team == 0` any more; the shooter's team travels
+  with the tracer and the view resolves the colour at draw time.
+- ~~**Dead guard in `tests/unit/TestFactions.gd` `_test_determinism`.**~~
+  **Fixed** — `_test_determinism` now registers a bare `FactionBase` for `CAT`
+  and `LIT`, runs the brawl twice, and restores the real packages, so the
+  stub-equality assertions actually execute.
 - **`_test_draw_seam` now skips every faction with a package** (`continue`
   when `traits != null`), so only the Federation is checked there. Fine as
   long as each package suite covers its placeholders; confirm that for all
@@ -556,24 +612,51 @@ Found in a first read of the F2 diff. None is a desync.
 - All per-hull weapon numbers are first-pass picks (the spec gives none).
 - Archive sensors: 1610 px, commander carrier only; NPC carriers keep detect 0.
 - The armory discount follows the commander's faction, not the wing's.
+  *(Confirmed in code: `CampaignCommands.armory_price(target, base)` →
+  `FactionHulls.armory_cost(target.faction, base)` — `target` is the commander's
+  `PlayerState` / `GameManager`, never the `WingData`.)*
 - `hull_mul` and `cost_mul` also apply to the CARRIER role.
+  *(Half of this has drifted. `hull_mul` does: `_faction_spawned` reads
+  `FactionHulls.hull_mul(u.faction, role_of(u.unit_type))`, and `role_of` gives
+  `"CARRIER"` for a commander carrier. `cost_mul` does **not** reach any carrier
+  price: the only two `FactionHulls.cost` call sites are `CampaignCommands`
+  `wing_cost` and the per-craft refill, both wing-only, and
+  `GameManager.upgrade_carrier` charges no score at all. A `cost_mul` on a
+  `"CARRIER"` hull row is inert today — either wire the upgrade through it or
+  drop the claim.)*
 - New hull-def keys, both in `defaults()`: `armory_cost_mul`
   (`FactionHulls.armory_cost`, via `CampaignCommands.armory_price`) and
   `new_wing_model` (`FactionHulls.new_wing_model`, in `buy_wing`).
+  *(Both confirmed. Note `armory_cost_mul` is read **faction-wide** off
+  `handler(faction).defaults()`, not through the per-role merge, so putting it
+  on a hull row does nothing. Only the Lyceum sets either key.)*
 
 ### 7.5 Seen by the F2 agent, outside its package
 
+All six still hold as of 2026-12-11 unless marked.
+
 - A cannon hit under 0.001 hull is dropped (`if dmg > 0.001`). About 18 % of
   a Prism's hits on a cruiser vanish. Existing behaviour for every faction,
-  but it bites low-damage beams most. Decide in F4.
-- Armory variant names (Railgun, Plasma Lance) are Federation cannon names
-  shown on Lyceum beams.
+  but it bites low-damage beams most. ~~Decide in F4.~~ **F4 decided nothing
+  here** — the guard is unchanged and the tracer is still spawned before it, so
+  the shot is drawn and does nothing. Still open.
+- Armory variant *names* (Railgun, Plasma Lance) are Federation cannon names
+  shown on Lyceum beams. Still true: `Weapons.WEAPON_VARIANTS` has one global
+  name per variant and nothing consults the faction. (Slot *labels* were a
+  separate bug and are fixed — `Weapons.WING_SLOT_LABEL`, keyed on
+  `(faction, role)`, `88b4a22`.)
 - A Lyceum station prop keeps Federation cannons (props have no hull def).
+  Still true: `_faction_spawned` is not called for props.
 - Long Lance Salvo never triggers on the Theorem (no torpedo hardpoints) and
   PD Surge's missile force-fire does nothing on the Monitor. Ability
-  availability per faction is F1's area; check what F1 built.
+  availability per faction is F1's area; check what F1 built. Still true —
+  the Theorem's `slot_classes` are three cannons, and the HUD readout keys on
+  the role (`_ability_readout`), not the hull.
 - Lyceum wings skip the carrier-stores and RTB fuel charge on docking, because
-  their max ordnance is 0. Probably wants a flat charge.
+  their max ordnance is 0. Probably wants a flat charge. Still true:
+  `_consume_carrier_ammo_on_dock` returns early when
+  `max_missiles == max_ammo == max_torpedoes == 0`, which also skips
+  `Weapons.FUEL_COST_RTB`.
 - Agents share the session scratchpad; one overwrote another's file. Give each
   agent its own subfolder next time.
 
@@ -585,6 +668,25 @@ Federation blips), the Lyceum beam line and focus cue, the intercept flash, no
 ammo bars on Lyceum wings, loadout and shop prices (×0.6 armory, ×1.4 wings),
 dock time ×1.5, and the Archive's 1610 px vision. Add the Cave Cats and Litany
 items from their agents' reports.
+
+**Covered headlessly since (still worth a look, but no longer unverified):**
+
+- *Placeholder silhouettes* — largely moot: all 35 roster ships now draw from
+  painted sprites (`specs/sprite-assets.md` groups A and C are delivered), so a
+  placeholder only appears for a hull with no PNG. `TestShipSprites.gd` asserts
+  every delivered roster key loads, resolves through `sprite_entry`, has a
+  `mounts.json` entry, keeps its data-table length, falls back correctly, scales
+  with zoom and maps hardpoints; `_test_placeholders` in each faction suite
+  still exercises the placeholder geometry.
+- *Loadout and shop prices* — `TestFactionLyceum._test_prices`.
+- *Dock time ×1.5 and the Archive's 1610 px* — `TestFactionLyceum._test_numbers`.
+- *Litany cue data* (shield ring, rout chevron, inspect lines) —
+  `TestFactionLitany._test_cues`.
+- *HUD glyph coverage* — `TestHudGlyphs.gd` (added in `427b729`).
+
+Still genuinely eyes-only: the Lyceum beam line and focus cue, the intercept
+flash, the absent ammo bars, the pounce cue, the bolt streaks, and whether the
+shield ring clutters a fighter swarm.
 
 ### 7.7 F1 Cave Cats: report summary (added after hand-back)
 
@@ -621,23 +723,35 @@ in `_advance_projectiles` before the PD-curtain roll.
 
 **To check before commit:**
 
-- **Intermittent harness FAIL in `campaign 2`:** `[MPTEST] FAIL campaign: sector instances live`
-  in `tests/tools/MpMatchTest.gd`, 2 of 5 runs, while the run still prints
-  LOCKSTEP OK. Also seen in an all-Federation run, so likely timing in the
-  harness, not faction code. Not checked against `b739984`. Reproduce on a
-  clean checkout first; `mp_match_test.sh` should also fail the run on
-  "harness failures", which it does not today.
+- ~~**Intermittent harness FAIL in `campaign 2`**~~ **Closed by the §7.2 fix pass
+  (committed 2026-12-07).** Both halves landed: `MpMatchTest._plan_travel` picks
+  the first neighbour no human commander holds, and sets `_expect_instances = 1`
+  when none is free (H1); `mp_match_test.sh` now fails the run on any
+  `[MPTEST] FAIL` line and keeps the logs (H2). The §7.2a note on *who* printed
+  the FAIL is answered there.
 - `MPTEST_FACTIONS=CAT,CAT campaign 2` does not put Cave Cats on both sides:
   the campaign AI side is RANDOM. Set `MPTEST_AI_FACTION` for a real mirror run.
+  *(Still true — `MpMatchTest` only asserts the AI side faction when
+  `MPTEST_AI_FACTION` is set.)*
 
 **Seen outside the package:**
 
+All four still hold as of 2026-12-11.
+
 - The Ravager's HUD still shows "SALVO 0 [L]"; Crash Reload does nothing for it.
+  (`_ability_readout` matches on `unit.unit_type`, and the Ravager's is
+  `"DESTROYER"`.)
 - TORPEDO armory variants rename and scale the rockets but cannot guide them.
+  (A variant's `torpedo_turn_mul` scales `TORPEDO_TURN` at spawn; a Cave Cats
+  rocket's turning is 0, so every multiplier is still 0.)
 - NPC Cave Cats capitals never reach `on_engage` / `engage_profile` (NPC
-  pursue machine); only commander escorts get the Pride Ship ring.
+  pursue machine); only commander escorts get the Pride Ship ring. (Both hooks
+  fire only from `_engage_target`, which is on the commander-wing path.)
 - `GameManager.new_campaign` does not reset `deployed_wing_indices` /
   `reserve_wing_indices` (the test works around it with `set_default_loadout()`).
+  (`_reset_local_to_fresh_campaign` clears the stores, mods, variants and
+  designation but not the two loadout index arrays; only `set_default_loadout`
+  does.)
 - Balance flags for F4 (single scratch duels, indicative only): cannons do
   almost no damage to fighter flights for any faction, so missile-less Cave
   Cats may dogfight poorly; the Whisker does about 0 to a frigate; a Claw wing
@@ -670,24 +784,20 @@ and returns `""`. `_spawn_projectile` now returns the projectile dictionary.
   expects one instance when none is free), and `mp_match_test.sh` fails a run
   on any `[MPTEST] FAIL` line and keeps its logs on failure.
 
-**To check in review (my flags, not the agent's):**
+**To check in review (my flags, not the agent's) — all four closed; kept as the
+record of what was changed and where:**
 
-- **Bolts are not in the state hash**, "like other projectiles". A bolt in
-  flight is sim state that decides later damage. A divergence would still show
-  up when the bolt lands, but late. Check what `compute_state_hash` folds for
-  projectiles and decide whether projectiles (all kinds) belong in it.
-- **Shielded carrier can jump out under fire.** `_apply_damage` sets
-  `last_damaged_mission_time` only when hull damage is above 0, so a hit the
-  Aegis shield absorbs fully does not count for `CARRIER_JUMP_FIRE_GRACE`. A
-  Reliquary can jump while its shield holds. Set the timestamp on absorbed
-  hits too (reported by the agent as outside its package).
-- **§4.1 "Limits of the hooks today"** still says a plasma bolt has no hook.
-  Update it: the bolt is `_spawn_bolt` called from `shot_kind`.
-- **Same campaign harness FAIL as in §7.7** (`campaign: sector instances live`,
-  2 of 5 runs, also all-Federation). The agent's unconfirmed reading: the
-  host's scripted jump sometimes lands in the guest's sector and the two
-  instances merge. `mp_match_test.sh` deletes its logs on success and ignores
-  harness failures in its verdict; fix both.
+- ~~**Bolts are not in the state hash.**~~ Fixed: `compute_state_hash` folds
+  `_proj_next_id`, the projectile count, and per projectile its `pid`, kind
+  hash, `target_id` and rounded position — all kinds, bolts included.
+- ~~**Shielded carrier can jump out under fire.**~~ Fixed: `_apply_damage` sets
+  `defender.last_damaged_mission_time = _mission_time` unconditionally, after
+  the `incoming_damage` hook, so a fully absorbed hit still starts
+  `CARRIER_JUMP_FIRE_GRACE`.
+- ~~**§4.1 "Limits of the hooks today" says a plasma bolt has no hook.**~~
+  Fixed: §4.1 now describes `shot_kind` → `view._spawn_bolt(...)` → the `bolt`
+  branch of `_advance_projectiles`.
+- ~~**Same campaign harness FAIL as in §7.7.**~~ Fixed by H1 + H2 — see §7.7.
 
 **Decisions and deviations from §1.4 (confirm or change):**
 
@@ -728,9 +838,15 @@ whether it clutters a fighter swarm; the red rout chevron; `SHIELD`, `ZEAL`,
   nothing aft; Ravager has 2 fixed bow guns and 3 all-round turrets (fixed
   arcs rarely bear in a fly-through brawl); Pride Ship has 3 heavy guns per
   beam plus fore and aft mediums.
-- Tracer colours are team-based everywhere, so the pounce cue is the only
-  faction-specific weapon effect for Cave Cats. Same root as the `team == 0`
-  beam colour in §7.3.
+- ~~Tracer colours are team-based everywhere, so the pounce cue is the only
+  faction-specific weapon effect for Cave Cats.~~ **Superseded by `bb0855b`**
+  (*feat(sprites): draw ships from sprites, faction engine and weapon fx*).
+  `scripts/render/FxVisuals.gd` now carries per-faction `ENGINE` (core / glow /
+  plume / flicker, plus `ragged` for the Cave Cats and `ring` for the Lyceum),
+  `MUZZLE` flash colour for all four factions, `TRACER_TINT` (Federation white,
+  Cave Cats amber), and `projectile_sprite()` picks the `rocket` sprite for a
+  Cave Cats shot. The side marker is still drawn on top, so side still reads as
+  side — see `CLAUDE.md` § Visual Style.
 - Balance flag for F4: Federation escort cruiser and destroyer kite rings
   (836 / 1100 px) leave few guns bearing in an isolated duel.
 - "New wings arrive on the Current model" was already true for every faction;
@@ -741,12 +857,20 @@ whether it clutters a fighter swarm; the red rout chevron; `SHIELD`, `ZEAL`,
   `wing_cost(LYC, FIGHTER)`, and the stub-equality block is guarded (dead, §7.3).
 - Older open items that are not faction work stay in `TODO.md`: faction
   pickers never seen on screen, lobby row overflow, other commanders' carrier
-  class drawn as the local one, the sprite draw step, campaign MP WP4b / WP5.
-- Unconfirmed defaults in `specs/sprite-assets.md` §3 (side colour as a
-  game-drawn marker, faction palettes, one carrier image per faction first,
-  the art style) are still unconfirmed.
+  class drawn as the local one, campaign MP WP4b / WP5.
+  - *The sprite draw step is done* (`bb0855b`, `2ebed74`, `fd157df`): groups A
+    and C of `specs/sprite-assets.md` are delivered and `ShipVisuals` /
+    `FxVisuals` draw them.
+  - *Other commanders' carrier class* is still wrong:
+    `TacticalView._draw_unit` passes `GameManager.carrier_class` (the **local**
+    commander's) for every carrier it draws. Render-only, so not a desync, but
+    in a match every carrier shows the local player's class silhouette.
+- Defaults in `specs/sprite-assets.md` §3 (side colour as a game-drawn marker,
+  faction palettes, one carrier image per faction first, the art style) were
+  never explicitly confirmed, but the delivered set follows all four, so they
+  are settled in practice.
 
-### 7.10 F4 balance and integration (2026-12-08, uncommitted)
+### 7.10 F4 balance and integration (2026-12-08; committed as `4d25974`, `fd157df`, `427b729`)
 
 **What was built**
 
@@ -812,7 +936,7 @@ A mode that parked both carriers so the wings would fight was tried and
 dropped. Wings on ATTACK engage only enemies they can see, so they hovered
 near their carriers and nothing fought, even with the carriers 1000 px apart.
 
-**Hardpoints moved onto the painted guns (2026-12-08, uncommitted).** Every
+**Hardpoints moved onto the painted guns (2026-12-08, `fd157df`).** Every
 hull's `hp_x` / `hp_y` now sits on a gun painted on its sprite
 (`assets/sprites/ships/<faction>/mounts.json`, copied by hand: the sim never
 reads it). Scale: `Weapons.HULL_LENGTH` per role, read through
@@ -866,7 +990,7 @@ identity. What decides the duel is the wing mix and how the bot flies it
 carrier. No carrier value was changed, and every carrier `abstract_mul`
 stays at 1.0: the duel gives no carrier signal to set it from.
 
-**Bot carrier standoff and wing targeting (2026-12-08, uncommitted).**
+**Bot carrier standoff and wing targeting (2026-12-08, `427b729`).**
 `TacticalBotController` was rewritten so the duel measures fleets rather
 than carriers. Bots still act only through `CommandData`, and every decision
 reads only synchronized state.
@@ -949,6 +1073,13 @@ Per faction after: LYC 100 %, LIT 67 %, FED 33 %, CAT 0 %.
    ahead of their carrier instead of idling on ATTACK.
 3. **Then** feed the balance flags from §7.5, §7.7, §7.8 and §7.9 through the
    duel, and set `abstract_mul` from the table.
-4. **Bot score.** Bots seem to earn little score in a campaign, because abstract
-   battle wins credit none, so `_bot_shop` rarely buys anything. Not measured.
+4. **Bot score.** Confirmed in code, still open. *No* battle credits score to a
+   commander today: `TacticalView._build_commander_outcome` sets
+   `co.score_delta = 0` unconditionally, and `AbstractCombat.resolve` returns an
+   outcome-tier dictionary with no per-commander block at all, so
+   `GameManager.apply_battle_result`'s `ps.score += co.score_delta` is always
+   `+= 0` and `add_score_for` has no caller on the battle path. `_bot_shop`
+   therefore spends whatever score a bot was seeded with and nothing more.
+   Decide where a bot's income comes from (a tier-scaled `score_delta`, or a
+   per-tick strategic stipend) before reading anything into the duel tables.
 

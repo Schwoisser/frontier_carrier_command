@@ -170,6 +170,20 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
 
 ## Known issues / cleanup
 
+- [ ] **No battle credits score to any commander.** `TacticalView._build_commander_outcome`
+      sets `co.score_delta = 0` unconditionally (`:10351`), and `GameManager` applies it
+      verbatim (`ps.score += int(co.score_delta)`, `:547`); `AbstractCombat.resolve` returns
+      no per-commander block at all. So on BOTH battle paths — co-located tactical battle and
+      off-screen abstract resolution — a commander's score never moves. Mission completion
+      still credits via `_credit_mission_owner`, so this is battle-specific. Consequence: bot
+      purchasing is driven only by each bot's seed score, which makes any faction-balance
+      reading off bot fleets suspect. Found 2026-12-12 by the spec-reconciliation pass; see
+      `specs/factions.md` §7.10 item 4.
+- [ ] **`FactionHulls.cost_mul` does not apply to the CARRIER role**, though
+      `specs/factions.md` §7.4 says it does. `FactionHulls.cost` has exactly two call sites
+      (`wing_cost` and the per-craft refill) and `upgrade_carrier` costs no score at all.
+      `hull_mul` does apply. Decide whether the spec or the code is right.
+
 - [x] ~~**Battle-end tests write the real save.**~~ Resolved: `SaveManager.save_path`
       (defaults to `SAVE_PATH` = `user://save.json`) is the path every save / load /
       delete uses; `tests/TestRunner.gd` points it at `user://test_save.json` for the
@@ -233,9 +247,14 @@ Painted region backdrops are in (`specs/backgrounds.md`, `docs/rendering.md`
 
 ## Docs to update
 
-- [ ] `CLAUDE.md` + `docs/war-simulation.md` describe "war ticks fire 1 per jump" —
-      now the war advances on the **real-time strategic clock**, not per jump. Update
-      once the pacing is confirmed.
+- [x] ~~`CLAUDE.md` + `docs/war-simulation.md` describe "war ticks fire 1 per jump"~~
+      Done 2026-12-12. The same claim had spread to `mission-types.md` and
+      `tactical-ui.md`; all four now describe the real-time strategic clock
+      (`StrategicConductor.advance_strategic_round`, every
+      `STRATEGIC_TICK_INTERVAL = 600` sim ticks). `tick_war_for_jump` is now a
+      misnomer — it settles casualties, moves the carrier and saves, but never
+      calls `advance_war`. Renaming it is still open. Pacing confirmation is a
+      separate item above, untouched by this.
 
 ## Bot AI / balance follow-ups (2026-12-08)
 

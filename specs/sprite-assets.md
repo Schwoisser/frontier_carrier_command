@@ -6,15 +6,27 @@ should look. Written as a brief for an image generator (Codex). Decided
 § Visual Style). Factions and hull names come from `specs/factions.md` and
 `scripts/data/Factions.gd`.
 
-**Status (2026-12-08): groups A and C delivered and wired in.** All 35 roster
-ships of the four factions and the full fx set (group C) are in
-`assets/sprites/`, each faction with its `mounts.json`. The renderer draws them
-(`scripts/render/ShipVisuals.gd` for ships, `scripts/render/FxVisuals.gd` for
-effects; how they are drawn is in `docs/rendering.md` § Ship sprites). Group B
-(carrier class variants, support carriers, transport, station, shuttle) is not
-generated yet: carrier classes and support carriers draw the faction's carrier
-at their own size, and the props keep the procedural blip. A missing file is
-always fine: the chain falls back to the faction placeholder, then the blip.
+**Status (verified against the tree 2026-12-11): groups A, C and the list icons
+are delivered and wired in.**
+
+| Group | On disk | State |
+|---|---|---|
+| A — roster ships (§4) | 35 / 35: `federation` 10, `cave_cats` 8, `lyceum` 9, `litany` 8 | **delivered**, every delivered size matching §2.2 |
+| B — variants and neutral hulls (§5) | 0 / 21 | **not generated** |
+| C — projectiles and effects (§6) | 20 / 20 | **delivered** |
+| List icons (§6b) | 31 / 31 (every rostered wing role; carriers have none) | **delivered**, not in the original brief |
+| D — the rest (§7) | space backdrops delivered under `assets/backgrounds/`, see `specs/backgrounds.md`; the others undecided | **partly moved out** |
+
+Each ship faction also ships a `mounts.json` (engine nozzles and painted gun
+positions, in canvas fractions — read by the renderer only, never by the sim).
+The renderer draws them: `scripts/render/ShipVisuals.gd` for ships and icons,
+`scripts/render/FxVisuals.gd` for effects; how they are drawn is in
+`docs/rendering.md` § Ship sprites.
+
+Group B not being generated means carrier classes and support carriers draw the
+faction's carrier at their own size, and the props (transport, station, shuttle)
+keep the procedural blip. A missing file is always fine: the chain falls back to
+the faction placeholder (`FactionBase.draw_placeholder`), then the blip.
 
 Mipmaps are on for every sprite (`*.png.import`, committed alongside the PNGs:
 `.gitignore` re-includes `assets/sprites/**/*.import`). A new sprite needs the
@@ -29,8 +41,10 @@ in its `.import` file and reimport.
    that faction.
 3. Generate one image per row. Save it at the path in the row's **File** column
    under `assets/sprites/`.
-4. Work in priority order: group A (§4), then B (§5), then C (§6). Group D (§7)
-   is not briefed yet.
+4. Work in priority order: group A (§4), then B (§5), then C (§6), then the
+   list icons (§6b). **A and C and the icons are done** — the only group left
+   to generate is **B (§5)**. Group D (§7) is mostly not briefed; its one
+   decided item, the space backdrops, has moved to `specs/backgrounds.md`.
 
 Every prompt is three parts joined together: the common block (§2.1), the
 faction's style block (§4.x), and the row's description.
@@ -50,9 +64,12 @@ faction's style block (§4.x), and the row's description.
   highlight from one side. The image is rotated in the game, so a baked light
   direction would look wrong.
 - **Symmetry:** mirror-symmetric left to right, unless the row says otherwise.
-- **Readable when small.** A fighter is about 30 px on screen and a cruiser
-  about 120 px. Use a bold silhouette, a few large shapes and clear contrast.
-  No fine greebling, no thin antennae that vanish when scaled down.
+- **Readable when small.** As built (`ShipVisuals.LENGTH_PX` ×
+  `SMALL_CRAFT_MUL`): a fighter is about 30 px on screen, a frigate 48, a
+  cruiser 84, a Super carrier 128 — and all of them shrink with the zoom past
+  `REF_ZOOM = 0.45` down to a floor. Use a bold silhouette, a few large shapes
+  and clear contrast. No fine greebling, no thin antennae that vanish when
+  scaled down.
 - **Contrast against space.** The background in the game is near-black blue
   (`#080D14`). No hull is darker than a mid grey; dark hulls get a lighter rim.
 - **Not in the image:** engine flame or exhaust trail, weapon fire, shield
@@ -84,10 +101,12 @@ Generate at 1024 × 1024, then deliver scaled down to:
 | Carrier (all classes), station | 512 × 512 |
 | Projectiles | 64 × 64 |
 | Effects | as listed in §6 |
+| List icons (§6b) | 64 × 64 |
 
-The size a ship has in the game comes from a data table, never from the image
-(lockstep rule: the sim never reads sprite data). The table below only tells the
-artist how big the ships are next to each other, so the level of detail fits.
+The size a ship has in the game comes from a data table
+(`ShipVisuals.LENGTH_PX` / `CARRIER_LENGTH_PX`), never from the image (lockstep
+rule: the sim never reads sprite data). The table below only tells the artist
+how big the ships are next to each other, so the level of detail fits.
 
 | Role | Length relative to a fighter |
 |---|---|
@@ -113,14 +132,30 @@ assets/sprites/fx/<name>.png
 the lower-case role name (`fighter`, `heavy_fighter`, `carrier`, …). The pair
 `<faction>/<role>` is the visual key the game looks up.
 
-Fallbacks, so a partial set always works:
+Each ship faction folder also holds a hand-written
+`assets/sprites/ships/<faction>/mounts.json`: per role, its canvas `size`, its
+engine nozzles `[[x, y, r], …]` and its painted gun positions `[[x, y], …]`,
+all as fractions of the canvas side, origin at the canvas centre, +x to
+starboard and +y toward the tail. The renderer puts engine glows and muzzle
+flashes there. **Render data only** — the sim's
+hardpoints live in the weapon tables and are copied across by hand (see
+`specs/factions.md` §7.10). A new or replaced sprite needs its row updated.
+
+Fallbacks, so a partial set always works (`ShipVisuals.key_chain`, then
+`draw_ship`):
 
 | Missing file | The game uses |
 |---|---|
-| any `<faction>/<role>.png` | the procedural blip |
-| `carrier_escort.png`, `carrier_super.png` | that faction's `carrier.png`, scaled |
-| `support_carrier.png` | that faction's `carrier.png`, scaled to 0.6 |
+| any `<faction>/<role>.png` | that faction's `draw_placeholder`, and if it declines, the procedural blip |
+| `carrier_escort.png`, `carrier_super.png` | that faction's `carrier.png` |
+| `support_carrier.png` | that faction's `carrier.png` |
 | `transport.png`, `station.png` of a faction | the Federation one |
+
+A substituted image is **not** rescaled to match what it stands in for: every
+hull is drawn at its own length from the `ShipVisuals.LENGTH_PX` /
+`CARRIER_LENGTH_PX` data table (Escort / Fleet / Super = 72 / 100 / 128 px,
+`support_carrier` 58, `carrier` 84), so a `carrier.png` standing in for a Super
+carrier simply draws longer.
 
 ## 3. Decisions taken here (change them if you disagree)
 
@@ -249,15 +284,36 @@ a faction style block. Projectiles point nose up.
 | `fx/jump_flash.png` | 256 × 256 | A round burst of white-blue light with thin radial streaks. |
 | `fx/engine_glow.png` | 64 × 64 | A soft round blue-white glow that fades to nothing. The game places it on engine nozzles and tints it per faction. |
 
-## 7. Group D: not briefed yet
+## 6b. List icons (delivered; not in the original brief)
 
-These are still procedural and their new look is not decided:
+A second, simplified image per **rostered wing role**, for the 20–36 px rows in
+the wing panel, shop and loadout. Added with the sprite pass (`fd157df`), after
+§1–§6 were written.
 
-- space backgrounds (star field, nebulae)
-- HUD frames, buttons and panels
-- war-map nodes and mission icons
-- pilot and captain portraits
-- title art
+```
+assets/sprites/icons/<faction>/<role>.png     64 × 64
+```
 
-Each needs a decision on the overall look of the screen first. Add them here
-when that is decided.
+Same `<faction>/<role>` key as the ships, so `ShipVisuals.draw_icon` can look
+one up with the same chain; it falls back to the full ship sprite, then
+`draw_ship`'s own chain. Carriers have no icon (they are not a wing). On disk:
+`federation` 9, `cave_cats` 7, `lyceum` 8, `litany` 7 = 31 — every
+`Factions.roles(f)` entry except `CARRIER`. `TestShipSprites._test_icons`
+asserts each one resolves through `ShipVisuals.icon_entry` to its own key.
+
+Rules as §2, with three changes: the canvas is 64 × 64, the ship fills more of
+it, and detail is cut hard — at 24 px only the silhouette and one or two large
+shapes survive.
+
+## 7. Group D: the rest
+
+| Item | State |
+|---|---|
+| Space backgrounds (star field, nebulae) | **Decided and delivered 2026-12-08** — moved out of this spec into `specs/backgrounds.md`: 7 regions of painted parallax layers (`far` / `mid` / optional `body`) under `assets/backgrounds/<id>/`, drawn by `scripts/render/SpaceBackdrop.gd`, with the procedural starfield as the fallback. All 7 region folders are on disk. Do not brief backgrounds from this file. |
+| HUD frames, buttons and panels | not decided; still procedural |
+| War-map nodes and mission icons | not decided; still procedural |
+| Pilot and captain portraits | not decided; none exist |
+| Title art | not decided; none exists |
+
+Each remaining item needs a decision on the overall look of the screen first.
+Add it here when that is decided.

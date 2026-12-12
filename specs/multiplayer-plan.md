@@ -188,13 +188,19 @@ here so a reader of the original plan isn't misled:
 battle on one map, so the persistent-hub furniture is switched off rather than
 left half-working — several of these were desyncs, not just dead UI:
 
+> **v2 note:** this table is the *skirmish* rule now. Every gate below reads
+> `_mp_skirmish()` (match **and** `NetManager` kind SKIRMISH), not `_mp_active()`,
+> so a campaign match keeps the furniture — see §11.5 for the v2 row-by-row rule.
+> Only the Space-pause row is still gated on `_mp_active()` and so applies to
+> both kinds.
+
 | Surface | Why it's off in a match |
 |---|---|
-| Travel jump points + `_begin_jump` | `_begin_jump` unloads and reloads the sector **locally** and is not on the command path, so it reassigns unit ids on one client alone. `_travel_jps` is never built, and `_can_navigate()` refuses as a second gate. |
-| Friendly base / SHOP / DRYDOCK | No base spawns, so the context buttons stay dim. Loadout is resolved pre-match. |
-| STRATEGIC overlay | Overlays force-pause the sim, which stops that peer driving the tick barrier and freezes the match for **everyone**. |
-| Space pause | Same reason — one player pausing would freeze every client. The key is inert in a match. |
-| Resupply | It draws on the strategic war state. (Runs are now per commander, see §11.5.) (The transport's steering was also fixed to resolve its **own** carrier via `_carrier_for`, closing the latent per-client divergence rather than merely making it unreachable.) |
+| Travel jump points + `_begin_jump` | *Original reason:* `_begin_jump` unloaded and reloaded the sector **locally**, off the command path, reassigning unit ids on one client alone. **v2 (WP2):** `_begin_jump` is now only a validator that submits `TRAVEL_JUMP` (§11.4), and the sector swap it used to do is `_travel_in_place`, run by the driver. A skirmish still builds no `_travel_jps` (`_spawn_sector_contents` gates on `_mp_skirmish()`) and `_can_navigate()` refuses as a second gate. |
+| Friendly base / SHOP / DRYDOCK | No base spawns in a skirmish (same `_mp_skirmish()` gate in `_spawn_sector_contents`), so the context buttons stay dim. Loadout is resolved pre-match. A campaign match **does** spawn it — §11.9 hazard 7. |
+| STRATEGIC overlay | *Original reason:* overlays force-paused the sim, which stopped that peer driving the tick barrier and froze the match for **everyone**. **v2:** `_overlay_pauses_sim()` is `not _mp_active()`, so no overlay pauses any match; the STRATEGIC button is simply inert in a skirmish (`if not _mp_skirmish()` in `_input`) because there is no strategic layer to show. |
+| Space pause | Still the original reason, and still `_mp_active()`: one player pausing would freeze every client, so the key is inert in **both** match kinds. |
+| Resupply | It draws on the strategic war state; `_can_call_resupply` returns false under `_mp_skirmish()`. (Runs are now per commander, see §11.5.) (The transport's steering was also fixed to resolve its **own** carrier via `_carrier_for`, closing the latent per-client divergence rather than merely making it unreachable.) |
 
 `_process` additionally refuses to honour `_paused` / `_overlay_active` while
 the lockstep engine is live — a backstop so no future overlay can strand the
@@ -325,7 +331,7 @@ every client on the same tick.
 |---|---|
 | Travel jump points | On — through `TRAVEL_JUMP` (§11.4). |
 | STRATEGIC overlay | On, but **non-pausing** in a match. Mission designation becomes a command. |
-| Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command. Repair costs war ticks, which is a shared resource, so it must be synced. |
+| Friendly base / SHOP / DRYDOCK / LOADOUT | On, non-pausing. Every mutation (purchase, repair, loadout change, upgrade) becomes a command, re-gated at apply time on the issuer's own dock (`_base_service_allowed`). Repair costs war ticks, which is a shared resource, so it must be synced. **Side 0 only today** — see §11.9 hazard 7. |
 | Space pause | Stays inert in a match: one player pausing would freeze everyone. |
 | Resupply transport | Per carrier, not one shared `_transport_id`. **Done (2026-12-04):** `_resupply_runs` holds one owner-stamped run per commander; the transport docks with its caller's carrier and refills that commander. WP4a: on in a campaign match, off in a skirmish (`_mp_skirmish()`); allowed from a sector the caller's side holds. |
 | Kill streaming | Already on the sim tick (`_war_flush_timer` inside `_sim_step`). In v2 every live instance flushes into the shared war state, which stays deterministic because instances step in sector order (§11.3). |
@@ -366,6 +372,15 @@ sectors at once.
    client writes a campaign save in a match.
 5. **State hash over strategic + all live sectors; profiling run.** Then `mp_match_test.sh`
    extended to a campaign run where peers split into different sectors.
+   **Hash part done:** `SectorSimDriver.compute_state_hash()` folds
+   `StrategicConductor.compute_strategic_hash()` (only while `_strategic_live()`) with each
+   instance's `(_current_sector_idx, compute_state_hash())` in sector order.
+   **Split-sector harness part done:** `MpMatchTest._plan_travel` makes the host travel at
+   `TRAVEL_AT_TICK` to the first neighbour no human holds, so a second instance spawns
+   mid-match on every client, and `_report` checks `instance_count() >= _expect_instances`.
+   **Still open:** the profiling run with 2 and 4 live sectors (§11.6). `tests/perf/MpPerfBench.gd`
+   measures a match at 4v4 scale but stands up a single `TacticalView`, so there are no
+   numbers for K > 1 instances per tick.
 
 ### 11.8 Decisions (2026-12-04)
 
@@ -385,9 +400,13 @@ sectors at once.
 - **Driver:** `scripts/sim/SectorSimDriver.gd`, owned by the first `TacticalView`, which becomes
   the host. Hidden instances are tree siblings. `LockstepEngine` is unchanged; the driver
   exposes the same surface as a view.
-- **Command routing:** unit ids are per instance and `CommandData` has no sector field, so the
-  driver routes to the instance whose `_carrier_ids` holds `cmd.peer_id`. WP2 should add
-  `sector_idx` to `CommandData`.
+- **Command routing:** unit ids are per instance, so a command has to name its sector.
+  **Done in WP2:** `CommandData.sector_idx` (wire field `"q"`, default `-1`) is stamped by
+  `TacticalView.submit_command` with the issuing view's `_current_sector_idx`, and
+  `SectorSimDriver._route` sends the command to `instance_for_sector(cmd.sector_idx)` —
+  dropping it when that sector is no longer live. The old "match `cmd.peer_id` against each
+  instance's `_carrier_ids`" rule survives only as the `sector_idx < 0` fallback (tests and
+  hand-built commands); with one live instance the route is that instance either way.
 - **Strategic round timing:** it runs at the *end* of the tick (after every instance steps), one
   tick later than the old in-`_sim_step` call.
 - **Strategic hash:** folded into the combined hash only while the strategic layer is live, so
@@ -398,8 +417,10 @@ sectors at once.
   With `null` it spawns a copy of the local fleet and shares `WingData` with the host (tests
   only).
 
-**Hazards still open (WP2 / WP4 must close these before MP can boot into the campaign):**
-Hazards 1–3 are **closed (2026-12-04)**; see the note after the list.
+**Hazards found while building WP1 + WP3.** Status as of 2026-12-11: 1, 2, 3, 4, 6 and 8 are
+closed; 5 is a deliberate design call, not a bug; **7 is the only one still open**, and only
+its last sub-item (side 1 has no friendly base). Hazards 1–3 were closed 2026-12-04 — see the
+note after the list.
 1. ~~**Mission resolution is local-player and UI-driven.**~~ `_resolve_mission_consequences` and
    `GameManager.apply_mission_outcome` credit the local player and save; debrief *dismissal*
    (a local click) changes sim state. Needs a command or a UI-independent auto-resolve.
@@ -409,14 +430,39 @@ Hazards 1–3 are **closed (2026-12-04)**; see the note after the list.
 3. ~~**`_carrier_id` is per-client but some sim logic keys on it:**~~ CARRIER DESTROYED →
    `_end_mission`, scramble on hull loss, resupply, jump notif/camera. In a bot-only instance it
    points at a bot. Must become owner-relative.
-4. **Feedback outside the driver window isn't muted.** Transitions that call `spawn_jump_fx`
-   etc. directly must run through `_run_feedback_safe`.
+4. ~~**Feedback outside the driver window isn't muted.**~~ **Closed (WP2).** Every call site of
+   `spawn_jump_fx` now sits inside a function the driver invokes through `_run_feedback_safe`:
+   `_travel_in_place` (and `_load_sector`, which only it calls), `depart_commander`,
+   `admit_traveler`, `place_traveler` and `settle_and_release` are each wrapped in
+   `SectorSimDriver.process_transitions` / `_travel`; `_resolve_insys_jump` hangs off
+   `_tick_insys_jumps` inside `_sim_step`, and `_sync_co_located_battle` is wrapped in
+   `sim_step_once`. `_run_feedback_safe` mutes `SoundManager` for the duration when the view is
+   hidden; the `_jump_fx` entry itself is harmless because a hidden instance has
+   `visible = false` (`set_hidden_instance`) and never draws.
 5. **SimRandom keys collide across instances** (same tick, per-instance unit ids), so rolls in
    different sectors correlate. Not a desync. Folding `sector_idx` into keys fixes it but
-   changes single-player sequences. **Partly handled (WP4a):** the stealth-encounter key and
-   the new base-dock replenish key fold in the sector. The combat keys (`_sim_tick` + unit
-   ids) are left as they are on purpose: it is correlation, not a desync, and changing them
-   would shift every single-player and determinism-harness sequence.
+   changes single-player sequences. **Deliberately partial — the split as it stands:**
+
+   *Fold in the sector (no cross-instance correlation):*
+   - the stealth-encounter frame roll — `mix([_sim_tick, _SALT_STEALTH_ENC, _current_sector_idx])`;
+   - the base-dock replenish roll — `mix([_SALT_BASE_DOCK, match_seed, campaign_seed,
+     _current_sector_idx, _sim_tick, pid])`;
+   - everything keyed on `_sector_seed()`, which folds `_SALT_MISSION_BUILD`,
+     `NetManager.match_seed`, `WarStateManager.campaign_seed`, the mission's target sector and
+     `_current_sector_idx`: the stealth-encounter jump-point pick, wing spawn scatter, ambient
+     jump points, ambient and mission enemy fleets, the resupply lane, DEFEND waves and every
+     mission builder (SWEEP ambush, DEFEND / BATTLE / RELIEVE / ESCORT_RESUPPLY /
+     LOGISTIC_STRIKE layouts, RELIEVE triage) and the starfield.
+
+   *Deliberately do not (correlation, not a desync — changing them would shift every
+   single-player and determinism-harness sequence):*
+   - the per-shot combat keys, `mix([_sim_tick, attacker.id, hp_index, defender.id])` plus the
+     `_SALT_CANNON_HIT` / `_SALT_CANNON_DMG` / `_SALT_CANNON_MISS` / `_SALT_ACE_CRIT` salts;
+   - the projectile keys, `mix([_sim_tick, pid, target.id])` plus `_SALT_PROJ_EVADE` /
+     `_SALT_PROJ_DMG`, and the PD-bubble intercept `mix([_sim_tick, pid, pdc.id,
+     _SALT_PD_INTERCEPT])`;
+   - `_SALT_PATROL_ANGLE` (`mix([_sim_tick, unit.id, …])`) and the enemy-hangar launch
+     scatter `mix([_SALT_ENEMY_LAUNCH, _sim_tick, c.id])`.
 6. ~~**`_strategic_live()` reads the overlay state (client-local).**~~ **Closed (WP4a):** in a
    match it returns `NetManager.is_campaign()` and never reads the overlay; single-player
    keeps the overlay check (overlays still pause SP).
@@ -433,10 +479,21 @@ Hazards 1–3 are **closed (2026-12-04)**; see the note after the list.
    - `WarStateManager._is_exempt` ignores the client-local `current_sector_idx` in a match;
      only the synced `occupied_sectors` exempt.
    - Resupply is side-aware: a commander may call it from a sector its own side holds.
-   - **Still open:** there is one friendly base, and only for side 0. Side-1 humans get
-     no SHOP / DRYDOCK / repair until an enemy-side base exists. The loadout and drydock
-     screens show the local commander's fields, which is correct now that every
-     mutation is a command.
+   - **Still open — side 1 has no base.** The base is the *friendly* side's: `_spawn_friendly_base`
+     places one only where `SectorData.has_friendly_base()` (i.e. `control == FRIENDLY`), and
+     `_commander_at_friendly_base` returns false outright when `CampaignCmds.side_of(pid) != 0`.
+     So in a campaign match a side-1 human **can** fly and fight, travel (`TRAVEL_JUMP`),
+     designate missions (`DESIGNATE_MISSION` is the one campaign command exempt from
+     `_base_service_allowed`) and call resupply (side-aware: `_can_call_resupply` allows it from
+     a sector its own side holds or one adjacent to it). It **cannot** dock: no free wing
+     heal / refill, and `_base_service_allowed` silently drops every other campaign command it
+     issues — `SHOP_BUY_WING`, `SHOP_BUY_MOD`, `SHOP_REFIT`, `ARMORY_APPLY`, `LOADOUT_SET_WING`,
+     `LOADOUT_COMMIT`, `CARRIER_UPGRADE`, `DRYDOCK_REPAIR`. The SHOP / DRYDOCK context buttons
+     stay dim (`_carrier_at_friendly_base`). Net effect: a side-1 human's roster and hull can
+     only degrade over a match. Fix is undecided — an enemy-side base, a per-side base, or
+     dropping the dock requirement for side 1. The loadout and drydock screens themselves are
+     fine: they show the local commander's fields, which is correct now that every mutation is
+     a command.
 8. ~~**`mp_match_test.sh` can fail spuriously**~~ **Closed (WP4a):** it compares only the
    common prefix of the hash logs.
 

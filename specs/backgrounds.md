@@ -5,6 +5,11 @@ space, one region per strategic sector. Decided 2026-12-08. Code:
 `scripts/render/SpaceBackdrop.gd`; draw rules: `docs/rendering.md` § Space
 backdrop. The war map is not affected.
 
+**This file supersedes the "space backgrounds" line of
+`specs/sprite-assets.md` §7 (Group D).** Brief and replace backdrop art from
+here, ship and effect sprites from there. All 7 regions are delivered
+(`assets/backgrounds/`); `core_glow` has no `body.png` by design.
+
 ## Rules
 
 - **Dark and quiet.** Ships, the side outline (friend green / enemy red),
