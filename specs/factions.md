@@ -872,6 +872,61 @@ whether it clutters a fighter swarm; the red rout chevron; `SHIELD`, `ZEAL`,
 
 ### 7.10 F4 balance and integration (2026-12-08; committed as `4d25974`, `fd157df`, `427b729`)
 
+> **The balance pass ran on 2026-12-12 and its verdict is that the duel tool
+> cannot answer the balance question as configured.** 540 battles, both
+> argument orders, 48 per pairing. Per faction: **LYC 96.5 / LIT 70.1 /
+> FED 27.1 / CAT 6.2** — strictly transitive, no rock-paper-scissors, and a
+> reproduction of the `427b729` baseline (the `88b4a22` RNG-key changes moved
+> balance not at all).
+>
+> **But the table measures `BUY_WEIGHTS`, not the factions.**
+> `BotCommander.next_purchase` is a deterministic greedy pick over a
+> hand-authored constant (`want / (1 + owned)`, ties resolved by `WING_COSTS`
+> order, no RNG anywhere in the choice), so for a given `--budget` every
+> faction buys the *identical* fleet in every battle on every seed; across
+> seeds only the map and a start offset vary. A two-way control separates the
+> variables: changing every map (seed 1 → 501) shifts the result by **≤ 4
+> points** with the ranking unchanged, while changing the budget
+> (3000 / 5000 / 9000) takes Lyceum from **50 % → 100 % → 96 %** and flips the
+> LYC-LIT pairing from **0 % to 100 %**. At 3000 the shopper denies Lyceum its
+> Mirror gunship and second Lancet and Lyceum collapses. The strongest faction
+> changes with the shopping list.
+>
+> **So: do not tune a per-hull number from this table.** That would be tuning
+> to a purchase-AI artefact — the same mistake this section correctly refused
+> to make one layer down when it declined to set `abstract_mul` from an
+> untrusted table. Before the numbers in §7.4 can be judged, the fleet has to
+> become an explicit variable (`--fleet`, or sweep budgets and report the
+> matrix of matrices), then role-matched mirrors to isolate single hulls.
+>
+> Three concrete results that do stand on their own:
+> - **"Equal cost" inverts at high budgets.** At `--budget 9000` the Super
+>   carrier's 12 bays / 6 escorts bind before the budget does, so FED/CAT/LIT
+>   stop at ~6400 points while LYC spends 8820 — the ×1.4 `cost_mul` faction
+>   fields ~35 % *more* value on a nominally equal budget. Compounded by
+>   `WING_COSTS` having no CARRIER entry (§7.4's claim that `cost_mul` applies
+>   to the CARRIER role is wrong): both carriers are issued free, so Lyceum
+>   pays its surcharge on wings and nothing on the strongest unit on the field.
+> - **Monitor's 520 px / 0.5 s / 65 % intercept has never executed.** Zero
+>   times in 540 battles — the bot never buys a Monitor at the default budget.
+>   Mirror's 320 / 0.8 / 55 % is suspect #1 for the Lyceum result, by its
+>   correlation with the budget-3000 collapse. Archive's 1610 px sensors are
+>   exonerated.
+> - **Side bias is not ruled out.** The tool's internal side-swap forces the
+>   side-0 rate to a mechanical 50 % whenever a faction wins 100 %, so it is
+>   not evidence of fairness. The real control is the mirror duels: pooled
+>   **53/95 = 55.8 %, CI [45.8, 65.4]** — not significant, far too small to
+>   explain a 48-0, but up to ~15 points of side advantage remains possible.
+>
+> Two §7.7/§7.8 flags are **confirmed**: missile-less Cave Cats dogfight poorly
+> (CAT retains 2 % of fleet value against LYC), and Litany mirrors drag (15 of
+> 24 hit the time cap, 384 s mean, one draw). The "bot carriers dive into the
+> enemy carrier" flag is **stale and closed** — the standoff rewrite is live
+> and losers now retain 2–15 % of fleet value over 88–247 s, where before it
+> was ~86 % over 50–90 s (carrier-only deaths).
+>
+> Full report: session scratchpad `balance_duels.md`.
+
 **What was built**
 
 - **Duel tool** `tests/tools/FactionDuel.gd`. Two bot commanders, each with an

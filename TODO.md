@@ -130,13 +130,39 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
       `tests/tools/FactionDuel.gd`, `abstract_mul` weights (all still 1.0), bot
       purchases, and a fix for bots never ordering ATTACK. No balance tuning
       was done (§7.10).
-- [ ] **Bot carriers dive into the enemy carrier, so faction balance can't be
-      measured yet.** Every faction duel is a carrier-vs-carrier race decided
-      in 50–90 s (LYC > LIT > FED > CAT). The fleets barely fight, and wings on
-      ATTACK idle when no enemy is visible. Fix the carrier standoff in
-      `TacticalBotController`, then re-run the duel and tune the hulls and
-      `abstract_mul`. See `specs/factions.md` §7.10 for the order of work and
-      the bot score question.
+- [x] ~~**Bot carriers dive into the enemy carrier**~~ Closed 2026-12-12. The
+      standoff rewrite is live on HEAD and the outcome signature changed with
+      it: losers now retain 2–15 % of fleet value (was ~86 %, i.e. carrier-only
+      deaths) and battles run 88–247 s (was 50–90 s). It no longer contaminates
+      duel results.
+- [ ] **The faction duel measures `BUY_WEIGHTS`, not the factions.** Re-ran
+      2026-12-12, 540 battles, both argument orders, 48 per pairing. Per
+      faction: LYC 96.5 / LIT 70.1 / FED 27.1 / CAT 6.2 — strictly transitive,
+      reproducing the `427b729` baseline (the `88b4a22` RNG-key changes moved
+      nothing). But `BotCommander.next_purchase` is a deterministic greedy pick
+      over a hand-authored constant (`want / (1 + owned)`, ties by `WING_COSTS`
+      order, no RNG), so **for a given budget every faction buys the identical
+      fleet in every battle on every seed**; across seeds only the map and a
+      start offset vary. Two-way control proves the confound dominates:
+      changing every map shifts the result ≤ 4 points, while changing the
+      budget (3000 / 5000 / 9000) takes LYC from 50 % → 100 % → 96 % and flips
+      LYC-LIT from 0 % to 100 %. **Do not tune a hull from this table** — it
+      would be tuning to a purchase-AI artefact. Make the fleet an explicit
+      variable (`--fleet`, or sweep budgets and report a matrix of matrices),
+      then run role-matched mirrors to isolate the per-hull numbers.
+      Full report: scratchpad `balance_duels.md`.
+- [ ] **"Equal cost" inverts at high budgets.** At `--budget 9000` the Super
+      carrier's 12 bays / 6 escorts bind before the budget does, so FED/CAT/LIT
+      stop at ~6400 points while LYC spends 8820: the `cost_mul` ×1.4 faction
+      fields ~35 % MORE value on a nominally equal budget. Compounded by the
+      `cost_mul` carrier gap above — `WING_COSTS` has no CARRIER entry, so both
+      carriers are issued free and Lyceum pays its surcharge on wings and
+      nothing on the strongest unit on the field.
+- [ ] **Monitor's intercept numbers have never executed.** 520 px / 0.5 s / 65 %
+      (`specs/factions.md` §7.4) ran **zero times in 540 battles** — the bot
+      never buys a Monitor at the default budget. Mirror's 320 / 0.8 / 55 % is
+      suspect #1 for the Lyceum result, by its correlation with the budget-3000
+      collapse. Archive's 1610 px sensors are exonerated.
 - [ ] **Faction pickers never seen on screen.** Built headless. Check the main-menu
       faction panels, the match-setup row and the lobby column for overlap. The lobby
       connection row measured about 1412 px in a 1280 px window (already so before
