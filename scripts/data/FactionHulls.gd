@@ -275,6 +275,24 @@ static func slot_classes(faction: int, type_key: String) -> Array:
 	return hull(faction, role_of(type_key)).get("slot_classes", fed)
 
 
+# Display label per hardpoint, always exactly slot_classes(...).size() long.
+#
+# A hull that declares its own `slot_classes` also mounts its guns on its own
+# arcs, so it gets labels derived from the classes it carries; only a hull
+# flying the Federation layout (no override — which is every Federation hull,
+# since Federation.gd declares no slot_classes at all) gets the hand-written
+# directional names. Keying on the hull rather than on the class list is what
+# stops the Prowler and the Verger — whose class lists happen to equal the
+# Federation frigate's — from being labelled with the wrong geometry.
+static func slot_labels(faction: int, type_key: String) -> Array:
+	var h: Dictionary = hull(faction, role_of(type_key))
+	if h.has("slot_labels"):
+		return Weapons.number_repeats(h["slot_labels"])
+	if not h.has("slot_classes"):
+		return Weapons.federation_slot_labels(type_key)
+	return Weapons.derived_slot_labels(h["slot_classes"])
+
+
 # ── Off-screen combat ───────────────────────────────────────────────────────
 
 # Strength of one hull in an off-screen battle (AbstractCombat), relative to the

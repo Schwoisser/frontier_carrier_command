@@ -3901,7 +3901,7 @@ func _input(event: InputEvent) -> void:
 					if _hit != null and _hit.is_wing and _is_local_unit(_hit) \
 							and not _hit.docked:
 						# §16: open order rosette on the wing — normalise to leader
-						var _lead: TUnit = _resolve_to_leader(_hit)
+						var _lead: TUnit = _resolve_to_leader_peek(_hit)
 						var _target_id: int = _lead.id if _lead != null else _hit.id
 						_selected_id      = _target_id
 						_rosette_open     = true
@@ -4053,7 +4053,7 @@ func _input(event: InputEvent) -> void:
 				# hold fire, opt out of an auto-behavior, etc.
 				KEY_V:
 					if _selected_id in _units and _units[_selected_id].is_wing:
-						var sw: TUnit = _resolve_to_leader(_units[_selected_id])
+						var sw: TUnit = _resolve_to_leader_peek(_units[_selected_id])
 						if sw and not sw.stance.is_empty():
 							var keys: Array = sw.stance.keys()
 							var i: int = sw.stance_cursor % keys.size()
@@ -4081,7 +4081,7 @@ func _hotkey_order(order: int) -> void:
 func _selected_wing_leader(unit_type: String) -> TUnit:
 	if not (_selected_id in _units):
 		return null
-	var u: TUnit = _resolve_to_leader(_units[_selected_id])
+	var u: TUnit = _resolve_to_leader_peek(_units[_selected_id])
 	if u == null or not u.is_wing or u.docked or u.hull <= 0.0:
 		return null
 	if unit_type != "" and u.unit_type != unit_type:
@@ -4859,7 +4859,7 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 	# Click on enemy → set as strike target for selected wing
 	var clicked_enemy := _unit_at(world_pos, 1 - _local_team)
 	if clicked_enemy != null and _selected_id in _units:
-		var su: TUnit = _resolve_to_leader(_units[_selected_id])
+		var su: TUnit = _resolve_to_leader_peek(_units[_selected_id])
 		if su != null and su.is_wing:
 			_selected_id = su.id
 			submit_command(CommandDataScript.set_strike_target(su.id, clicked_enemy.id))
@@ -4869,14 +4869,14 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 	# Click on friendly wing or carrier → select it (normalise wings to leader)
 	var clicked_friendly := _unit_at(world_pos, _local_team)
 	if clicked_friendly != null and (clicked_friendly.is_wing or clicked_friendly.is_carrier):
-		var sel_target: TUnit = _resolve_to_leader(clicked_friendly)
+		var sel_target: TUnit = _resolve_to_leader_peek(clicked_friendly)
 		_selected_id = sel_target.id if sel_target != null else clicked_friendly.id
 		queue_redraw()
 		return
 
 	# Click on world → wing waypoint if wing selected, else carrier waypoint
 	if _selected_id in _units:
-		var sel: TUnit = _resolve_to_leader(_units[_selected_id])
+		var sel: TUnit = _resolve_to_leader_peek(_units[_selected_id])
 		if sel != null and sel.is_wing and not sel.docked:
 			_selected_id = sel.id
 			submit_command(CommandDataScript.add_waypoint(sel.id, world_pos))
@@ -5936,7 +5936,14 @@ func _wing_data_for(u: TUnit) -> WingData:
 	var roster: Array = GameManager.wings
 	if (_mp_active() or _battle_roster != null) \
 			and u.owner_peer_id != GameManager.local_peer_id:
-		roster = GameManager.player(u.owner_peer_id).wings
+		# player_or_null, not player(): four _draw_* panels reach this function,
+		# and the lazy mint would insert a registry entry from a draw pass — on
+		# the drawing client only, since a hidden instance never draws. The
+		# registry's insertion order feeds carrier spawn order and so unit ids.
+		var ps: PlayerState = GameManager.player_or_null(u.owner_peer_id)
+		if ps == null:
+			return null
+		roster = ps.wings
 	if u.roster_idx >= roster.size():
 		return null
 	return roster[u.roster_idx] as WingData
@@ -10893,10 +10900,6 @@ func _evaluate_wing_reports() -> Dictionary:
 		var xp: int = wing_kills * 12 + (20 if _mission_state == "success" else 5)
 
 		pilot_reports.append({
-			# "tag" is the bay code the player saw in combat; "wing_type" is the
-			# faction hull name, for the display line. The debrief must not try to
-			# derive one from the other.
-			"tag":        wd.tag(),
 			"wing_type":  wd.type_label(),
 			"pilot_name": wd.pilot.pilot_name if wd.pilot else "—",
 			"callsign":   wd.pilot.callsign   if wd.pilot else "—",
@@ -10906,6 +10909,11 @@ func _evaluate_wing_reports() -> Dictionary:
 			"hull_pct":   live_mean_hull,
 		})
 		wing_reports.append({
+			# "tag" is the bay code the player saw in combat; "wing_type" is the
+			# faction hull name, for the display line. The debrief must not try to
+			# derive one from the other. It goes on the WING report because that
+			# is the dictionary DebriefScreen reads the tag out of.
+			"tag":        wd.tag(),
 			"wing_type":  wd.type_label(),
 			"craft_lost": craft_lost,
 			"model":      wd.model_label(),
@@ -12978,6 +12986,14 @@ func compute_state_hash() -> int:
 			# even while every position still matches, so they must be hashed.
 			int(round(u.insys_jump_remaining * 100.0)),
 			int(round(u.insys_jump_cooldown * 100.0)),
+			# craft_idx picks which branch of the wing state machine a craft
+			# runs (_move_friendly / _move_enemy) and gates every passive
+			# ability, and _wing_leader PROMOTES it in place. Any caller that
+			# promotes off a per-client path — a draw pass, an input handler —
+			# advances one client's sim a tick early. Unhashed, that surfaces
+			# several ticks later as an unexplained position mismatch; hashed,
+			# the harness points at the tick it happened.
+			int(u.craft_idx),
 		])
 		# Faction and per-unit trait state. Folded only when there is any, so an
 		# all-Federation game adds no faction fold to the unit loop.
@@ -14519,6 +14535,22 @@ func _resolve_to_leader(u: TUnit) -> TUnit:
 	if u == null or not u.is_wing or u.craft_idx == 0:
 		return u
 	var lead: TUnit = _wing_leader(u.wing_idx, u.team)
+	return lead if lead != null else u
+
+
+# Same resolution WITHOUT promoting. For local-only callers — selection,
+# right-click, hotkeys — which run in _input off `_selected_id` and the mouse.
+#
+# `_resolve_to_leader` writes `craft_idx = 0`, and `craft_idx` is sim state:
+# `_move_friendly` / `_move_enemy` branch leader-vs-follower on it, and the
+# passive abilities gate on it. Promoting from an input handler therefore
+# advances the sim on whichever client happened to click, one tick before the
+# others — the same bug class as the draw-pass promotion, on the other
+# per-client path. The sim still promotes, via `_assign_order`.
+func _resolve_to_leader_peek(u: TUnit) -> TUnit:
+	if u == null or not u.is_wing or u.craft_idx == 0:
+		return u
+	var lead: TUnit = _wing_leader_peek(u.wing_idx, u.team)
 	return lead if lead != null else u
 
 

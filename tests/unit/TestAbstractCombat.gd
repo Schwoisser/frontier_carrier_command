@@ -278,12 +278,19 @@ func _test_commander_fields_are_read_not_defaulted() -> void:
 	# `sector_idx: int` is the probe — if THAT is not reported as an int, this
 	# build exposes no parameter types and the behavioural assertions below are
 	# the whole guard.
+	# No "reflection unavailable" escape hatch: that branch was an
+	# unconditional pass, so a signature reorder would silently buy one. If
+	# this build cannot report parameter types, that is itself a failure —
+	# the typed signature is the ONLY part of this suite tied to the original
+	# bug (on a real PlayerState, `ps.get("field")` and `ps.field` return the
+	# same value; the regression only ever showed against a duck type).
 	var types: Array = _arg_types("resolve")
-	if types.size() >= 4 and int(types[1]) == TYPE_INT:
+	ok("the build reports parameter types (sector_idx reads as int)",
+		types.size() >= 4 and int(types[1]) == TYPE_INT)
+	if types.size() >= 4:
 		ok("resolve's attacker parameter is an object type, not an untyped duck",
 			int(types[2]) == TYPE_OBJECT)
-	else:
-		ok("signature reflection unavailable on this build", true)
+		eq("and specifically a PlayerState", _arg_class("resolve", 2), "PlayerState")
 
 	var s := _sector(SectorData.SectorControl.CONTESTED,
 		{"frigates": 3, "destroyers": 1},
@@ -351,3 +358,17 @@ func _test_commander_fields_are_read_not_defaulted() -> void:
 	approx("null commander resolves at the baseline carrier",
 		AbstractCombatScript._carrier_contribution(null),
 		AbstractCombatScript.CARRIER_BASE_STRENGTH)
+
+
+# The declared CLASS of argument `idx` of `fn` — TYPE_OBJECT alone would also
+# accept a Node, so this is the assertion that actually pins PlayerState.
+func _arg_class(fn: String, idx: int) -> String:
+	var sc: Script = AbstractCombatScript
+	for m: Dictionary in sc.get_script_method_list():
+		if String(m.get("name", "")) != fn:
+			continue
+		var list: Array = m.get("args", [])
+		if idx < list.size():
+			var a: Dictionary = list[idx]
+			return String(a.get("class_name", ""))
+	return ""

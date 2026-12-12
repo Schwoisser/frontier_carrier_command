@@ -6,6 +6,7 @@ const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 const Factions = preload("res://scripts/data/Factions.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
+const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 
 # Emitted when the player leaves this screen.  `launched == true` means the
 # LAUNCH button was pressed (commit the loadout); `false` means BACK (cancel).
@@ -1555,14 +1556,13 @@ func _wing_has_hardpoints(w: WingData) -> bool:
 
 
 # One label per hardpoint, same order and length as _armory_slot_classes().
-# Weapons.slot_labels resolves the faction's layout, so this is never short of
+# FactionHulls.slot_labels resolves the (faction, role) layout, so this is never short of
 # the slot list (which is what used to leave "Slot N" placeholders on screen).
 func _armory_slot_labels() -> Array:
 	if _armory_wing_idx < 0 or _armory_wing_idx >= GameManager.wings.size():
 		return []
 	var w: WingData = GameManager.wings[_armory_wing_idx]
-	return Weapons.slot_labels(_wing_type_key(w.wing_type),
-		CampaignCmds.slot_classes(w))
+	return FactionHulls.slot_labels(int(w.faction), _wing_type_key(w.wing_type))
 
 
 func _armory_stock_id(slot_class: String) -> String:

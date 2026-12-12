@@ -18,24 +18,50 @@ const TEST_SAVE_PATH := "user://test_save.json"
 # loading resource" noise instead of a real result. Probe one texture per
 # family up front and say what to run, so a cold checkout reports the cause
 # rather than 100+ bogus failures. `tests/run_tests.sh` does the import for you.
-const _IMPORT_PROBES: Array[String] = [
-	"res://assets/sprites/ships/federation/carrier.png",
-	"res://assets/sprites/icons/federation/fighter.png",
-	"res://assets/backgrounds/deep_void/far.png",
-]
+const _IMPORT_ROOT := "res://assets"
 const _IMPORT_HINT := "!! ASSET IMPORTS ARE STALE — run `tests/run_tests.sh` (or `godot --headless --import --path .`) first.\n!! Sprite, backdrop and TacticalView-instancing suites will fail for that reason alone."
 
 
 # False when a delivered asset exists on disk but will not load. An asset that
 # is genuinely absent is not an import problem — the suites cover that case
 # themselves (a missing sprite falls back to the procedural blip).
+#
+# One probe per directory, discovered by walking res://assets rather than from
+# a hand-listed set: the motivating case is "a pull adds art", and newly added
+# art lands in a directory a fixed list does not name, while the old probe
+# (federation/carrier.png, imported on a previous run) loads fine and reports
+# ready. A list cannot track directories it does not know about.
 func _imports_ready() -> bool:
-	for path: String in _IMPORT_PROBES:
-		if not ResourceLoader.exists(path):
-			continue
+	for path: String in _probe_paths(_IMPORT_ROOT):
 		if load(path) == null:
 			return false
 	return true
+
+
+# The first .png in every directory under `root`, recursively.
+func _probe_paths(root: String) -> Array:
+	var out: Array = []
+	var d := DirAccess.open(root)
+	if d == null:
+		return out
+	var picked := false
+	d.list_dir_begin()
+	var name := d.get_next()
+	var subdirs: Array = []
+	while name != "":
+		if d.current_is_dir():
+			if not name.begins_with("."):
+				subdirs.append(root.path_join(name))
+		elif not picked and name.to_lower().ends_with(".png"):
+			var p: String = root.path_join(name)
+			if ResourceLoader.exists(p):
+				out.append(p)
+				picked = true
+		name = d.get_next()
+	d.list_dir_end()
+	for sub: String in subdirs:
+		out.append_array(_probe_paths(sub))
+	return out
 
 
 func _ready() -> void:

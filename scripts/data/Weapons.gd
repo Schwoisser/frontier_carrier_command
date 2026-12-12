@@ -547,43 +547,43 @@ const FUEL_COST_RTB      := 0.01
 # Hardpoint labels — the armory's one lookup.
 # ---------------------------------------------------------------------------
 
-# Display label per hardpoint of ONE wing, always exactly `classes.size()` long.
+# The authored Federation labels for a role, repeats numbered. Entry point for
+# the Federation layout only — `FactionHulls.slot_labels(faction, type_key)` is
+# what the UI calls, and it decides which of the two paths a hull takes.
 #
-# Labels are keyed by (faction, role) in effect, but the faction half arrives as
-# `classes` — the wing's own slot-class list, which the caller already has from
-# FactionHulls.slot_classes(faction, type_key) — rather than as a faction id,
-# because FactionHulls preloads this file and the dependency may not run back
-# the other way. A hull flying the Federation layout gets the hand-written
-# WING_SLOT_LABEL list; a faction hull with its own layout gets labels derived
-# from the classes it actually carries.
-static func slot_labels(type_key: String, classes: Array) -> Array:
-	if _same_classes(classes, WING_SLOT_CLASS.get(type_key, [])):
-		return WING_SLOT_LABEL.get(type_key, [])
-	return derived_slot_labels(classes)
+# Deliberately NOT keyed on the slot-class list: two faction hulls (the Cave
+# Cats Prowler and the Litany Verger) carry a class list byte-identical to the
+# Federation frigate but mount those guns on different ARCS, so matching on
+# classes handed them "Aft Cannon" for a bow gun and "Port AA Sponson" for a
+# starboard one. Classes do not determine geometry; only the hull does.
+static func federation_slot_labels(type_key: String) -> Array:
+	return number_repeats(WING_SLOT_LABEL.get(type_key, []))
 
 
-# One label per slot class, numbered when a class repeats ("Medium Cannon 1",
-# "Medium Cannon 2") so the hardpoint rows stay tellable apart.
+# One label per slot class, for a hull that declares its own layout.
 static func derived_slot_labels(classes: Array) -> Array:
-	var totals: Dictionary = {}
-	for c in classes:
-		var k: String = String(c)
-		totals[k] = int(totals.get(k, 0)) + 1
-	var seen: Dictionary = {}
 	var out: Array = []
 	for c in classes:
 		var k: String = String(c)
-		var base: String = String(SLOT_CLASS_LABEL.get(k, k.capitalize()))
+		out.append(String(SLOT_CLASS_LABEL.get(k, k.capitalize())))
+	return number_repeats(out)
+
+
+# Number the entries of any label list that repeat ("Medium Cannon 1",
+# "Medium Cannon 2") so hardpoint rows stay tellable apart. Applied to the
+# authored table too — the Federation Heavy Fighter has four consecutive
+# "Medium Cannon" rows and the Bomber three "Torpedo Bay", which read as one
+# undifferentiated block without this.
+static func number_repeats(labels: Array) -> Array:
+	var totals: Dictionary = {}
+	for l in labels:
+		var k: String = String(l)
+		totals[k] = int(totals.get(k, 0)) + 1
+	var seen: Dictionary = {}
+	var out: Array = []
+	for l in labels:
+		var k: String = String(l)
 		var n: int = int(seen.get(k, 0)) + 1
 		seen[k] = n
-		out.append(base if int(totals[k]) < 2 else "%s %d" % [base, n])
+		out.append(k if int(totals[k]) < 2 else "%s %d" % [k, n])
 	return out
-
-
-static func _same_classes(a: Array, b: Array) -> bool:
-	if a.size() != b.size():
-		return false
-	for i in a.size():
-		if String(a[i]) != String(b[i]):
-			return false
-	return true

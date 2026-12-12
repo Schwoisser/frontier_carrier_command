@@ -428,7 +428,7 @@ func _test_slot_labels_per_faction() -> void:
 		for key_v in Weapons.WING_SLOT_CLASS.keys():
 			var key: String = String(key_v)
 			var classes: Array = FactionHulls.slot_classes(f, key)
-			var labels: Array = Weapons.slot_labels(key, classes)
+			var labels: Array = FactionHulls.slot_labels(f, key)
 			eq("faction %d %s: one label per slot" % [f, key],
 				labels.size(), classes.size())
 			for i in labels.size():
@@ -441,15 +441,51 @@ func _test_slot_labels_per_faction() -> void:
 	# of its own — Lyceum's Prism carries 2 slots where a Fighter carries 5.
 	var lyc_fighter: Array = FactionHulls.slot_classes(Factions.Id.LYCEUM, "FIGHTER")
 	var fed_fighter: Array = Weapons.WING_SLOT_CLASS["FIGHTER"]
+	# Content, not size: a rebalance giving Lyceum five fighter slots would
+	# fail a size comparison on perfectly correct code.
 	ok("Lyceum FIGHTER has its own slot layout",
-		lyc_fighter.size() != fed_fighter.size())
+		not _same_list(lyc_fighter, fed_fighter))
 	eq("Lyceum FIGHTER labels follow its own layout",
-		Weapons.slot_labels("FIGHTER", lyc_fighter).size(), lyc_fighter.size())
-	# The Federation itself keeps the hand-written list.
+		FactionHulls.slot_labels(Factions.Id.LYCEUM, "FIGHTER").size(),
+		lyc_fighter.size())
+	# The arc trap: the Cave Cats Prowler and the Litany Verger carry a slot
+	# CLASS list identical to the Federation frigate but mount those guns on
+	# different arcs, so they must NOT inherit the Federation's directional
+	# names ("Aft Cannon" on a hull whose second gun points forward).
+	for fac: int in [Factions.Id.CAVE_CATS, Factions.Id.LITANY]:
+		var cls: Array = FactionHulls.slot_classes(fac, "FRIGATE")
+		if not _same_list(cls, Weapons.WING_SLOT_CLASS["FRIGATE"]):
+			continue
+		var lbl: Array = FactionHulls.slot_labels(fac, "FRIGATE")
+		ok("faction %d FRIGATE does not borrow Federation arc names" % fac,
+			not _same_list(lbl, Weapons.federation_slot_labels("FRIGATE")))
+		eq("faction %d FRIGATE still has one label per slot" % fac,
+			lbl.size(), cls.size())
+	# The Federation itself keeps the hand-written list (its hulls declare no
+	# slot_classes at all, which is what selects the authored path).
 	eq("Federation FIGHTER keeps the authored labels",
-		Weapons.slot_labels("FIGHTER",
-			FactionHulls.slot_classes(Factions.Id.FEDERATION, "FIGHTER")),
-		Weapons.WING_SLOT_LABEL["FIGHTER"])
+		FactionHulls.slot_labels(Factions.Id.FEDERATION, "FIGHTER"),
+		Weapons.federation_slot_labels("FIGHTER"))
+	# Repeats are numbered in the authored table too — the Heavy Fighter has
+	# four consecutive "Medium Cannon" rows, which read as one block otherwise.
+	var hf: Array = Weapons.federation_slot_labels("HEAVY_FIGHTER")
+	ok("repeated authored labels are numbered",
+		String(hf[0]) == "Medium Cannon 1" and String(hf[3]) == "Medium Cannon 4")
+	var distinct: Dictionary = {}
+	for l in hf:
+		distinct[String(l)] = true
+	eq("so every Heavy Fighter slot row is distinct", distinct.size(), hf.size())
+
+
+# Element-wise list equality (Array == is element-wise in GDScript, but this
+# reads clearer at the call sites and tolerates mixed int/String entries).
+func _same_list(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		if String(a[i]) != String(b[i]):
+			return false
+	return true
 
 
 func _test_derived_slot_labels() -> void:

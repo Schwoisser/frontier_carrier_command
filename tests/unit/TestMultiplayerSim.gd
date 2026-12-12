@@ -33,6 +33,7 @@ func run() -> void:
 	_test_wing_leader_peek_does_not_promote()
 	_test_draw_paths_do_not_mutate_sim_state()
 	_test_commanders_in_sector_is_order_independent()
+	_test_debrief_tag_reaches_the_screen()
 
 
 # ── Harness ─────────────────────────────────────────────────────────────────
@@ -301,24 +302,65 @@ func _test_wing_leader_peek_does_not_promote() -> void:
 func _test_draw_paths_do_not_mutate_sim_state() -> void:
 	var bodies: Dictionary = _func_bodies("res://scripts/ui/TacticalView.gd")
 	ok("TacticalView.gd parsed", bodies.size() > 100)
+	ok("the scanner found the draw entry points", bodies.has("_draw_world"))
+
+	# TRANSITIVE closure, not a name filter. The first version of this test
+	# scanned only functions NAMED _draw*, and passed while _draw_hangar_panel
+	# reached a minting call one hop away through _wing_data_for. A helper
+	# called only from draw code is still a draw path.
+	var reached: Dictionary = {}
+	var work: Array = []
+	for name_v in bodies:
+		if String(name_v).begins_with("_draw"):
+			work.append(String(name_v))
+			reached[String(name_v)] = true
+	while not work.is_empty():
+		var fname: String = String(work.pop_back())
+		for callee_v in _callees(String(bodies[fname])):
+			var callee: String = String(callee_v)
+			if bodies.has(callee) and not reached.has(callee):
+				reached[callee] = true
+				work.append(callee)
+	ok("the closure is larger than the _draw_* set alone", reached.size() > 50)
+
 	var minting: Array = []
 	var promoting: Array = []
-	for name_v in bodies:
-		var fname: String = String(name_v)
-		if not fname.begins_with("_draw"):
-			continue
-		var body: String = String(bodies[fname])
+	for name_v in reached:
+		var body: String = String(bodies[String(name_v)])
 		if body.contains("GameManager.player("):
-			minting.append(fname)
-		if body.contains("_wing_leader("):
-			promoting.append(fname)
-	eq("no _draw_* mints a registry entry (use player_or_null)", minting, [])
-	eq("no _draw_* promotes a wing leader (use _wing_leader_peek)", promoting, [])
+			minting.append(String(name_v))
+		if body.contains("_wing_leader(") or body.contains("_resolve_to_leader("):
+			promoting.append(String(name_v))
+	eq("nothing reachable from _draw mints a registry entry (use player_or_null)",
+		minting, [])
+	eq("nothing reachable from _draw promotes a wing leader (use the _peek twins)",
+		promoting, [])
 
 	var spawn: String = String(bodies.get("_spawn_carrier", ""))
 	ok("_spawn_carrier body found", spawn != "")
+	# Word-boundary, not substring: "_resolve_local_team()" contains
+	# "_local_team" and is the SANCTIONED helper, so a plain contains() would
+	# fail on correct code the moment _spawn_carrier called it.
 	ok("_spawn_carrier does not derive sim state from _local_team",
-		not spawn.contains("_local_team"))
+		not _mentions_identifier(spawn, "_local_team"))
+
+
+# Identifiers called as `name(` in a body, excluding method calls on another
+# object (`x.name(`), which cannot be TacticalView's own function.
+func _callees(body: String) -> Array:
+	var out: Array = []
+	var re := RegEx.new()
+	re.compile("(?<![A-Za-z0-9_.])(_[A-Za-z0-9_]+)\\s*\\(")
+	for m in re.search_all(body):
+		out.append(m.get_string(1))
+	return out
+
+
+# True when `ident` appears as a whole identifier, not as part of a longer one.
+func _mentions_identifier(body: String, ident: String) -> bool:
+	var re := RegEx.new()
+	re.compile("(?<![A-Za-z0-9_])" + ident + "(?![A-Za-z0-9_])")
+	return re.search(body) != null
 
 
 # Function bodies of a script, keyed by name, with whole-line comments dropped
@@ -373,3 +415,28 @@ func _ids_in_sector(order: Array, sector: int) -> Array:
 	for ps in GameManager.commanders_in_sector(sector):
 		out.append(int(ps.commander_id))
 	return out
+
+
+# Producer/consumer contract for the debrief wing tag. DebriefScreen reads the
+# tag out of `wing_reports[i]`, NOT `pilot_reports[i]` — writing it to the wrong
+# dictionary makes every row silently fall back to "W1..Wn", which is what the
+# first attempt at this fix did. TestDebriefScreen cannot catch that: it mirrors
+# the lookup instead of driving the real producer.
+func _test_debrief_tag_reaches_the_screen() -> void:
+	var v := _mount("1v1", _roster(2, [0, 1]))
+	var reports: Dictionary = v._evaluate_wing_reports()
+	var wing_reps: Array = reports.get("wing_reports", [])
+	ok("the producer emitted wing reports", not wing_reps.is_empty())
+	var tagged: int = 0
+	for e_v in wing_reps:
+		var e: Dictionary = e_v
+		ok("every wing report carries a tag", e.has("tag"))
+		var tag: String = str(e.get("tag", ""))
+		# The fallback DebriefScreen uses when the key is missing is "W<n>".
+		# A real tag is one of the WingData.TAG_LETTER values.
+		ok("tag %s is not the missing-key fallback" % tag,
+			tag != "" and not tag.begins_with("W"))
+		tagged += 1
+	ok("at least one wing was reported", tagged > 0)
+	_unmount(v)
+	_cleanup_net()

@@ -33,5 +33,19 @@ else
 	rm -f "$IMPORT_LOG"
 fi
 
-timeout 900 godot --headless --path . res://tests/TestRunner.tscn
-exit $?
+# A suite whose run() aborts on a GDScript runtime error still prints a PASS
+# report and still exits 0 — the assertions after the abort simply never run.
+# Tee the output and treat any SCRIPT ERROR as a failure, so a silently
+# truncated suite cannot read as green.
+OUT=$(mktemp "/tmp/fcc_tests_XXXX.log")
+timeout 900 godot --headless --path . res://tests/TestRunner.tscn 2>&1 | tee "$OUT"
+RC=${PIPESTATUS[0]}
+if grep -q "SCRIPT ERROR" "$OUT"; then
+	echo
+	echo "[tests] FAILED — a suite hit a runtime script error (shown above);"
+	echo "[tests] its remaining assertions never ran, so the report is incomplete."
+	rm -f "$OUT"
+	exit 1
+fi
+rm -f "$OUT"
+exit $RC

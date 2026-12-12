@@ -141,6 +141,11 @@ func player(pid: int = local_peer_id) -> PlayerState:
 	if not players.has(pid):
 		var ps: PlayerState = PlayerStateScript.new()
 		ps.peer_id = pid
+		# commander_id must be set here too, not only on the campaign-boot and
+		# save-load paths: commanders_in_sector sorts on it, and two entries
+		# both left at the default 0 would tie — which an unstable sort_custom
+		# then resolves by Dictionary insertion order, i.e. per client.
+		ps.commander_id = pid
 		players[pid] = ps
 	return players[pid]
 
@@ -235,7 +240,13 @@ func commanders_in_sector(idx: int) -> Array:
 	for ps in players.values():
 		if ps.current_sector_idx == idx:
 			out.append(ps)
-	out.sort_custom(func(a, b): return int(a.commander_id) < int(b.commander_id))
+	# Total order: peer_id breaks a commander_id tie, so the result never falls
+	# back on sort_custom's unstable introsort (which would order by Dictionary
+	# insertion — per client — and undo the point of sorting at all).
+	out.sort_custom(func(a, b):
+		if int(a.commander_id) != int(b.commander_id):
+			return int(a.commander_id) < int(b.commander_id)
+		return int(a.peer_id) < int(b.peer_id))
 	return out
 
 
@@ -962,6 +973,7 @@ func init_skirmish_players(seed_val: int, roster: Array) -> void:
 		var pid := int(entry["peer_id"])
 		var ps: PlayerState = player(pid)
 		ps.peer_id       = pid
+		ps.commander_id  = pid   # explicit: an entry minted before this call may predate it
 		ps.team          = int(entry["team"])
 		ps.display_name  = String(entry["name"])
 		ps.reset_defaults()

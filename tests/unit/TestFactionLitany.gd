@@ -1058,12 +1058,11 @@ func _test_determinism() -> void:
 	# pairing drew fewer torpedo hulls — plasma torps 37 -> 28, capital shots
 	# 284 -> 256 — and aggregate loss across the same 64 units halved to 0.32
 	# while ~1300 bolts still flew. Litany-vs-Litany is also the one pairing
-	# where BOTH sides mount shields. So assert what the check is for: shots
-	# connected and hulls actually lost. The other five pairings keep the
-	# magnitude floor.
-	ok("the Litany brawl does damage", float(a["damage"]) > 0.0)
-	ok("and the damage came from shots that arrived",
-		int(a["cap_arrived"]) + int(a["small_arrived"]) > 0)
+	# where BOTH sides mount shields. The floor is re-tuned to half the
+	# measured 0.32 rather than dropped: a bar at > 0.0 would be cleared by a
+	# single unit losing a sliver of hull and would not catch the realistic
+	# failure, a 10x damage regression. The other five pairings keep > 0.5.
+	ok("the Litany brawl does damage", float(a["damage"]) > 0.15)
 	ok("guns fire bolts in the running sim", int(a["bolts"]) > 50)
 	eq("only Litany hulls fire bolts", int(a["fed_bolts"]), 0)
 	ok("shields take hits in the running sim", int(a["shield_hit"]) > 0)

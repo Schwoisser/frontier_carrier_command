@@ -230,8 +230,13 @@ func _cannon_of(u) -> Dictionary:
 	return {}
 
 
-# compute_state_hash without the faction fold: the unit fold as it was before
-# factions existed, then the projectile fold.
+# compute_state_hash WITHOUT the faction fold, and nothing else different.
+#
+# The point of the comparison is narrow: for an all-Federation game the faction
+# fold must never fire, so the live hash and this one must agree exactly. That
+# makes this a mirror, and mirrors drift — so when a field is added to
+# compute_state_hash's unit loop it must be added here in the same commit, or
+# this test fails for the wrong reason. (It just did, for `craft_idx`.)
 func _legacy_hash(v: Node) -> int:
 	var ids: Array = v._units.keys()
 	ids.sort()
@@ -244,6 +249,7 @@ func _legacy_hash(v: Node) -> int:
 			int(round(u.hull * 1000.0)), int(round(u.facing * 1000.0)),
 			int(round(u.insys_jump_remaining * 100.0)),
 			int(round(u.insys_jump_cooldown * 100.0)),
+			int(u.craft_idx),
 		])
 	h = SimRand.mix([h, v._proj_next_id, v._projectiles.size()])
 	for p: Dictionary in v._projectiles:
