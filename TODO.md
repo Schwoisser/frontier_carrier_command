@@ -196,6 +196,20 @@ re-ported onto the remote spawn path (`_spawn_battle_fleets`); guarded by
 
 ## Known issues / cleanup
 
+- [ ] **The ESCORT / RECON dispatch gates sit on a dead path.** `88b4a22` fixed them
+      (they re-seeded from a constant key and so were one coin flip per campaign
+      rather than a per-mission roll) and the fix is correct, but the commit message
+      overstates its effect: `_dispatch_roll` is reachable only through
+      `MissionGenerator.generate_mission()` → `generate_mission_for()`, whose sole
+      caller is `TacticalView.gd:1671`, guarded by `WarStateManager.sectors.is_empty()`
+      — and `generate_mission()` returns `null` in exactly that case. Live campaign
+      candidates come from `generate_mission_set_for` (`CampaignCommands.mission_candidates`,
+      `BotCommander`), which never evaluates the gates. So no campaign actually gained
+      ESCORT_RESUPPLY or RECON from that fix. Decide whether to route the gates into
+      `generate_mission_set_for` (making them real) or delete the legacy single-mission
+      path along with the already-dead `generate_mission_set`.
+      Found 2026-12-12 by the determinism review of `88b4a22`.
+
 - [ ] **No battle credits score to any commander.** `TacticalView._build_commander_outcome`
       sets `co.score_delta = 0` unconditionally (`:10351`), and `GameManager` applies it
       verbatim (`ps.score += int(co.score_delta)`, `:547`); `AbstractCombat.resolve` returns

@@ -58,6 +58,7 @@ func run() -> void:
 	_test_slot_label_table_shape()
 	_test_slot_labels_per_faction()
 	_test_derived_slot_labels()
+	_test_slot_classes_match_hardpoints()
 
 
 # ---------------------------------------------------------------------------
@@ -499,3 +500,18 @@ func _test_derived_slot_labels() -> void:
 	eq("an unknown slot class still gets a readable label",
 		Weapons.derived_slot_labels(["PLASMA_LANCE"]), ["Plasma Lance"])
 	eq("no slots, no labels", Weapons.derived_slot_labels([]), [])
+
+
+# Every armory slot must correspond to a real hardpoint. `_apply_weapon_variants`
+# iterates `u.weapons`, so a slot past the end of the weapons array can be
+# selected and CHARGED FOR in the armory and then never applied — and with
+# per-class labels it now reads as a real gun rather than an obvious
+# "Slot N" placeholder, which is what makes the mismatch worth pinning.
+func _test_slot_classes_match_hardpoints() -> void:
+	for f in Factions.COUNT:
+		for key_v in Weapons.WING_SLOT_CLASS.keys():
+			var key: String = String(key_v)
+			var classes: Array = FactionHulls.slot_classes(f, key)
+			var guns: Array = FactionHulls.weapons(f, key)
+			eq("faction %d %s: one armory slot per hardpoint" % [f, key],
+				classes.size(), guns.size())
