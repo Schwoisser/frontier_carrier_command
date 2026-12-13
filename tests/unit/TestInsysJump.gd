@@ -24,7 +24,11 @@ extends "res://tests/TestBase.gd"
 #   4. cooldown set on arrival; re-issue rejected while channeling or cooling
 #      down; accepted again once the cooldown has run out,
 #   5. carrier death mid-channel cancels (no teleport, no cooldown),
-#   6. damage mid-channel does NOT cancel.
+#   6. damage mid-channel does NOT cancel,
+#   7. the local-player camera snap fires for THIS client's carrier only, and
+#      the cluster has exactly one definition — scripts/sim/InsysJump.gd
+#      (RefactorPlan Phase 4, step 10b). `cam_pos` is render-local, so the
+#      snap deliberately stayed on the view while the sim moved out.
 
 const TacticalScene = preload("res://scenes/TacticalView.tscn")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
@@ -53,6 +57,8 @@ func run() -> void:
 	_test_non_owner_and_non_carrier_rejected()
 	_test_death_mid_channel_cancels()
 	_test_damage_mid_channel_does_not_cancel()
+	_test_camera_snap_is_local_only()
+	_test_single_definition_in_insys_jump_module()
 	_cleanup_net()
 
 
@@ -449,4 +455,54 @@ func _test_damage_mid_channel_does_not_cancel() -> void:
 	v._tick_insys_jumps(v.SIM_DT)
 	eq("jump completed despite the hit", c.position, c.insys_jump_dest)
 	eq("cooldown armed", c.insys_jump_cooldown, v.CARRIER_INSYS_JUMP_COOLDOWN)
+	_unmount(v)
+
+
+# 7a. The camera snap is LOCAL. `cam_pos` is render-only state the sim must
+# never read, which is why it stayed on TacticalView when the jump moved into
+# scripts/sim/InsysJump.gd — the module returns "that was the local carrier"
+# and the view does the snap. Guards both halves: this client's carrier snaps
+# the camera, a teammate's identical jump does not.
+func _test_camera_snap_is_local_only() -> void:
+	var v := _mount()
+	var c: Object = _carrier(v, LOCAL)
+	_jump(v, c.id, MID)
+	_step_until_resolve_tick(v, c)
+	v.cam_pos = Vector2(-1.0, -1.0)
+	var dest: Vector2 = c.insys_jump_dest
+	v._tick_insys_jumps(v.SIM_DT)
+	eq("local carrier's jump snaps the camera to the destination", v.cam_pos, dest)
+
+	var m: Object = _carrier(v, MATE)
+	_jump(v, m.id, Vector2(5000.0, 5000.0), MATE)
+	_step_until_resolve_tick(v, m)
+	var cam_before: Vector2 = v.cam_pos
+	var mate_dest: Vector2 = m.insys_jump_dest
+	v._tick_insys_jumps(v.SIM_DT)
+	eq("teammate's jump resolved", m.position, mate_dest)
+	eq("a teammate's jump does NOT move my camera", v.cam_pos, cam_before)
+	_unmount(v)
+
+
+# 7b. One definition, not two. The five functions live in InsysJump; the view
+# keeps thin forwarders for the four with callers outside the module (this
+# suite is one of them). A future step that re-implements any of these on the
+# view would fork the sim silently — this is the tripwire.
+func _test_single_definition_in_insys_jump_module() -> void:
+	# A `const X = preload(...)` resolves to the CLASS; Script methods need a
+	# Script-typed local (docs/conventions.md § Reflection on scripts).
+	var sc: Script = preload("res://scripts/sim/InsysJump.gd")
+	var names: Array = []
+	for m in sc.get_script_method_list():
+		names.append(String(m["name"]))
+	for want in ["clamp_insys_jump_dest", "begin_insys_jump", "tick_insys_jumps",
+			"resolve_insys_jump", "jumps_with_carrier"]:
+		ok("InsysJump defines %s()" % want, want in names)
+
+	var v := _mount()
+	for fwd in ["_clamp_insys_jump_dest", "_begin_insys_jump", "_tick_insys_jumps",
+			"_resolve_insys_jump"]:
+		ok("TacticalView still answers to %s()" % fwd, v.has_method(fwd))
+	ok("_jumps_with_carrier has no view forwarder (module-internal)",
+		not v.has_method("_jumps_with_carrier"))
 	_unmount(v)

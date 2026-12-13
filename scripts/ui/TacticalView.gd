@@ -36,6 +36,14 @@ const UnitFactory = preload("res://scripts/sim/UnitFactory.gd")
 # (RefactorPlan Phase 4, step 8). Takes `self` as `view`; the state it reads
 # stays on TacticalView.
 const WingCombat = preload("res://scripts/sim/WingCombat.gd")
+# Carrier auto-behaviours — Fleet Carrier Standoff Drift, the player carrier's
+# Auto-Broadside posture and Auto-PD-Curtain, and _move_carrier (RefactorPlan
+# Phase 4, step 10a). Takes `self` as `view`; no const moved, so no alias.
+const CarrierAuto = preload("res://scripts/sim/CarrierAuto.gd")
+# The carrier in-system jump ability (RefactorPlan Phase 4, step 10b). Takes
+# `self` as `view`; the CARRIER_INSYS_JUMP_* consts stay declared here because
+# TacticalBotController and three suites read them as TacticalView.X.
+const InsysJump = preload("res://scripts/sim/InsysJump.gd")
 # The tactical sim's unit record. Preloaded rather than named globally (see
 # docs/conventions.md) — the const serves as BOTH constructor (`TUnit.new()`)
 # and type annotation (`for u: TUnit in _units.values()`), and external users
@@ -5998,69 +6006,6 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 # routine patrols) and team 1 for friendly NPC capitals (BATTLE
 # defenders). Handles patrol / hunt / advance / pursue / attack with
 # graceful target re-acquisition when the current target dies or docks.
-# Hull-weighted centroid of team-0 units inside `radius` of `from`. Returns
-# Vector2.INF if no qualifying unit was found. Used by the Fleet Carrier's
-# Standoff Drift so its drift vector reflects the densest threat mass, not
-# just the nearest single blip.
-func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
-	# Bucket-narrow to team-0 candidates inside `radius`; the helper already
-	# applies hull/dock filters and the radius distance check.
-	var sum := Vector2.ZERO
-	var weight := 0.0
-	for u: TUnit in _bucket_unit_candidates(from, 0, radius):
-		var w := maxf(0.05, u.hull)
-		sum += u.position * w
-		weight += w
-	if weight <= 0.0:
-		return Vector2.INF
-	return sum / weight
-
-
-# Fleet Carrier Standoff Drift — orient fore toward the hull-weighted centroid
-# of team-0 units inside CARRIER_DRIFT_TRIGGER_RANGE and drift directly away
-# from it. Returns true if drift took over the tick (caller should skip the
-# default state machine), false to fall back to the standard patrol/pursue.
-func _carrier_standoff_drift(unit: TUnit, delta: float) -> bool:
-	# Carriers crawl (≤14 px/s); recomputing the player-cluster centroid every
-	# frame is wasteful when the result barely moves. Cache for 0.2 s.
-	var centroid: Vector2
-	if unit.pcc_cache_until > _mission_time:
-		centroid = unit.pcc_cache_value
-	else:
-		centroid = _player_cluster_centroid(
-			unit.position, CARRIER_DRIFT_TRIGGER_RANGE
-		)
-		unit.pcc_cache_value = centroid
-		unit.pcc_cache_until = _mission_time + 0.2
-	if centroid == Vector2.INF:
-		return false
-	var to_threat := centroid - unit.position
-	var dist := to_threat.length()
-	if dist < 0.001:
-		return false
-	# Face fore toward the cluster — keeps the strongest forward arc on the
-	# axis of pressure and rotates the diagonal blind spots off it.
-	var face_desired := to_threat.angle()
-	unit.facing = _rotate_toward(unit.facing, face_desired, unit.turn_rate * delta)
-	# Drift directly away from the cluster. Inside CARRIER_DRIFT_MIN_DIST push
-	# at full speed; beyond that, ease off to half so the carrier doesn't
-	# disengage entirely from the brawl it just oriented on.
-	var away := -to_threat / dist
-	var push_mul := 1.0 if dist < CARRIER_DRIFT_MIN_DIST else 0.5
-	var desired_v := away * unit.speed * push_mul
-	var dv := desired_v - unit.velocity
-	var max_dv := unit.accel * delta
-	if dv.length() > max_dv:
-		dv = dv.normalized() * max_dv
-	unit.velocity += dv
-	unit.position += unit.velocity * delta
-	# Suppress the fall-through state machine; the carrier is committed to
-	# drift until the cluster leaves the trigger ring.
-	unit.ai_state = "patrol"
-	unit.target_id = -1
-	return true
-
-
 func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 	if unit.speed < 1.0:
 		var idle_tgt := _nearest_in_range(unit.position, enemy_team, unit.attack_range * 2.0)
@@ -6202,168 +6147,33 @@ func _move_npc_capital(unit: TUnit, delta: float) -> void:
 	_capital_ai_step(unit, delta, 1)
 
 
-# True when the weapon's arc_center is within ~3° of port (-π/2) or starboard
-# (+π/2). Used by the broadside-buff hooks to single out the two beam cannons
-# without depending on their array index, which differs by hull class.
-func _is_broadside_slot(w: Dictionary) -> bool:
-	var ac: float = float(w.get("arc_center", 0.0))
-	return absf(absf(ac) - PI / 2.0) < 0.05
+# ---------------------------------------------------------------------------
+# Carrier auto-behaviours — DEFINED in scripts/sim/CarrierAuto.gd (RefactorPlan
+# Phase 4, step 10a): the Fleet Carrier's Standoff Drift, the player carrier's
+# Auto-Broadside posture and Auto-PD-Curtain, and the waypoint integrator that
+# drives the last two. Only the four names with callers OUTSIDE the module get
+# a forwarder — _is_broadside_slot, _carrier_broadside_threat,
+# _try_carrier_broadside and _try_carrier_pd_curtain are reached only from
+# inside it. _broadside_buff_active keeps its forwarder because _update_weapons
+# calls it from four sites (range / cooldown / damage / fire) and because
+# TestMultiplayerSim drives it directly; it stays DEFINED in CarrierAuto, so
+# step 12's CombatResolution must call through rather than re-define it.
+# ---------------------------------------------------------------------------
+
+func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
+	return CarrierAuto.player_cluster_centroid(self, from, radius)
 
 
-# True iff the attacker is the player carrier mid-broadside-posture and the
-# weapon being evaluated is one of its beam slots. Mirrors the Cruiser siege
-# conditional pattern used at the firing/range/damage sites.
+func _carrier_standoff_drift(unit: TUnit, delta: float) -> bool:
+	return CarrierAuto.carrier_standoff_drift(self, unit, delta)
+
+
 func _broadside_buff_active(attacker: TUnit, w: Dictionary) -> bool:
-	# Player-commanded carriers only — which in PvP includes a human carrier on
-	# team 1, so this gates on control rather than side (Agent #5).
-	if attacker.ai_controlled or not attacker.is_carrier:
-		return false
-	if attacker.broadside_until <= _mission_time:
-		return false
-	return _is_broadside_slot(w)
-
-
-# Locate the heaviest enemy capital inside BROADSIDE_TRIGGER_RANGE that the
-# carrier can actually fight (visible to the player team via fog). Ties break
-# closest-first. Returns null if nothing qualifies.
-func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
-	# Cache for 0.2 s — carrier velocity ≤14 px/s vs 720 px envelope. If the
-	# cached threat dies / docks / leaves visibility we drop it and refresh.
-	if carrier.bs_threat_cache_until > _mission_time:
-		var cached_id := carrier.bs_threat_cache_id
-		if cached_id == -1:
-			return null
-		var cached: TUnit = _units.get(cached_id)
-		if cached != null and cached.hull > 0.0 and not cached.docked \
-				and _vis_set_for(carrier.team).has(cached_id):
-			return cached
-		# stale — fall through and rescan
-	# Bucket-narrow on cache miss — team-1 candidates inside
-	# BROADSIDE_TRIGGER_RANGE. The helper applies hull/dock + radius checks; we
-	# keep the capital-class + fog (`_visible_enemy_ids`) filters here.
-	var best: TUnit = null
-	var best_score := INF
-	# Side-relative (a team-1 human or bot carrier broadsides team-0 capitals).
-	var seen: Dictionary = _vis_set_for(carrier.team)
-	var foe_team: int = 1 if carrier.team == 0 else 0
-	for u: TUnit in _bucket_unit_candidates(carrier.position, foe_team, BROADSIDE_TRIGGER_RANGE):
-		if not _is_capital(u):
-			continue
-		if not seen.has(u.id):
-			continue
-		var d2 := carrier.position.distance_squared_to(u.position)
-		# Heaviest first, then nearest. Class weights mirror the bomber's
-		# capital-preference table: carrier 1 (best target), frigate 5.
-		var w_class := 5
-		match u.unit_type:
-			"carrier":         w_class = 1
-			"support_carrier": w_class = 2
-			"cruiser":         w_class = 3
-			"destroyer":       w_class = 4
-			"frigate":         w_class = 5
-		var score := float(w_class) * 1e6 + d2
-		if score < best_score:
-			best_score = score
-			best = u
-	carrier.bs_threat_cache_id = best.id if best != null else -1
-	carrier.bs_threat_cache_until = _mission_time + 0.2
-	return best
-
-
-# Auto-Broadside posture — when the carrier is anchored and a heavy enemy
-# capital sits in the broadside envelope, rotate to put the threat on the
-# closer beam (port or starboard) and renew `broadside_until`. Returns true
-# if the broadside heading override took the tick (caller should skip the
-# default coast-to-stop), false to fall back to the default behaviour.
-func _try_carrier_broadside(carrier: TUnit, delta: float) -> bool:
-	var threat := _carrier_broadside_threat(carrier)
-	if threat == null:
-		carrier.broadside_target_id = -1
-		return false
-	carrier.broadside_target_id = threat.id
-	carrier.broadside_until = _mission_time + BROADSIDE_RENEW_TTL
-	# Pick the closer beam — whichever side requires less rotation. desired
-	# heading puts the threat at +PI/2 (starboard) or -PI/2 (port) in carrier-
-	# local space, i.e. carrier's facing is perpendicular to the threat axis.
-	var to_threat := (threat.position - carrier.position).angle()
-	var port_face := wrapf(to_threat + PI / 2.0, -PI, PI)
-	var stbd_face := wrapf(to_threat - PI / 2.0, -PI, PI)
-	var err_p := absf(wrapf(port_face - carrier.facing, -PI, PI))
-	var err_s := absf(wrapf(stbd_face - carrier.facing, -PI, PI))
-	var desired := port_face if err_p <= err_s else stbd_face
-	carrier.facing = _rotate_toward(carrier.facing, desired, carrier.turn_rate * delta)
-	# Hold position — broadside posture is anchored. Coast to a stop the same
-	# way the no-waypoint default does.
-	carrier.velocity = carrier.velocity.move_toward(Vector2.ZERO, carrier.accel * delta)
-	carrier.position += carrier.velocity * delta
-	return true
-
-
-# Auto-PD-Curtain trigger scan. Counts inbound enemy missiles and torpedoes
-# whose target is the carrier and that sit inside PD_BUBBLE_TRIGGER_RANGE.
-# Once the threshold is crossed, consumes a charge and stamps the bubble.
-func _try_carrier_pd_curtain(carrier: TUnit) -> void:
-	if carrier.pd_bubble_charges <= 0:
-		return
-	if carrier.pd_bubble_until > _mission_time:
-		return
-	if _projectiles.is_empty():
-		return
-	var trigger_r2 := PD_BUBBLE_TRIGGER_RANGE * PD_BUBBLE_TRIGGER_RANGE
-	var missiles := 0
-	var torps := 0
-	for p: Dictionary in _enemy_projectiles_near(carrier.position, PD_BUBBLE_TRIGGER_RANGE):
-		if int(p.get("target_id", -1)) != carrier.id:
-			continue
-		if Vector2(p["pos"]).distance_squared_to(carrier.position) > trigger_r2:
-			continue
-		match String(p["kind"]):
-			"missile": missiles += 1
-			"torpedo": torps += 1
-	if missiles >= PD_BUBBLE_TRIGGER_MISSILES or torps >= PD_BUBBLE_TRIGGER_TORPS:
-		carrier.pd_bubble_charges -= 1
-		carrier.pd_bubble_until = _mission_time + PD_BUBBLE_DURATION
-		_notif("PD CURTAIN ENGAGED", 2.5)
+	return CarrierAuto.broadside_buff_active(self, attacker, w)
 
 
 func _move_carrier(carrier: TUnit, delta: float) -> void:
-	# PD curtain auto-fire — order-agnostic. Triggers on projectile saturation
-	# regardless of waypoint state.
-	_try_carrier_pd_curtain(carrier)
-	if carrier.waypoints.is_empty():
-		# Auto-Broadside posture override. With no waypoint and a heavy enemy
-		# capital in the broadside envelope, the carrier rotates to put the
-		# threat on its beam. Falls through to the default coast-to-stop when
-		# nothing qualifies.
-		if _try_carrier_broadside(carrier, delta):
-			return
-		carrier.broadside_target_id = -1
-		# No waypoint — coast to a stop instead of drifting forever.
-		carrier.velocity = carrier.velocity.move_toward(Vector2.ZERO, carrier.accel * delta)
-		carrier.position += carrier.velocity * delta
-		return
-	# Issuing a waypoint cancels the broadside posture. Renewing only happens
-	# inside the no-waypoint branch above.
-	carrier.broadside_target_id = -1
-	var target: Vector2 = carrier.waypoints[0]
-	var diff := target - carrier.position
-	var dist := diff.length()
-	if dist < 30.0:
-		carrier.waypoints.pop_front()
-		return
-	var desired_heading := diff.angle()
-	carrier.facing = _rotate_toward(carrier.facing, desired_heading, carrier.turn_rate * delta)
-	# Pivot-then-thrust: scale forward thrust by how aligned facing is with the
-	# waypoint heading. When pointing 90°+ off target the carrier pivots almost
-	# in place instead of sailing past in a wide circle.
-	var heading_err := absf(wrapf(desired_heading - carrier.facing, -PI, PI))
-	var align := clampf(cos(heading_err), 0.0, 1.0)
-	# Ease off thrust as we close the last few hundred units so we don't overshoot.
-	var slow := clampf(dist / 200.0, 0.25, 1.0)
-	var thrust_dir := Vector2.RIGHT.rotated(carrier.facing)
-	var desired_vel := thrust_dir * carrier.speed * align * slow
-	carrier.velocity = carrier.velocity.move_toward(desired_vel, carrier.accel * delta)
-	carrier.position += carrier.velocity * delta
+	CarrierAuto.move_carrier(self, carrier, delta)
 
 
 func _move_wing(wing: TUnit, delta: float) -> void:
@@ -11279,105 +11089,32 @@ func _apply_command(cmd) -> void:
 # ---------------------------------------------------------------------------
 # Carrier In-System Jump (Agent #6) — replaces the removed time-acceleration
 # control. See the constant block near CARRIER_INSYS_JUMP_CHANNEL for the model.
+# DEFINED in scripts/sim/InsysJump.gd (RefactorPlan Phase 4, step 10b); the
+# consts stay here because TacticalBotController and three suites read them as
+# TacticalView.X. _jumps_with_carrier is reached only from inside the module
+# and so has no forwarder.
 # ---------------------------------------------------------------------------
 
-# Clamp a requested destination onto the ability's reach. Pure function of two
-# world points — identical on every client, so it is safe to call BEFORE the
-# command is submitted (the clamped value is what travels on the wire).
 func _clamp_insys_jump_dest(src: Vector2, dest: Vector2) -> Vector2:
-	var d: Vector2 = dest - src
-	var l: float = d.length()
-	if l <= CARRIER_INSYS_JUMP_RANGE or l <= 0.001:
-		return Vector2(clampf(dest.x, 0.0, WORLD_W), clampf(dest.y, 0.0, WORLD_H))
-	var reached: Vector2 = src + d / l * CARRIER_INSYS_JUMP_RANGE
-	return Vector2(clampf(reached.x, 0.0, WORLD_W), clampf(reached.y, 0.0, WORLD_H))
+	return InsysJump.clamp_insys_jump_dest(self, src, dest)
 
 
-# CARRIER_JUMP command handler. Starts the uninterruptible channel on the issuing
-# peer's carrier. Runs inside _apply_command, so it executes on the SAME sim tick
-# on every client. Rejected (silently, like every other command gate) if the unit
-# is not a live carrier, is already channeling, or is on cooldown.
 func _begin_insys_jump(unit, dest: Vector2) -> void:
-	var u: TUnit = unit as TUnit
-	if u == null or not u.is_carrier or u.hull <= 0.0:
-		return
-	if u.insys_jump_remaining > 0.0 or u.insys_jump_cooldown > 0.0:
-		return
-	u.insys_jump_remaining = CARRIER_INSYS_JUMP_CHANNEL
-	u.insys_jump_dest = _clamp_insys_jump_dest(u.position, dest)
-	# Readability: the channel is visible to everyone (charge ring + chip), so the
-	# notification is not an information leak — it is the telegraph.
-	# Local-only cue + chip (Agent #8). The enemy's charge ring is the telegraph
-	# everyone sees; the audio confirm belongs to the player who pressed it.
-	if u.id == _carrier_id:
-		_notif("IN-SYSTEM JUMP CHARGING — %ds" % int(CARRIER_INSYS_JUMP_CHANNEL), 3.0)
-		SoundManager.jump_tone()
+	InsysJump.begin_insys_jump(self, unit, dest)
 
 
-# Per-tick channel + cooldown advance for every carrier. Called from _sim_step so
-# it only ever runs in whole SIM_DT steps (lockstep requirement). A carrier that
-# dies mid-channel is the ONLY cancel — handled here by the hull test rather than
-# in _apply_damage so the rule lives next to the timer it governs.
 func _tick_insys_jumps(delta: float) -> void:
-	for u: TUnit in _units.values():
-		if not u.is_carrier:
-			continue
-		if u.insys_jump_cooldown > 0.0:
-			u.insys_jump_cooldown = maxf(0.0, u.insys_jump_cooldown - delta)
-		if u.insys_jump_remaining <= 0.0:
-			continue
-		if u.hull <= 0.0:
-			# Death is the only cancel. No cooldown is charged — the carrier is gone.
-			u.insys_jump_remaining = -1.0
-			continue
-		u.insys_jump_remaining -= delta
-		if u.insys_jump_remaining <= 0.0:
-			u.insys_jump_remaining = -1.0
-			_resolve_insys_jump(u)
+	InsysJump.tick_insys_jumps(self, delta)
 
 
-# Teleport the carrier and EVERY unit it owns (wings / escorts, airborne or
-# docked) to the destination, preserving each unit's offset relative to the
-# carrier so the fleet rematerialises in formation. Offsets beyond
-# CARRIER_INSYS_JUMP_GATHER are collapsed onto that ring — a wing that was
-# halfway across the map arrives with the fleet instead of an equal distance from
-# the destination.
+# The jump's local-player tail. `cam_pos` is RENDER-LOCAL camera state, so the
+# snap stays on the view rather than crossing into the sim module; InsysJump
+# returns true when the resolving carrier is this client's. Order matches the
+# original (camera, then chip) and `insys_jump_dest` is what `dest` was there.
 func _resolve_insys_jump(carrier: TUnit) -> void:
-	var src: Vector2 = carrier.position
-	var dest: Vector2 = carrier.insys_jump_dest
-	spawn_jump_fx(src, "departure")
-
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0:
-			continue
-		if u.id != carrier.id and not _jumps_with_carrier(u, carrier):
-			continue
-		var off: Vector2 = u.position - src
-		var l: float = off.length()
-		if l > CARRIER_INSYS_JUMP_GATHER:
-			off = off / l * CARRIER_INSYS_JUMP_GATHER
-		u.position = Vector2(
-			clampf(dest.x + off.x, 0.0, WORLD_W),
-			clampf(dest.y + off.y, 0.0, WORLD_H))
-		# Momentum does not survive a hyperspace hop; the trail would otherwise
-		# draw a map-long streak between origin and destination.
-		u.velocity = Vector2.ZERO
-		u.clear_trail()
-
-	carrier.insys_jump_cooldown = CARRIER_INSYS_JUMP_COOLDOWN
-	spawn_jump_fx(dest, "arrival")
-	if carrier.id == _carrier_id:
-		cam_pos = dest
+	if InsysJump.resolve_insys_jump(self, carrier):
+		cam_pos = carrier.insys_jump_dest
 		_notif("IN-SYSTEM JUMP COMPLETE", 2.5)
-
-
-# Does this unit ride along on its carrier's in-system jump? Everything the same
-# peer owns on the same side: wings, escort capitals, docked craft. NPC allies and
-# mission props stay put — the ability redeploys YOUR fleet, not the sector.
-func _jumps_with_carrier(u: TUnit, carrier: TUnit) -> bool:
-	if u.team != carrier.team or u.owner_peer_id != carrier.owner_peer_id:
-		return false
-	return u.is_wing or u.is_carrier
 
 
 # ---------------------------------------------------------------------------

@@ -90,6 +90,7 @@ func _ready() -> void:
 		load("res://tests/unit/TestPhysics.gd").new(),
 		load("res://tests/unit/TestWingCombat.gd").new(),
 		load("res://tests/unit/TestEnemyAI.gd").new(),
+		load("res://tests/unit/TestMissionSpawn.gd").new(),
 		load("res://tests/unit/TestConventions.gd").new(),
 		load("res://tests/unit/TestCampaignProduction.gd").new(),
 		load("res://tests/unit/TestEnemyHangar.gd").new(),
