@@ -9,10 +9,16 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 - **`draw_colored_polygon(pts, color)` takes a single `Color`, not `PackedColorArray`.**
   Why: the GDScript signature accepts only `Color` — passing a `PackedColorArray` (which works in C++) yields a runtime cast error.
 
-### Capital Sprites
+### Ship sprites and the blip fallback
 
-- **Capital blips render at `_CAP_SPRITE_SCALE = 2.0`. Use the `_cap_radius(r)` helper for `draw_circle` radii — it pre-multiplies `r * _SVG_S * 2.0 * _CAP_SPRITE_SCALE`.**
-  Why: capital blip functions pre-scale the `(fwd, perp)` basis but `draw_circle` radii bypass the basis, so manually scaling radii inline (the prior pattern) drifts when the constant changes. See `rendering.md` for the full SVG → world mapping.
+- **Draw a ship through `ShipVisuals.draw_ship(canvas, faction, unit_type, carrier_class, …)` — never by calling a `BlipVisuals.blip_*` function from a draw site.**
+  Why: `draw_ship` is the one entry point keyed by `(faction, role)`; it tries the sprite, then the faction placeholder, then the procedural blip. Calling a blip directly skips the sprite and the placeholder, so the ship stops following the faction's art the moment a PNG lands.
+- **The capital blips and the capital-scale helpers are gone.** `blip_player_carrier` / `blip_enemy_carrier` / `blip_support_carrier` / `blip_cruiser` / `blip_destroyer` / `blip_frigate`, `blip_wing`'s SCOUT / FIGHTER / HEAVY_FIGHTER / FRIGATE / DESTROYER / CRUISER arms, and `cap_basis` / `cap_radius` / `CAP_SPRITE_SCALE` were deleted once every faction shipped art for every role it rosters (RefactorPlan Phase 4 step 5).
+  Why: they were unreachable — `ShipVisuals.sprite_entry` finds a PNG for all of those hulls on every faction, so nothing fell through to them. A new capital look belongs in a sprite plus `ShipVisuals`, not in a reinstated blip.
+- **What is still live in `BlipVisuals` is live because no art exists for it**: `blip_transport`, `blip_station`, and `blip_wing`'s SHUTTLE / BOMBER / GUNSHIP / RECON / catch-all arms. `svg_dashed_edge` / `svg_dashed_poly` / `CAP_FWD` / `CAP_PERP` survive for the fog-of-war ghost bracket in `TacticalView._draw_world`.
+  Why: a game that is designed to run with a partial sprite set needs the fallback for every hull that still has none. Delete an arm when its sprite lands, not in anticipation. The surviving set is tabulated in `rendering.md` § SVG → World Mapping.
+- **`SVG_S` and `svg_pt()` live once, in `BlipVisuals`.** `TacticalView` keeps the `_SVG_S` alias and a one-line `_svg_pt` forwarder.
+  Why: they are not render-only — `_hardpoint_world` maps a hardpoint through them to get a projectile's spawn position, and that position is hashed by lockstep. A second copy would desync a match, not just move a pixel; `tests/unit/TestStaticDraw.gd` guards against one.
 
 ## Math
 
@@ -27,6 +33,9 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 
 - **A `const X = preload(...)` resolves to the CLASS, not to a `Script` object — call non-static `Script` methods through a `Script`-typed local.**
   Why: `X.get_script_method_list()` / `X.get_script_constant_map()` are parse errors ("Cannot call non-static function ... on the class ... directly. Make an instance instead."), and a parse error in a test file aborts the whole `TestRunner` at suite construction, so you get zero results rather than one red suite. Assign first: `var sc: Script = X` then `sc.get_script_constant_map()`. This bit three separate suites in one session (`TestAbstractCombat`, `TestTacticalPalette` ×2).
+
+- **A de-underscored helper can collide with a Godot global — qualify internal calls after a move.**
+  Why: `_rotate_toward` was a safe private name; extracted to module scope as `rotate_toward`, the unqualified internal call silently bound to Godot 4.4+'s BUILT-IN global `rotate_toward(from, to, delta)` and failed to parse ("Expected at most 3 but received 4"). The body was byte-identical — only name resolution changed. When a step strips the leading `_` off a math-shaped helper, call it as `Module.name(...)` inside its own file.
 
 ## Variant Pitfalls
 

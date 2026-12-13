@@ -124,7 +124,9 @@ func _test_module_surface() -> void:
 	]
 	eq("WingCombat carries all 18 ability handlers", names.size(), 18)
 	var have: Dictionary = {}
-	for m: Dictionary in WingCombat.get_script_method_list():
+	# Script-typed local — see docs/conventions.md § Reflection on scripts.
+	var wc_script: Script = WingCombat
+	for m: Dictionary in wc_script.get_script_method_list():
 		have[String(m["name"])] = true
 	for n: String in names:
 		ok("WingCombat.%s exists" % n, have.has(n))

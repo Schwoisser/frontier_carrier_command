@@ -459,60 +459,29 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 
 	# ── BlipVisuals ─────────────────────────────────────────────────────
 	# The legacy procedural blips (Phase 4 step 4). A hull with a sprite never
-	# reaches these; a hull without one does, so they are live code. Branch
-	# spread: every wing silhouette including the default, all three carrier
-	# classes across the hull tiers that add cracks and venting, the frigate's
-	# stealth phases, the transport's decoy tell, and every arm of the
-	# draw_federation_ship dispatch.
+	# reaches these; a hull without one does, so what is left is live code.
+	# The capital / small-craft silhouettes were deleted in step 5 — every
+	# faction ships art for every role it rosters, so nothing could reach them.
+	# Branch spread: every surviving wing silhouette including the default, the
+	# transport's decoy tell, and every arm of the draw_federation_ship
+	# dispatch.
 	c.mark("BlipVisuals.draw_federation_ship")
-	var hulls: Array = ["CARRIER", "transport", "station", "carrier",
-		"support_carrier", "cruiser", "destroyer", "frigate", "FIGHTER",
-		"no_such_hull"]
+	var hulls: Array = ["transport", "station", "FIGHTER", "no_such_hull"]
 	for hi in hulls.size():
 		var hull_key: String = String(hulls[hi])
 		BlipVisuals.draw_federation_ship(c, hull_key, 1,
 			Vector2(80.0 + float(hi) * 60.0, 180.0), float(hi) * 0.6,
 			Color(0.22, 0.92, 0.48), 1.0, "", 0.0)
-	# The two variants the dispatch forwards, and the pulse it threads through.
-	BlipVisuals.draw_federation_ship(c, "frigate", 1, Vector2(700, 180), 0.4,
-		Color(0.90, 0.22, 0.22), 0.8, "stealth", 1.3)
+	# The one variant the dispatch still reads (the decoy tell).
 	BlipVisuals.draw_federation_ship(c, "transport", 1, Vector2(760, 180), 0.0,
 		Color(0.38, 0.72, 1.00), 1.0, "decoy", 0.0)
 
 	c.mark("BlipVisuals.blip_wing")
-	var wings: Array = ["SCOUT", "FIGHTER", "HEAVY_FIGHTER", "BOMBER",
-		"GUNSHIP", "SHUTTLE", "RECON", "FRIGATE", "DESTROYER", "CRUISER",
-		"no_such_wing"]
+	var wings: Array = ["BOMBER", "GUNSHIP", "SHUTTLE", "RECON", "no_such_wing"]
 	for wi in wings.size():
 		BlipVisuals.blip_wing(c, Vector2(60.0 + float(wi) * 50.0, 240.0),
 			float(wi) * 0.5, String(wings[wi]), Color(0.22, 0.92, 0.48))
 
-	c.mark("BlipVisuals.blip_player_carrier")
-	# Classes 0/1/2 (escort / fleet / super) x healthy / cracked / venting.
-	for cls: int in 3:
-		BlipVisuals.blip_player_carrier(c, Vector2(120.0 + float(cls) * 90.0, 300.0),
-			Color(0.22, 0.92, 0.48), 1.0, cls, 0.0)
-		BlipVisuals.blip_player_carrier(c, Vector2(120.0 + float(cls) * 90.0, 340.0),
-			Color(0.22, 0.92, 0.48), 0.5, cls, 1.2, 2.5)
-		BlipVisuals.blip_player_carrier(c, Vector2(120.0 + float(cls) * 90.0, 380.0),
-			Color(0.22, 0.92, 0.48), 0.1, cls, -2.0, 7.3)
-
-	c.mark("BlipVisuals.blip_enemy_carrier")
-	BlipVisuals.blip_enemy_carrier(c, Vector2(420, 300), Color(0.90, 0.22, 0.22), 0.0)
-	BlipVisuals.blip_enemy_carrier(c, Vector2(460, 300),
-		Color(0.90, 0.22, 0.22, 0.5), PI * 0.75)
-	c.mark("BlipVisuals.blip_support_carrier")
-	BlipVisuals.blip_support_carrier(c, Vector2(500, 300), Color(0.90, 0.22, 0.22), 0.3)
-	c.mark("BlipVisuals.blip_cruiser")
-	BlipVisuals.blip_cruiser(c, Vector2(540, 300), Color(0.90, 0.22, 0.22), -1.1)
-	c.mark("BlipVisuals.blip_destroyer")
-	BlipVisuals.blip_destroyer(c, Vector2(580, 300), Color(0.90, 0.22, 0.22), 2.2)
-	c.mark("BlipVisuals.blip_frigate")
-	# Plain, then both stealth phases: pulse 0 is in phase (it draws), pulse 6
-	# puts sin(0.65 * pulse) under -0.25, the off-phase early return.
-	BlipVisuals.blip_frigate(c, Vector2(620, 300), Color(0.90, 0.22, 0.22), 0.8)
-	BlipVisuals.blip_frigate(c, Vector2(660, 300), Color(0.90, 0.22, 0.22), 0.8, true, 0.0)
-	BlipVisuals.blip_frigate(c, Vector2(700, 300), Color(0.90, 0.22, 0.22), 0.8, true, 6.0)
 	c.mark("BlipVisuals.blip_transport")
 	BlipVisuals.blip_transport(c, Vector2(740, 300))
 	BlipVisuals.blip_transport(c, Vector2(780, 300), Color(0.38, 0.72, 1.00), true)
@@ -521,9 +490,8 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 
 	# The SVG helpers, called directly: the fill / no-fill arms of svg_poly and
 	# a zero-length dashed edge (the early-out).
-	var cap: Array = BlipVisuals.cap_basis(0.4)
-	var cfwd: Vector2 = cap[0]
-	var cperp: Vector2 = cap[1]
+	var cfwd := Vector2(cos(0.4), sin(0.4))
+	var cperp := Vector2(-cfwd.y, cfwd.x)
 	var tri: Array = [Vector2(0, -12), Vector2(10, 8), Vector2(-10, 8)]
 	c.mark("BlipVisuals.svg_poly")
 	BlipVisuals.svg_poly(c, Vector2(880, 300), cfwd, cperp, tri,

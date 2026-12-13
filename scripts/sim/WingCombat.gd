@@ -722,7 +722,11 @@ static func steer_toward(view, unit: TUnit, dest: Vector2, delta: float) -> void
 		unit.position += unit.velocity * delta
 		return
 	var desired_heading := diff.angle()
-	unit.facing = rotate_toward(view, unit.facing, desired_heading, unit.turn_rate * delta)
+	# QUALIFIED deliberately: Godot 4.4+ has a BUILT-IN global rotate_toward(from,
+	# to, delta), so an unqualified call here resolves to that 3-arg function
+	# instead of this module's static and fails to parse.
+	unit.facing = WingCombat.rotate_toward(view, unit.facing, desired_heading,
+		unit.turn_rate * delta)
 	# Thrust along current facing — momentum lags the heading so the unit banks
 	# through the turn instead of snapping.
 	var thrust_dir := Vector2.RIGHT.rotated(unit.facing)

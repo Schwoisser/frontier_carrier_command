@@ -50,7 +50,7 @@ Per-faction engine looks (`FxVisuals.ENGINE`):
 
 All `draw_*` calls live inside `_draw()` or its callees. Calling `draw_line(...)` from `_process` or a callback is a silent no-op (the canvas isn't flushed outside the redraw pass).
 
-**Wings render as formations, not as one blip.** A small-craft wing is 5 TUnits in `_units` sharing one `wing_idx`; each craft is drawn by the existing `_blip_wing` dispatcher at its own `position` and `facing`. No new draw helpers were added for the formation refactor — the V-wedge geometry comes purely from per-craft world positions computed in `_move_follower` (`leader.position + perp * sx - fwd * sy` using the `_FORMATION_V` offsets). Trails are per-craft as well; `_advance_projectiles` and `_update_weapons` already iterate `_units.values()`, so projectile origins and impact effects scale up automatically. The `N/M` craft count badge in the wings panel is the only new chrome.
+**Wings render as formations, not as one blip.** A small-craft wing is 5 TUnits in `_units` sharing one `wing_idx`; each craft is drawn by `ShipVisuals.draw_ship` at its own `position` and `facing` (falling back to the `BlipVisuals.blip_wing` dispatcher only for an airframe with no sprite). No new draw helpers were added for the formation refactor — the V-wedge geometry comes purely from per-craft world positions computed in `_move_follower` (`leader.position + perp * sx - fwd * sy` using the `_FORMATION_V` offsets). Trails are per-craft as well; `_advance_projectiles` and `_update_weapons` already iterate `_units.values()`, so projectile origins and impact effects scale up automatically. The `N/M` craft count badge in the wings panel is the only new chrome.
 
 **Overlays draw above a scrim, not inside `_draw()`.** The persistent-tactical-hub overlays (StrategicOverlay, LoadoutScreen, DrydockOverlay, DebriefScreen) are *hosted child scenes* on a TacticalView-owned CanvasLayer (layer 50, opened via `open_overlay`) — they are full scenes with their own draw/UI, **not** procedural `draw_*` calls inside TacticalView's `_draw()`. To separate them from the live world, the last thing `_draw_hud()` does is paint a full-screen scrim when `_overlay_active()` returns true: `draw_rect(Rect2(0, 0, 1280, 720), Color(C_BG.r, C_BG.g, C_BG.b, 0.82))`. The hosted overlay node sits above this scrim and renders its opaque UI on top, so the world dims behind it.
 
@@ -76,19 +76,33 @@ The sky behind the play field is painted art in parallax layers, one set per **r
 
 Galaxies render as 4 concentric ellipses (rising alpha, shrinking radii) with a bright core; most use a neutral `C_DIM` tint, ~25% roll a `C_GALAXY_WARM` or `C_GALAXY_COOL` accent. Below `LOW_ZOOM_GATE = 0.10` galaxies skip rendering (they collapse to noise at strategic zoom); stars stay visible at all zooms. Near-layer stars twinkle by modulating alpha against `_pulse`; twinkle is frozen while `_paused` so a paused frame reads as "stopped time". `Frontier Carrier Command Background.html` at project root is the visual mockup / source-of-truth — mirror that geometry when adjusting parameters.
 
-## SVG → World Mapping (`_svg_pt`)
+## SVG → World Mapping (`svg_pt`)
 
-Blip geometry is authored in SVG with a **nose-up convention** (+y points "back" along the hull, +x is right of the nose). The renderer rotates the geometry to match the unit's `facing` and scales it to world pixels. The helper:
+Blip geometry is authored in SVG with a **nose-up convention** (+y points "back" along the hull, +x is right of the nose). The renderer rotates the geometry to match the unit's `facing` and scales it to world pixels. The helper lives in `scripts/render/BlipVisuals.gd`:
 
 ```gdscript
-_svg_pt(sp: Vector2, fwd: Vector2, perp: Vector2, sx: float, sy: float) -> Vector2
+BlipVisuals.svg_pt(sp: Vector2, fwd: Vector2, perp: Vector2, sx: float, sy: float) -> Vector2
 ```
 
-Maps an SVG point `(sx, sy)` (nose-up authoring convention) into rotated world space around screen position `sp`. `fwd` is the unit's forward vector, `perp` is the perpendicular (right of nose). SVG scale is baked into the function as `const _SVG_S := 0.5` — SVG units in the design sheet are 2× the in-game pixel size, so a 40 px SVG silhouette renders as 20 px in-game.
+Maps an SVG point `(sx, sy)` (nose-up authoring convention) into rotated world space around screen position `sp`. `fwd` is the unit's forward vector, `perp` is the perpendicular (right of nose). SVG scale is baked in as `const SVG_S := 0.5` — SVG units in the design sheet are 2× the in-game pixel size, so a 40 px SVG silhouette renders as 20 px in-game.
 
-**Capital sprites render at 2×.** `_CAP_SPRITE_SCALE = 2.0` in `TacticalView.gd`. Capital blip functions (`_blip_player_carrier`, `_blip_enemy_carrier`, `_blip_support_carrier`, `_blip_cruiser`, `_blip_destroyer`, `_blip_frigate`) pre-multiply the `(fwd, perp)` basis by this constant before any `_svg_*` call — every routed point is doubled in world space, so the in-game silhouette is twice the size implied by the SVG dimensions in their headers. Capital `draw_circle` radii bypass the `_svg_pt` basis transform — use the `_cap_radius(r)` helper to convert an SVG radius into scaled pixels (it pre-multiplies by `_SVG_S * 2.0 * _CAP_SPRITE_SCALE`). `_blip_frigate` scales its `_svg_dashed_poly` `dash_on/dash_off` by `_CAP_SPRITE_SCALE` so the dart-stitch pattern stays visually proportional. When adding new capital blips, mirror this — set the basis through `_cap_basis` (which already pre-scales), use `_cap_radius` for any `draw_circle` radii, and scale dash widths manually.
+**`svg_pt` / `SVG_S` have exactly one definition.** `TacticalView._hardpoint_world` maps a hardpoint's hull-local offset through them to get a projectile's spawn position, and that position is hashed by the lockstep state hash — so `TacticalView` holds only the `_SVG_S` alias and a one-line `_svg_pt` forwarder, never a second copy. `tests/unit/TestStaticDraw.gd` asserts the alias and the forwarder still agree with `BlipVisuals`.
 
-Capitals have per-airframe blip functions (`_blip_player_carrier`, `_blip_enemy_carrier`, `_blip_support_carrier`, `_blip_cruiser`, `_blip_destroyer`, `_blip_frigate`). Small-craft blips are dispatched through a single `_blip_wing(sp, facing, wtype, col)` with a `match` over airframe strings (SCOUT, FIGHTER, HEAVY_FIGHTER, BOMBER, GUNSHIP, RECON/Stealth) — splitting per-airframe is a future refactor. Each helper takes a `facing: float` parameter and walks the SVG path via repeated `_svg_pt` calls into a `PackedVector2Array`, then draws via `draw_polyline` or `draw_colored_polygon`.
+**What is left of the blips.** Ships are drawn from sprites (`ShipVisuals.draw_ship`); a procedural blip only runs when no sprite and no faction placeholder exists for a `(faction, role)`. Every faction now ships art for every role it rosters, and `ShipVisuals.key_chain` routes `carrier_escort` / `carrier_super` / `support_carrier` onto `<faction>/carrier.png`, so the capital blips (`blip_player_carrier`, `blip_enemy_carrier`, `blip_support_carrier`, `blip_cruiser`, `blip_destroyer`, `blip_frigate`), the small-craft arms of `blip_wing` that have art (SCOUT / FIGHTER / HEAVY_FIGHTER / FRIGATE / DESTROYER / CRUISER), and the capital-scale helpers `cap_basis` / `cap_radius` / `CAP_SPRITE_SCALE` were **deleted** (RefactorPlan Phase 4 step 5). Do not reintroduce them; a new look goes in `ShipVisuals`.
+
+What survives in `BlipVisuals`, and why:
+
+| Entry point | Reachable because |
+|---|---|
+| `blip_transport` | no `transport.png` for any faction |
+| `blip_station` | no `station.png` for any faction |
+| `blip_wing` — SHUTTLE | no `shuttle.png` for any faction |
+| `blip_wing` — BOMBER / GUNSHIP / RECON | art exists only for the factions that roster them |
+| `blip_wing` — `_` catch-all | a 5 px circle for any unknown hull key |
+| `svg_poly` / `svg_line` / `svg_pt` | the above are built from them |
+| `svg_dashed_edge` / `svg_dashed_poly` / `CAP_FWD` / `CAP_PERP` | `TacticalView._draw_world` strokes the fog-of-war ghost's dashed tracking diamond with them |
+
+`blip_wing(canvas, sp, facing, wtype, col)` dispatches with a `match` over airframe strings; each arm walks the SVG path via repeated `svg_pt` calls and draws with `draw_polyline` / `draw_colored_polygon`. When a sprite lands for one of the surviving hulls, delete that arm then — not before: a hull with missing art still has to draw as something.
 
 ## Coordinate Conventions
 
