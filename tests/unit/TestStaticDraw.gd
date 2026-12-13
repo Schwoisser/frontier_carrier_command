@@ -78,6 +78,9 @@ const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
 const BlipVisuals = preload("res://scripts/render/BlipVisuals.gd")
+const WorldFxVisuals = preload("res://scripts/render/WorldFxVisuals.gd")
+const StarfieldVisuals = preload("res://scripts/render/StarfieldVisuals.gd")
+const MinimapVisuals = preload("res://scripts/render/MinimapVisuals.gd")
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 # Reached for its constants only (the class-constant map), never mounted.
 const TacticalViewScript = preload("res://scripts/ui/TacticalView.gd")
@@ -510,6 +513,156 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 	BlipVisuals.svg_dashed_poly(c, Vector2(1040, 300),
 		BlipVisuals.CAP_FWD, BlipVisuals.CAP_PERP, tri,
 		Color(0.35, 0.52, 0.43), 1.2, 3.0, 3.0)
+
+	# ── WorldFxVisuals (Phase 4 step 9) ─────────────────────────────────
+	# Hazards and the jump burst. Both read nothing but their own dicts and
+	# the camera, so the branch spread is: nebula vs asteroid, on-screen vs
+	# culled, above and below LOW_ZOOM_GATE (the per-rock pass), above and
+	# below the 0.4 centre-tag gate, and arrival vs departure streaks.
+	var neb: Dictionary = {
+		"kind": "nebula", "center": Vector2(600, 300), "radius": 260.0,
+		"blobs": [{"off": Vector2(-60, -20), "r": 160.0},
+			{"off": Vector2(70, 40), "r": 120.0}],
+	}
+	var ast: Dictionary = {
+		"kind": "asteroid", "center": Vector2(300, 400), "radius": 200.0,
+		"rocks": [{"off": Vector2(-40, 10), "r": 6.0},
+			{"off": Vector2(55, -30), "r": 3.0},
+			# Far outside the screen: the per-rock cull.
+			{"off": Vector2(9000, 9000), "r": 4.0}],
+	}
+	# A hazard whose bounding circle is wholly off-screen (the draw_hazards
+	# cull), and one with an unknown kind (neither arm fires).
+	var off_screen: Dictionary = {
+		"kind": "nebula", "center": Vector2(-9000, -9000), "radius": 50.0,
+		"blobs": [],
+	}
+	var unknown_kind: Dictionary = {
+		"kind": "comet", "center": Vector2(600, 300), "radius": 20.0,
+	}
+	var hazards: Array = [neb, ast, off_screen, unknown_kind]
+	var cam := Vector2(600, 320)
+	c.mark("WorldFxVisuals.draw_hazards")
+	WorldFxVisuals.draw_hazards(c, hazards, cam, 1.0)
+	if full:
+		# Below LOW_ZOOM_GATE: no rocks, no centre tag.
+		WorldFxVisuals.draw_hazards(c, hazards, cam, 0.045)
+		# Between the gates: rocks, still no tag.
+		WorldFxVisuals.draw_hazards(c, hazards, cam, 0.2)
+		WorldFxVisuals.draw_hazards(c, [], cam, 1.0)
+	c.mark("WorldFxVisuals.draw_nebula")
+	WorldFxVisuals.draw_nebula(c, neb, cam, 1.0)
+	WorldFxVisuals.draw_nebula(c, neb, cam, 0.045)
+	c.mark("WorldFxVisuals.draw_asteroid_field")
+	WorldFxVisuals.draw_asteroid_field(c, ast, cam, 1.0)
+	WorldFxVisuals.draw_asteroid_field(c, ast, cam, 0.045)
+
+	c.mark("WorldFxVisuals.draw_jump_fx")
+	var jump_fx: Array = [
+		{"pos": Vector2(600, 320), "ttl": 0.7, "life": 0.7, "kind": "arrival"},
+		{"pos": Vector2(640, 360), "ttl": 0.35, "life": 0.7, "kind": "departure"},
+		{"pos": Vector2(660, 300), "ttl": 0.0, "life": 0.7, "kind": "departure"},
+		# Culled by _on_screen.
+		{"pos": Vector2(-9000, -9000), "ttl": 0.5, "life": 0.7, "kind": "arrival"},
+	]
+	WorldFxVisuals.draw_jump_fx(c, jump_fx, cam, 1.0)
+	if full:
+		WorldFxVisuals.draw_jump_fx(c, jump_fx, cam, 0.045)
+		WorldFxVisuals.draw_jump_fx(c, [], cam, 1.0)
+
+	# ── StarfieldVisuals (Phase 4 step 9) ───────────────────────────────
+	# generate_starfield takes no canvas, so the coverage scan never sees it —
+	# it is exercised here anyway, because draw_starfield can only be given
+	# honest input by the generator that writes it.
+	var stars: Array = []
+	var galaxies: Array = []
+	StarfieldVisuals.generate_starfield(0x5354_4152, 19800.0, 14140.0, stars, galaxies)
+	c.obs["starfield_layers"] = stars.size()
+	c.obs["starfield_galaxies"] = galaxies.size()
+	c.mark("StarfieldVisuals.draw_starfield")
+	# Above LOW_ZOOM_GATE and above the 0.20 bright-core gate: galaxies draw.
+	StarfieldVisuals.draw_starfield(c, stars, galaxies, Vector2(9900, 7070),
+		0.4, 1.2, false, false)
+	if full:
+		# Painted backdrop present: galaxies suppressed, stars still drawn.
+		StarfieldVisuals.draw_starfield(c, stars, galaxies, Vector2(9900, 7070),
+			0.4, 1.2, false, true)
+		# Below LOW_ZOOM_GATE: galaxies suppressed by zoom.
+		StarfieldVisuals.draw_starfield(c, stars, galaxies, Vector2(9900, 7070),
+			0.045, 0.0, false, false)
+		# Between the gates: galaxies, no bright core.
+		StarfieldVisuals.draw_starfield(c, stars, galaxies, Vector2(9900, 7070),
+			0.15, 3.3, false, false)
+		# Paused: the near-layer twinkle is frozen (the other arm of that if).
+		StarfieldVisuals.draw_starfield(c, stars, galaxies, Vector2(9900, 7070),
+			1.0, 2.0, true, false)
+		# Nothing generated yet (sector not loaded): both loops no-op.
+		StarfieldVisuals.draw_starfield(c, [], [], Vector2.ZERO, 0.16, 0.0, false, false)
+	c.mark("StarfieldVisuals.draw_galaxy_ellipse")
+	StarfieldVisuals.draw_galaxy_ellipse(c, Vector2(400, 200), 180.0, 60.0, 0.7,
+		Color(0.55, 0.36, 0.16, 0.22))
+	StarfieldVisuals.draw_galaxy_ellipse(c, Vector2(400, 200), 0.0, 0.0, 0.0,
+		Color(1, 1, 1, 0.28))
+
+	# ── MinimapVisuals (Phase 4 step 11) ────────────────────────────────
+	# The blip and jump-point lists arrive PRE-RESOLVED — that is the whole
+	# point of the step, so the shapes here are the shapes TacticalView's
+	# _minimap_blips / _minimap_jp_rings produce, and nothing in the module
+	# can ask which side is looking.
+	var jps: Array = [
+		[Vector2(1200.0, 900.0), Color(0.22, 0.92, 0.48)],
+		[Vector2(18000.0, 13000.0), Color(0.92, 0.22, 0.22)],
+	]
+	var blips: Array = [
+		[Vector2(9900.0, 7070.0), Color(0.20, 0.90, 0.45), 3.0],
+		[Vector2(4000.0, 2000.0), Color(0.28, 0.76, 0.72), 2.5],
+		[Vector2(15000.0, 11000.0), Color(0.90, 0.22, 0.22), 1.8],
+		[Vector2(0.0, 0.0), Color(1.00, 0.70, 0.10), 3.0],
+	]
+	c.mark("MinimapVisuals.draw_minimap")
+	MinimapVisuals.draw_minimap(c, font, hazards, jps, blips,
+		Vector2(9900, 7070), 0.16, 19800.0, 14140.0)
+	if full:
+		# Widest and closest zoom move the viewport rect past the instrument's
+		# edges in both directions; an empty sector draws chrome only.
+		MinimapVisuals.draw_minimap(c, font, hazards, jps, blips,
+			Vector2(9900, 7070), 0.045, 19800.0, 14140.0)
+		MinimapVisuals.draw_minimap(c, font, hazards, jps, blips,
+			Vector2(500, 500), 2.8, 19800.0, 14140.0)
+		MinimapVisuals.draw_minimap(c, font, [], [], [],
+			Vector2(9900, 7070), 0.16, 19800.0, 14140.0)
+	# The rect and its inverse are not draw entry points (no CanvasItem), so
+	# the coverage scan does not see them — but they are the mapping the blip
+	# loop above inverts, and a drift between the two is a click-to-pan bug.
+	var mm: Rect2 = MinimapVisuals.minimap_rect()
+	c.obs["mm_rect"] = mm
+	c.obs["mm_round_trip"] = MinimapVisuals.minimap_to_world(
+		mm.position + mm.size * 0.5, 19800.0, 14140.0)
+	c.obs["mm_clamp_lo"] = MinimapVisuals.minimap_to_world(
+		Vector2(-500, -500), 19800.0, 14140.0)
+	c.obs["mm_clamp_hi"] = MinimapVisuals.minimap_to_world(
+		Vector2(5000, 5000), 19800.0, 14140.0)
+
+	c.mark("MinimapVisuals.draw_scan_zone")
+	var scan_nodes: Array = [
+		{"center": Vector2(600, 300), "radius": 180.0, "done": false,
+			"progress": 2.0, "revealed": true},
+		{"center": Vector2(700, 340), "radius": 120.0, "done": true,
+			"progress": 4.0, "revealed": true},
+		# Progress 0: the arc is skipped entirely.
+		{"center": Vector2(500, 260), "radius": 90.0, "done": false,
+			"progress": 0.0, "revealed": true},
+		# Not surfaced yet: draws nothing at all.
+		{"center": Vector2(560, 280), "radius": 90.0, "done": false,
+			"progress": 1.0, "revealed": false},
+		# Off-screen: ring draws, label does not.
+		{"center": Vector2(-9000, -9000), "radius": 90.0, "done": true,
+			"progress": 4.0, "revealed": true},
+	]
+	MinimapVisuals.draw_scan_zone(c, scan_nodes, cam, 1.0, 1.2, 4.0)
+	if full:
+		MinimapVisuals.draw_scan_zone(c, scan_nodes, cam, 0.045, 0.0, 4.0)
+		MinimapVisuals.draw_scan_zone(c, [], cam, 1.0, 1.2, 4.0)
 
 	# ── UIChrome ────────────────────────────────────────────────────────
 	c.mark("UIChrome.draw_panel_chrome")

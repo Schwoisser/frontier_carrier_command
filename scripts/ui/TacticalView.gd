@@ -14,6 +14,9 @@ const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
 # The legacy procedural blips — see the forwarder block further down for what
 # stays on this node and why.
 const BlipVisuals = preload("res://scripts/render/BlipVisuals.gd")
+const WorldFxVisuals = preload("res://scripts/render/WorldFxVisuals.gd")
+const StarfieldVisuals = preload("res://scripts/render/StarfieldVisuals.gd")
+const MinimapVisuals = preload("res://scripts/render/MinimapVisuals.gd")
 # SVG units are 2x the in-game pixel size. ONE definition, in BlipVisuals:
 # this is an alias, never a second copy (it is sim-visible via _hardpoint_world).
 const _SVG_S = BlipVisuals.SVG_S
@@ -771,9 +774,6 @@ var _asteroid_hazards: Array = []   # cached subset of _hazards (kind == "astero
 #       twinkle phase (0..TAU) is per-star; near-layer stars modulate alpha by
 #       _pulse + twinkle, deeper layers ignore it.
 # _galaxies: Array of {pos: Vector2, rx: float, ry: float, rot: float, tint: Color}
-const _STARFIELD_PARALLAX := [0.15, 0.45, 0.75]
-const _STARFIELD_COUNTS   := [80,   120,  80]
-const _GALAXY_PARALLAX    := 0.35
 var _starfield: Array = []
 var _galaxies: Array  = []
 var _backdrop: SpaceBackdrop = null   # painted region backdrop, made on first draw
@@ -1077,7 +1077,7 @@ var _drydock_hover := false
 # Jump FX (Part 10) — world-anchored hyperspace burst transient, ticked via
 # _decay_ttl_list and drawn in _draw_world. Each entry:
 #   {pos: Vector2, ttl: float, life: float, kind: String}  kind="arrival"/"departure"
-# Streak geometry mirrors JumpTransition; see _draw_jump_fx.
+# Streak geometry mirrors JumpTransition; see WorldFxVisuals.draw_jump_fx.
 var _jump_fx: Array = []
 const JUMP_FX_LIFE := 0.7
 
@@ -1160,11 +1160,7 @@ var _hangar_hover_id:  int        = -1
 var _btn_launch_wing   := Rect2()
 var _launch_wing_hover := false
 
-# Minimap rect
-const MM_X := 1110.0
-const MM_Y :=  590.0
-const MM_W :=  162.0
-const MM_H :=  122.0
+# Minimap rect: MinimapVisuals owns it now (reading TacticalPalette §4).
 
 # ---------------------------------------------------------------------------
 # Performance profiler helpers (see _PERF_WINDOW above for ring size).
@@ -2029,7 +2025,8 @@ func _draw_world() -> void:
 	var painted: bool = _backdrop_view()
 	if not painted:
 		draw_rect(Rect2(0, 0, 1280, 720), C_BG)
-	_draw_starfield(painted)
+	StarfieldVisuals.draw_starfield(self, _starfield, _galaxies,
+		cam_pos, cam_zoom, _pulse, _paused, painted)
 	_perf_end("draw_starfield")
 	_perf_begin("draw_grid")
 	_draw_grid()
@@ -2037,7 +2034,7 @@ func _draw_world() -> void:
 
 	# Map hazards (drawn early so units render on top)
 	_perf_begin("draw_hazards")
-	_draw_hazards()
+	WorldFxVisuals.draw_hazards(self, _hazards, cam_pos, cam_zoom)
 	_perf_end("draw_hazards")
 
 	# Mixed world overlays — pings, jump-out ring, scan zones, escort marker,
@@ -2136,7 +2133,8 @@ func _draw_world() -> void:
 
 	# Scan zone(s)
 	if not _scan_nodes.is_empty():
-		_draw_scan_zone()
+		MinimapVisuals.draw_scan_zone(self, _scan_nodes, cam_pos, cam_zoom,
+			_pulse, SCAN_NODE_DURATION)
 
 	# Escort destination marker
 	if _escort_dest != Vector2.ZERO:
@@ -2413,7 +2411,7 @@ func _draw_world() -> void:
 			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.3 * t), 0.4)
 
 	# Jump FX — world-anchored hyperspace burst (arrival / departure)
-	_draw_jump_fx()
+	WorldFxVisuals.draw_jump_fx(self, _jump_fx, cam_pos, cam_zoom)
 
 	# Units
 	_perf_begin("draw_units")
@@ -3008,7 +3006,8 @@ func _draw_hud() -> void:
 
 	# ── Minimap ───────────────────────────────────────────────────────────
 	_perf_begin("draw_minimap")
-	_draw_minimap(font)
+	MinimapVisuals.draw_minimap(self, font, _hazards, _minimap_jp_rings(),
+		_minimap_blips(), cam_pos, cam_zoom, WORLD_W, WORLD_H)
 	_perf_end("draw_minimap")
 
 	# ── Overlay scrim (Part 10) ───────────────────────────────────────────
@@ -4049,7 +4048,9 @@ func _spawn_sector_contents() -> void:
 		_setup_travel_jps()
 		_spawn_sector_base()
 	_spawn_hazards()
-	_generate_starfield()
+	StarfieldVisuals.generate_starfield(
+		SimRand.mix([_sector_seed(), _SALT_STARFIELD]),
+		WORLD_W, WORLD_H, _starfield, _galaxies)
 	_encounter_timer = 180.0
 
 	# Multiplayer skirmish: the match IS the battlefield (spec §8 — v1 networked
@@ -9986,89 +9987,6 @@ func _draw_grid() -> void:
 		draw_multiline(pts, C_GRID, 1.2)
 
 
-func _draw_hazards() -> void:
-	# Nebulas first (gas clouds), then asteroid fields on top.
-	for h in _hazards:
-		var kind: String = h["kind"]
-		var center: Vector2 = h["center"]
-		var radius: float   = h["radius"]
-		var csp := w2s(center)
-		# Cull hazards whose bounding circle is fully off-screen.
-		if csp.x + radius * cam_zoom < -40.0 or csp.x - radius * cam_zoom > 1320.0:
-			continue
-		if csp.y + radius * cam_zoom < -40.0 or csp.y - radius * cam_zoom > 760.0:
-			continue
-		if kind == "nebula":
-			_draw_nebula(h)
-		elif kind == "asteroid":
-			_draw_asteroid_field(h)
-
-
-func _draw_nebula(h: Dictionary) -> void:
-	var center: Vector2 = h["center"]
-	# Soft greenish-purple gas — three layered hues so it reads as gas, not fog.
-	var fill_a := Color(0.18, 0.42, 0.55, 0.10)
-	var fill_b := Color(0.32, 0.18, 0.50, 0.08)
-	var rim    := Color(0.45, 0.78, 0.92, 0.55)
-	for b in h["blobs"]:
-		var bp: Vector2 = center + (b["off"] as Vector2)
-		var br: float = float(b["r"])
-		var bsp := w2s(bp)
-		var sr := br * cam_zoom
-		# Two filled passes for layered colour
-		draw_circle(bsp, sr,        fill_a)
-		draw_circle(bsp, sr * 0.70, fill_b)
-	# Dashed rim along each blob's perimeter (subtle — keeps "gas not fortress")
-	for b in h["blobs"]:
-		var bp: Vector2 = center + (b["off"] as Vector2)
-		var br: float = float(b["r"])
-		var bsp := w2s(bp)
-		var sr := br * cam_zoom
-		var dash_n := 36
-		for k in dash_n:
-			if k % 2 == 1:
-				continue
-			var a0 := TAU * float(k) / float(dash_n)
-			var a1 := TAU * float(k + 1) / float(dash_n)
-			draw_arc(bsp, sr, a0, a1, 4, rim, 1.0)
-
-
-func _draw_asteroid_field(h: Dictionary) -> void:
-	var center: Vector2 = h["center"]
-	var radius: float   = h["radius"]
-	var csp := w2s(center)
-	# Faint dashed boundary so the player can see the no-go zone for capitals.
-	var rim := Color(0.52, 0.42, 0.28, 0.55)
-	var dash_n := 64
-	for k in dash_n:
-		if k % 2 == 1:
-			continue
-		var a0 := TAU * float(k) / float(dash_n)
-		var a1 := TAU * float(k + 1) / float(dash_n)
-		draw_arc(csp, radius * cam_zoom, a0, a1, 3, rim, 1.0)
-	# Individual asteroid blips — flat ochre dots. Each field can carry dozens
-	# of rocks; at strategic zoom they collapse to a single-pixel cluster, so
-	# skip the per-rock pass and rely on the rim arc above to read the field.
-	if cam_zoom >= LOW_ZOOM_GATE:
-		var rock_col      := Color(0.70, 0.58, 0.38, 0.95)
-		var rock_dim      := Color(0.50, 0.42, 0.28, 0.85)
-		for r in h["rocks"]:
-			var rp: Vector2 = center + (r["off"] as Vector2)
-			var rsp := w2s(rp)
-			# Skip rocks well outside the screen
-			if rsp.x < -8.0 or rsp.x > 1288.0 or rsp.y < -8.0 or rsp.y > 728.0:
-				continue
-			var rad: float = float(r["r"]) * cam_zoom
-			draw_circle(rsp, rad, rock_col)
-			# Tiny shadow dot offset by 1 px gives the field a textured look
-			draw_circle(rsp + Vector2(0.6, 0.6), maxf(0.5, rad * 0.55), rock_dim)
-	# Centre tag
-	if cam_zoom >= 0.4:
-		draw_string(ThemeDB.fallback_font, csp + Vector2(-22, -radius * cam_zoom - 6),
-			"AST FIELD", HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-			Color(rim.r, rim.g, rim.b, 0.75))
-
-
 # Screen-space dashed segment. The radar aesthetic uses dashed runs for
 # "projected / not-yet-real" geometry (route lines, the in-system jump vector);
 # this is the generic primitive for that. dash_on / dash_off are in SCREEN px, so
@@ -10810,69 +10728,32 @@ func _draw_engagement_readouts(font: Font) -> void:
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
 
 
-func _draw_minimap(font: Font) -> void:
-	draw_rect(Rect2(MM_X - 1, MM_Y - 1, MM_W + 2, MM_H + 2), C_HUD_BDR)
-	draw_rect(Rect2(MM_X, MM_Y, MM_W, MM_H), C_HUD_BG)
-
-	# Hazards beneath units
-	for h in _hazards:
-		var hc: Vector2 = h["center"]
-		var hr: float   = h["radius"]
-		var mx := MM_X + (hc.x / WORLD_W) * MM_W
-		var my := MM_Y + (hc.y / WORLD_H) * MM_H
-		var mr := (hr / WORLD_W) * MM_W
-		if String(h["kind"]) == "nebula":
-			draw_circle(Vector2(mx, my), mr, Color(0.45, 0.78, 0.92, 0.18))
-		else:
-			draw_circle(Vector2(mx, my), mr, Color(0.70, 0.58, 0.38, 0.30))
-			draw_arc(Vector2(mx, my), mr, 0.0, TAU, 16,
-				Color(0.70, 0.58, 0.38, 0.65), 0.6)
-
-	# Travel jump points — small ring tinted by destination control color.
+# Travel jump points, pre-resolved to [world_pos, ring_colour] for
+# MinimapVisuals. Destination control colour is read here so the render module
+# needs no WarStateManager hop.
+func _minimap_jp_rings() -> Array:
+	var out: Array = []
 	for jp in _travel_jps:
-		var jpos: Vector2 = jp["pos"]
-		var jx := MM_X + (jpos.x / WORLD_W) * MM_W
-		var jy := MM_Y + (jpos.y / WORLD_H) * MM_H
-		var jcol: Color = _sector_control_color(int(jp["neighbor_idx"]))
-		draw_arc(Vector2(jx, jy), 2.6, 0.0, TAU, 10,
-			Color(jcol.r, jcol.g, jcol.b, 0.85), 0.8)
+		out.append([jp["pos"] as Vector2, _sector_control_color(int(jp["neighbor_idx"]))])
+	return out
 
+
+# Unit blips, pre-resolved to [world_pos, colour, radius] for MinimapVisuals.
+# The fog test and the side colour both branch on `_local_team`, so they are
+# resolved HERE and never cross into the render module (RefactorPlan step 11).
+func _minimap_blips() -> Array:
+	var out: Array = []
 	for unit: TUnit in _units.values():
 		if unit.hull <= 0.0 or unit.docked:
 			continue
 		if _fog_hidden(unit):
 			continue
-		var mx := MM_X + (unit.position.x / WORLD_W) * MM_W
-		var my := MM_Y + (unit.position.y / WORLD_H) * MM_H
 		var col := _side_color(unit)
 		if unit.is_primary_target:
 			col = C_PRIMARY
 		var r := 3.0 if unit.is_carrier else (2.5 if not unit.is_wing else 1.8)
-		draw_circle(Vector2(mx, my), r, col)
-
-	# Viewport rect on minimap. Top edge starts at y=44 to clear the 44 px top
-	# bar; bottom stays at 648 to clear the 72 px docked-wing panel (720 - 72).
-	var vt := s2w(Vector2(0, 44))
-	var vb := s2w(Vector2(1280, 648))
-	var vx  := MM_X + (vt.x / WORLD_W) * MM_W
-	var vy  := MM_Y + (vt.y / WORLD_H) * MM_H
-	var vw  := ((vb.x - vt.x) / WORLD_W) * MM_W
-	var vh  := ((vb.y - vt.y) / WORLD_H) * MM_H
-	draw_rect(Rect2(vx, vy, vw, vh), Color(1, 1, 1, 0.18), false, 0.8)
-
-	# Corner reticle — two 1px C_ACCENT L-brackets framing the instrument.
-	var br_len := 10.0
-	draw_line(Vector2(MM_X, MM_Y + br_len), Vector2(MM_X, MM_Y), C_ACCENT, 1.0)
-	draw_line(Vector2(MM_X, MM_Y), Vector2(MM_X + br_len, MM_Y), C_ACCENT, 1.0)
-	draw_line(Vector2(MM_X + MM_W - br_len, MM_Y + MM_H),
-		Vector2(MM_X + MM_W, MM_Y + MM_H), C_ACCENT, 1.0)
-	draw_line(Vector2(MM_X + MM_W, MM_Y + MM_H),
-		Vector2(MM_X + MM_W, MM_Y + MM_H - br_len), C_ACCENT, 1.0)
-
-	# MAP header tab — filled C_PANEL_HI patch top-left with accent label.
-	draw_rect(Rect2(MM_X, MM_Y, 40.0, 14.0), C_PANEL_HI)
-	draw_string(font, Vector2(MM_X + 6.0, MM_Y + 11.0), "MAP",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_ACCENT)
+		out.append([unit.position, col, r])
+	return out
 
 
 # ---------------------------------------------------------------------------
@@ -11747,14 +11628,14 @@ func s2w(screen_pos: Vector2) -> Vector2:
 	return (screen_pos - Vector2(HALF_W, HALF_H)) / cam_zoom + cam_pos
 
 
+# Forwarders onto MinimapVisuals, which owns the minimap rect and its inverse
+# mapping (step 11). Kept by name so _input's drag handling is untouched.
 func _minimap_rect() -> Rect2:
-	return Rect2(MM_X, MM_Y, MM_W, MM_H)
+	return MinimapVisuals.minimap_rect()
 
 
 func _minimap_to_world(p: Vector2) -> Vector2:
-	var wx: float = clampf((p.x - MM_X) / MM_W * WORLD_W, 0.0, WORLD_W)
-	var wy: float = clampf((p.y - MM_Y) / MM_H * WORLD_H, 0.0, WORLD_H)
-	return Vector2(wx, wy)
+	return MinimapVisuals.minimap_to_world(p, WORLD_W, WORLD_H)
 
 
 func _on_screen(sp: Vector2, margin: float) -> bool:
@@ -11933,66 +11814,8 @@ func _edge_point_for_bearing(center: Vector2, ang: float, half_w: float, half_h:
 
 
 # ---------------------------------------------------------------------------
-# Starfield background
+# Painted backdrop
 # ---------------------------------------------------------------------------
-
-func _generate_starfield() -> void:
-	_starfield.clear()
-	_galaxies.clear()
-	var rng := RandomNumberGenerator.new()
-	rng.seed = SimRand.mix([_sector_seed(), _SALT_STARFIELD])
-
-	for i in _STARFIELD_PARALLAX.size():
-		var p: float = _STARFIELD_PARALLAX[i]
-		var n: int = _STARFIELD_COUNTS[i]
-		var span_w := WORLD_W * p
-		var span_h := WORLD_H * p
-		var stars: Array = []
-		stars.resize(n)
-		var is_near := (i == _STARFIELD_PARALLAX.size() - 1)
-		var is_deep := (i == 0)
-		for k in n:
-			var pos := Vector2(rng.randf() * span_w, rng.randf() * span_h)
-			var r: float
-			var col: Color
-			if is_deep:
-				r = 1.0
-				col = Color(C_GRID.r, C_GRID.g, C_GRID.b, 0.22)
-			elif is_near:
-				r = rng.randf_range(1.4, 2.0)
-				col = Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, rng.randf_range(0.45, 0.75))
-			else:
-				r = 1.0 if rng.randf() < 0.7 else 1.4
-				col = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.36)
-			stars[k] = {
-				"pos": pos,
-				"r": r,
-				"col": col,
-				"twinkle": rng.randf() * TAU,
-			}
-		_starfield.append({"p": p, "stars": stars, "near": is_near})
-
-	var galaxy_count := rng.randi_range(4, 8)
-	var gp := _GALAXY_PARALLAX
-	var g_span_w := WORLD_W * gp
-	var g_span_h := WORLD_H * gp
-	for _gi in galaxy_count:
-		var roll := rng.randf()
-		var tint: Color
-		if roll < 0.125:
-			tint = C_GALAXY_WARM
-		elif roll < 0.25:
-			tint = C_GALAXY_COOL
-		else:
-			tint = Color(C_DIM.r, C_DIM.g, C_DIM.b, 0.18)
-		_galaxies.append({
-			"pos": Vector2(rng.randf() * g_span_w, rng.randf() * g_span_h),
-			"rx":  rng.randf_range(620.0, 1180.0),
-			"ry":  rng.randf_range(160.0, 320.0),
-			"rot": rng.randf() * TAU,
-			"tint": tint,
-		})
-
 
 # Painted backdrop hook (scripts/render/SpaceBackdrop.gd). Render only: the
 # region is cosmetic and the sim never reads it. Returns true when the
@@ -12002,73 +11825,6 @@ func _backdrop_view() -> bool:
 		_backdrop = SpaceBackdrop.new()
 		add_child(_backdrop)
 	return _backdrop.update_view(cam_pos, cam_zoom, _current_sector_idx)
-
-
-func _draw_starfield(painted: bool = false) -> void:
-	# Galaxies (mid-depth, p = _GALAXY_PARALLAX). Hidden at strategic zoom — they
-	# turn to noise at full-map view. Drawn UNDER stars so the bright cores +
-	# near-layer stars sit on top of any galaxy they overlap. The painted
-	# backdrop replaces them.
-	if not painted and cam_zoom >= LOW_ZOOM_GATE and not _galaxies.is_empty():
-		var gp := _GALAXY_PARALLAX
-		var off := cam_pos * gp
-		var center := Vector2(HALF_W, HALF_H)
-		for g: Dictionary in _galaxies:
-			var sp: Vector2 = (g.pos - off) * cam_zoom + center
-			# Cull if galaxy bbox is fully offscreen (use rx as conservative radius).
-			var r_screen: float = g.rx * cam_zoom
-			if sp.x + r_screen < -32 or sp.x - r_screen > 1280 + 32 \
-				or sp.y + r_screen < -32 or sp.y - r_screen > 720 + 32:
-				continue
-			var tint: Color = g.tint
-			var rx: float = g.rx * cam_zoom
-			var ry: float = g.ry * cam_zoom
-			var rot: float = g.rot
-			# 4 concentric ellipses, rising alpha. Use line polygons since Godot
-			# lacks a direct draw_ellipse; 32 segments reads smooth at all zooms.
-			_draw_galaxy_ellipse(sp, rx,        ry,        rot, Color(tint.r, tint.g, tint.b, tint.a * 0.3))
-			_draw_galaxy_ellipse(sp, rx * 0.74, ry * 0.72, rot, Color(tint.r, tint.g, tint.b, tint.a * 0.55))
-			_draw_galaxy_ellipse(sp, rx * 0.48, ry * 0.50, rot, Color(tint.r, tint.g, tint.b, tint.a * 0.85))
-			_draw_galaxy_ellipse(sp, rx * 0.24, ry * 0.27, rot, Color(C_TEXT.r, C_TEXT.g, C_TEXT.b, 0.28))
-			# Bright core (only at moderate+ zoom — disappears into a smear otherwise).
-			if cam_zoom > 0.20:
-				draw_circle(sp, 2.4, Color(1, 1, 1, 0.32))
-
-	# Star layers (deep → mid → near). Per-layer parallax: deep barely moves
-	# under camera pan; near tracks ~75% of cam motion.
-	var center2 := Vector2(HALF_W, HALF_H)
-	for layer: Dictionary in _starfield:
-		var p: float = layer.p
-		var is_near: bool = layer.near
-		var off2 := cam_pos * p
-		# Near-layer alpha modulates with _pulse for slow twinkle.
-		for s: Dictionary in layer.stars:
-			var sp2: Vector2 = (s.pos - off2) * cam_zoom + center2
-			if sp2.x < -2 or sp2.x > 1282 or sp2.y < -2 or sp2.y > 722:
-				continue
-			var col: Color = s.col
-			if is_near and not _paused:
-				# 0.0 ± 0.18 alpha shimmer, per-star phase offset. Frozen on
-				# pause so a paused frame reads as "stopped time".
-				var t: float = sin(_pulse * 0.6 + s.twinkle) * 0.18
-				col = Color(col.r, col.g, col.b, clampf(col.a + t, 0.0, 1.0))
-			draw_circle(sp2, s.r, col)
-
-
-func _draw_galaxy_ellipse(center: Vector2, rx: float, ry: float, rot: float, col: Color) -> void:
-	# Draw a filled ellipse as a triangle fan via draw_colored_polygon. 28
-	# segments — smooth enough at any zoom, cheap.
-	var pts := PackedVector2Array()
-	var cos_r := cos(rot)
-	var sin_r := sin(rot)
-	var seg := 28
-	pts.resize(seg)
-	for i in seg:
-		var a := TAU * float(i) / float(seg)
-		var x := cos(a) * rx
-		var y := sin(a) * ry
-		pts[i] = center + Vector2(x * cos_r - y * sin_r, x * sin_r + y * cos_r)
-	draw_colored_polygon(pts, col)
 
 
 # ---------------------------------------------------------------------------
@@ -12510,50 +12266,6 @@ func spawn_jump_fx(world_pos: Vector2, kind: String) -> void:
 		SoundManager.jump_tone()
 
 
-# Radial streak burst + expanding ring, world-anchored and scaled by cam_zoom.
-# Mirrors the JumpTransition streak field (rays from a small central radius);
-# arrival converges inward, departure flies outward. Drawn from _draw_world.
-func _draw_jump_fx() -> void:
-	for fx in _jump_fx:
-		var sp := w2s(fx["pos"] as Vector2)
-		if not _on_screen(sp, 220.0):
-			continue
-		var t: float = clampf(float(fx["ttl"]) / float(fx["life"]), 0.0, 1.0)  # 1→0
-		var prog := 1.0 - t                                                    # 0→1
-		var kind := String(fx["kind"])
-		var col := C_ACCENT
-		var z := cam_zoom
-		# The jump_flash sprite under the streaks: a burst that blooms and fades.
-		FxVisuals.draw_jump_flash(self, sp,
-			maxf(36.0, 300.0 * z) * (0.55 + 0.6 * prog), t * t)
-		# Radial streaks — 24 rays. Departure: streaks fly outward as prog rises.
-		# Arrival: streaks rush inward (start far, converge on the point).
-		var rays := 24
-		var swirl := prog * 0.6
-		for i in rays:
-			var ang: float = (float(i) / float(rays)) * TAU + swirl
-			var dir := Vector2(cos(ang), sin(ang))
-			var inner_r: float
-			var outer_r: float
-			if kind == "arrival":
-				# Rush in: outer edge collapses toward the centre.
-				inner_r = (60.0 + (1.0 - prog) * 520.0) * z
-				outer_r = inner_r + (140.0 * t + 30.0) * z
-			else:
-				# Fly out: streaks extend away from the centre.
-				inner_r = (40.0 + prog * 420.0) * z
-				outer_r = inner_r + (160.0 * t + 30.0) * z
-			var a: float = t * (0.16 + float(i % 4) * 0.12)
-			var p1 := sp + dir * inner_r
-			var p2 := sp + dir * outer_r
-			draw_line(p1, p2, Color(col.r, col.g, col.b, a), maxf(0.8, 1.4 * z * 6.0))
-		# Expanding ring — bright early, fades out.
-		var ring_r: float = (24.0 + prog * 220.0) * z
-		draw_arc(sp, ring_r, 0.0, TAU, 40,
-			Color(col.r, col.g, col.b, 0.55 * t), maxf(0.8, 1.2))
-		# White core flash, strongest at spawn.
-		draw_circle(sp, maxf(2.0, 14.0 * z) * (0.4 + t * 0.6),
-			Color(1, 1, 1, 0.5 * t))
 
 
 # ===========================================================================
@@ -14402,41 +14114,3 @@ func _notif(msg: String, ttl: float) -> void:
 		SoundManager.wave_alarm()
 	elif msg.begins_with("SCAN COMPLETE"):
 		SoundManager.scan_complete()
-
-
-
-# ---------------------------------------------------------------------------
-# Scan zone overlay
-# ---------------------------------------------------------------------------
-
-func _draw_scan_zone() -> void:
-	for i in _scan_nodes.size():
-		var node: Dictionary = _scan_nodes[i]
-		# Hidden nodes draw nothing — no marker, no halo. The player must
-		# surface them with Scout/Stealth Fighter detect or Active Ping.
-		if not bool(node.get("revealed", false)):
-			continue
-		var ssp := w2s(node["center"] as Vector2)
-		var sr: float  = float(node["radius"]) * cam_zoom
-		var done: bool = node["done"]
-		var amb: float = 0.06 if done else 0.12
-		# Ambient ring
-		draw_arc(ssp, sr, 0.0, TAU, 48,
-			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, amb), 1.0)
-		# Progress arc — full ring when done
-		if done:
-			draw_arc(ssp, sr, 0.0, TAU, 48,
-				Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.30), 1.5)
-		else:
-			var pct: float = float(node["progress"]) / SCAN_NODE_DURATION
-			if pct > 0.0:
-				draw_arc(ssp, sr, -PI * 0.5, -PI * 0.5 + pct * TAU, 48,
-					Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.55 + abs(sin(_pulse)) * 0.2), 2.0)
-		# Center dot
-		draw_arc(ssp, 5.0, 0.0, TAU, 12,
-			Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.5 if done else 1.0), 1.5)
-		# Label
-		if _on_screen(ssp, sr + 20.0):
-			var label := "NODE %d  DONE" % (i + 1) if done else "NODE %d" % (i + 1)
-			draw_string(ThemeDB.fallback_font, ssp + Vector2(sr + 4, 4),
-				label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
