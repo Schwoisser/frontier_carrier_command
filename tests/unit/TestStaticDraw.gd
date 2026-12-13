@@ -82,6 +82,7 @@ const WorldFxVisuals = preload("res://scripts/render/WorldFxVisuals.gd")
 const StarfieldVisuals = preload("res://scripts/render/StarfieldVisuals.gd")
 const MinimapVisuals = preload("res://scripts/render/MinimapVisuals.gd")
 const TacticalHud = preload("res://scripts/ui/TacticalHud.gd")
+const TUnitScript = preload("res://scripts/sim/TUnit.gd")
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 # Reached for its constants only (the class-constant map), never mounted.
 const TacticalViewScript = preload("res://scripts/ui/TacticalView.gd")
@@ -656,6 +657,41 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 	c.mark("TacticalHud.rosette_glyph")
 	for gi: int in range(TacticalHud.ROSETTE_SLICES):
 		TacticalHud.rosette_glyph(c, Vector2(200 + gi * 30, 500), gi)
+
+	# MP roster panel. NetManager is idle in tests, so `roster` is supplied
+	# directly — the panel reads NetManager only for the mode label and the
+	# per-entry faction tag, both of which tolerate an inactive transport.
+	# Two rows per side so the local-side-first ordering actually has
+	# something to order, and one DESTROYED row (no carrier in `units`) to
+	# reach the dead arm.
+	var mp_roster: Array = [
+		{"peer_id": 1, "team": 0, "name": "ALFA",  "faction": 0},
+		{"peer_id": 2, "team": 0, "name": "BRAVO", "faction": 1},
+		{"peer_id": 3, "team": 1, "name": "CHARLIE", "faction": 2},
+	]
+	var mp_units: Dictionary = {}
+	var mp_cids: Dictionary = {1: 101, 2: 102, 3: 103}
+	for pid: int in [1, 3]:                       # peer 2 has no carrier -> DESTROYED
+		var cu = TUnitScript.new()
+		cu.id = 100 + pid
+		cu.hull = 0.75 if pid == 1 else 0.2
+		cu.is_carrier = true
+		mp_units[100 + pid] = cu
+	var pcol := func(p: float) -> Color:
+		return Color(0.2, 0.9, 0.45) if p > 0.6 else Color(0.92, 0.82, 0.12)
+	c.mark("TacticalHud.draw_mp_panel")
+	c.mark("TacticalHud.draw_mp_player_row")
+	c.mark("TacticalHud.draw_mp_microbar")
+	c.mark("TacticalHud.draw_net_status")
+	TacticalHud.draw_mp_panel(c, font, mp_units, mp_cids, 0, 1234, 1, [], pcol,
+		"", false)
+	if full:
+		# Local team 1 flips the row grouping; the stall and lost-link arms are
+		# the two branches of the status strip under the panel.
+		TacticalHud.draw_mp_panel(c, font, mp_units, mp_cids, 1, 0, 2, [], pcol,
+			"", true)
+		TacticalHud.draw_mp_panel(c, font, {}, {}, 0, 0, 0, [], pcol,
+			"LINK LOST", false)
 
 	# rosette_slice_at is the INVERSE of rosette_slice_angle and is called
 	# straight out of TacticalView._input. A drift between the two is a

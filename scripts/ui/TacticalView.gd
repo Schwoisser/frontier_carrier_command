@@ -2833,138 +2833,36 @@ func _draw_hud() -> void:
 # which side they're on, how their carrier is doing, and whether the simulation
 # is actually running. It sits in the empty column above the minimap so nothing
 # existing gets de-prioritised. Hidden entirely in single-player.
-const MP_PANEL_X: float = 1016.0
-const MP_PANEL_Y: float =   52.0
-const MP_PANEL_W: float =  256.0
-const MP_ROW_H:   float =   30.0
+# MP panel geometry MOVED to scripts/ui/TacticalHud.gd with the panel itself.
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _draw_mp_panel(font: Font) -> void:
-	var nm = NetManager
-	var roster: Array = nm.players
-	# Header + one row per player + a team divider per side.
-	var h: float = 22.0 + float(roster.size()) * MP_ROW_H + 14.0
-	draw_rect(Rect2(MP_PANEL_X, MP_PANEL_Y, MP_PANEL_W, h), C_HUD_BG)
-	draw_rect(Rect2(MP_PANEL_X, MP_PANEL_Y, MP_PANEL_W, h), C_HUD_BDR, false, 1.0)
-
-	var mode_label: String = String(nm.match_mode).to_upper()
-	if nm.is_coop():
-		mode_label += " · " + ["RECRUIT", "VETERAN", "ELITE"][_coop_difficulty()]
-	draw_string(font, Vector2(MP_PANEL_X + 8, MP_PANEL_Y + 15), mode_label,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
-	var tick_label := "T %d" % (_lockstep.confirmed_tick if _lockstep != null else _sim_tick)
-	var tw := font.get_string_size(tick_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-	draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - tw, MP_PANEL_Y + 15),
-		tick_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-
-	# Live-craft counts for EVERY player in one pass over _units. Drawing them
-	# per row meant walking all units once per player — O(players x units) every
-	# frame, which at 4v4 is 8 x 168 for a number that fits in one sweep.
-	var live_by_peer: Dictionary = {}
-	for u: TUnit in _units.values():
-		if u.is_wing and not u.ai_controlled and u.hull > 0.0:
-			live_by_peer[u.owner_peer_id] = int(live_by_peer.get(u.owner_peer_id, 0)) + 1
-	# ENet's connected-peer list is the same for every row; fetch it once rather
-	# than letting each row rebuild the array.
-	var connected: Array = multiplayer.get_peers() if nm.is_active() else []
-
-	# Players, grouped by side with the local player's side first so your own
-	# team reads top-down without hunting for it.
-	var y: float = MP_PANEL_Y + 26.0
-	for side in [_local_team, 1 - _local_team]:
-		for entry in roster:
-			if int(entry["team"]) != side:
-				continue
-			_draw_mp_player_row(font, entry, y,
-				int(live_by_peer.get(int(entry["peer_id"]), 0)), connected)
-			y += MP_ROW_H
-
-	_draw_net_status(font, MP_PANEL_Y + h + 6.0)
+	# The view resolves what a RefCounted module cannot reach: `multiplayer`
+	# is a Node property, and the tick / stall ladders read _lockstep.
+	var connected: Array = multiplayer.get_peers() if NetManager.is_active() else []
+	var tick_value: int = _lockstep.confirmed_tick if _lockstep != null else _sim_tick
+	var stalled: bool = _lockstep != null and _lockstep.active \
+			and _lockstep_stall_frames >= LOCKSTEP_STALL_FRAMES_WARN
+	TacticalHud.draw_mp_panel(self, font, _units, _carrier_ids, _local_team,
+		tick_value, _coop_difficulty(), connected, _pct_col,
+		_net_lost_msg, stalled)
 
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _draw_mp_player_row(font: Font, entry: Dictionary, y: float,
 		live: int, connected: Array) -> void:
-	var pid := int(entry["peer_id"])
-	var side := int(entry["team"])
-	var is_me: bool = pid == GameManager.local_peer_id
-	var carrier: TUnit = _units.get(_carrier_ids.get(pid, -1)) as TUnit
-	var dead: bool = carrier == null or carrier.hull <= 0.0
-
-	# Side stripe — the same three-way read the blips use, so the panel and the
-	# map agree at a glance.
-	var stripe: Color = C_ENEMY
-	if side == _local_team:
-		stripe = C_FRIENDLY if is_me else C_ALLY
-	draw_rect(Rect2(MP_PANEL_X + 4, y, 3, MP_ROW_H - 6), stripe)
-
-	# Faction tag, then the name. The tag stays dim: colour means side (the
-	# stripe), never faction (specs/factions.md §2).
-	var fac_tag: String = NetManager.entry_faction_tag(entry)
-	draw_string(font, Vector2(MP_PANEL_X + 13, y + 10), fac_tag,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-	var name_x: float = MP_PANEL_X + 19.0 \
-		+ font.get_string_size(fac_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
-	var name_col: Color = C_DIM if dead else C_TEXT
-	var pname: String = String(entry["name"])
-	if is_me:
-		pname += "  (YOU)"
-	draw_string(font, Vector2(name_x, y + 10), pname,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, name_col)
-
-	if dead:
-		draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 52, y + 10),
-			"DESTROYED", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DANGER)
-		return
-
-	# Live craft count (counted once for all rows by the caller) plus round-trip
-	# time where ENet can tell us — the host sees every client, a client only
-	# sees the server. RTT is informational; lockstep correctness never depends
-	# on it, so an unknown value just drops off the row rather than showing "?".
-	var cnt := "%d CRAFT" % live
-	var rtt: int = NetManager.peer_rtt_ms(pid, connected)
-	if rtt >= 0:
-		cnt = "%d ms · %s" % [rtt, cnt]
-	var cw := font.get_string_size(cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
-	draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - cw, y + 10),
-		cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, C_DIM)
-
-	# Micro resource strip: hull (from the live TUnit — the authoritative sim
-	# value) plus that player's own fuel / ammo stores.
-	# player_or_null, never player(): the lazy mint would insert registry
-	# entries from a draw pass, in local-team-first order (see the loop in
-	# _draw_mp_panel) — i.e. a different registry order per client, and that
-	# order decides carrier spawn order and so unit ids.
-	var ps: PlayerState = GameManager.player_or_null(pid)
-	var fuel: float = GameManager.fuel if is_me else (ps.fuel if ps != null else 0.0)
-	var ammo: float = GameManager.munitions if is_me else (ps.munitions if ps != null else 0.0)
-	_draw_mp_microbar(MP_PANEL_X + 13,  y + 15, 110.0, carrier.hull, _pct_col(carrier.hull))
-	_draw_mp_microbar(MP_PANEL_X + 129, y + 15,  52.0, fuel, C_DIM)
-	_draw_mp_microbar(MP_PANEL_X + 187, y + 15,  52.0, ammo, C_DIM)
+	TacticalHud.draw_mp_player_row(self, font, entry, y, live, connected,
+		_units, _carrier_ids, _local_team, _pct_col)
 
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _draw_mp_microbar(x: float, y: float, w: float, pct: float, col: Color) -> void:
-	draw_rect(Rect2(x, y, w, 4), Color(C_HUD_BDR.r, C_HUD_BDR.g, C_HUD_BDR.b, 0.8))
-	draw_rect(Rect2(x, y, w * clampf(pct, 0.0, 1.0), 4), col)
-
-
-# Why is the world frozen? A lockstep stall and a dropped peer both look like a
-# hang; this is the line that distinguishes them. Connection loss is sticky —
-# v1 has no reconnect (spec §8) — so it outranks the transient stall warning.
+	TacticalHud.draw_mp_microbar(self, x, y, w, pct, col)
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _draw_net_status(font: Font, y: float) -> void:
-	var msg := ""
-	var col := C_WARN
-	if not _net_lost_msg.is_empty():
-		msg = _net_lost_msg
-		col = C_DANGER
-	elif _lockstep != null and _lockstep.active \
-			and _lockstep_stall_frames >= LOCKSTEP_STALL_FRAMES_WARN:
-		msg = "WAITING FOR PLAYERS…"
-	if msg.is_empty():
-		return
-	var w := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 16.0
-	draw_rect(Rect2(MP_PANEL_X, y, w, 20), C_HUD_BG)
-	draw_rect(Rect2(MP_PANEL_X, y, 2, 20), col)
-	draw_string(font, Vector2(MP_PANEL_X + 8, y + 14), msg,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
+	var stalled: bool = _lockstep != null and _lockstep.active \
+			and _lockstep_stall_frames >= LOCKSTEP_STALL_FRAMES_WARN
+	TacticalHud.draw_net_status(self, font, y, _net_lost_msg, stalled)
 
 
 func _on_net_peer_dropped(peer_id: int) -> void:

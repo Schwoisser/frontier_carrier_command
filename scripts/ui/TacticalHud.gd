@@ -244,3 +244,173 @@ static func rosette_glyph(canvas: CanvasItem, p: Vector2, slice_idx: int) -> voi
 			canvas.draw_line(p + Vector2(0, -7), p + Vector2(0, 7), Pal.C_ACCENT, 1.2)
 			canvas.draw_line(p + Vector2(-7, 0), p + Vector2(7, 0), Pal.C_ACCENT, 1.2)
 			canvas.draw_circle(p, 1.4, Pal.C_ACCENT)
+
+# ---------------------------------------------------------------------------
+# Multiplayer roster panel
+# ---------------------------------------------------------------------------
+#
+# No hit rects — the panel is read-only chrome. Three view-only reads are
+# resolved by TacticalView and handed in rather than reached for here:
+#   * `connected` — `multiplayer` is a Node property and this is a RefCounted.
+#     The view fetches the peer list ONCE per panel, as it already did.
+#   * `tick_value` — the `_lockstep.confirmed_tick ?? _sim_tick` ladder.
+#   * `stalled`    — `_lockstep.active and _lockstep_stall_frames >= WARN`.
+# `local_team` IS a parameter, and that is correct: it only orders the rows so
+# your own side reads top-down. That is presentation, which is exactly the
+# scope CLAUDE.md gives `_local_team`; the sim never sees it.
+#
+# TWO CALLS THAT MUST STAY AS THEY ARE, both guarded by
+# TestMultiplayerSim._test_draw_paths_do_not_mutate_sim_state:
+#   * `GameManager.player_or_null(pid)` — NOT `player(pid)`, which lazily
+#     INSERTS into a registry whose insertion order decides carrier spawn
+#     order, and so unit ids.
+#   * the local-side-first row loop — it is presentation order only and must
+#     never be mistaken for a sim ordering.
+#
+# `pct_col` is passed as a Callable rather than using `UIChrome.pct_col`:
+# TacticalView's is EXCLUSIVE (`> 0.6` / `> 0.3`) and UIChrome's is inclusive,
+# so they disagree at exactly 60% and 30% hull. Adopting the shared one is a
+# behaviour change that belongs in its own commit.
+
+const MP_PANEL_X: float = 1016.0
+const MP_PANEL_Y: float =   52.0
+const MP_PANEL_W: float =  256.0
+const MP_ROW_H:   float =   30.0
+
+
+static func draw_mp_panel(canvas: CanvasItem, font: Font, units: Dictionary,
+		carrier_ids: Dictionary, local_team: int, tick_value: int,
+		coop_difficulty: int, connected: Array, pct_col: Callable,
+		net_lost_msg: String, stalled: bool) -> void:
+	var nm = NetManager
+	var roster: Array = nm.players
+	# Header + one row per player + a team divider per side.
+	var h: float = 22.0 + float(roster.size()) * MP_ROW_H + 14.0
+	canvas.draw_rect(Rect2(MP_PANEL_X, MP_PANEL_Y, MP_PANEL_W, h), Pal.C_HUD_BG)
+	canvas.draw_rect(Rect2(MP_PANEL_X, MP_PANEL_Y, MP_PANEL_W, h), Pal.C_BORDER, false, 1.0)
+
+	var mode_label: String = String(nm.match_mode).to_upper()
+	if nm.is_coop():
+		mode_label += " · " + ["RECRUIT", "VETERAN", "ELITE"][coop_difficulty]
+	canvas.draw_string(font, Vector2(MP_PANEL_X + 8, MP_PANEL_Y + 15), mode_label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Pal.C_ACCENT)
+	var tick_label := "T %d" % tick_value
+	var tw := font.get_string_size(tick_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	canvas.draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - tw, MP_PANEL_Y + 15),
+		tick_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Pal.C_DIM)
+
+	# Live-craft counts for EVERY player in one pass over _units. Drawing them
+	# per row meant walking all units once per player — O(players x units) every
+	# frame, which at 4v4 is 8 x 168 for a number that fits in one sweep.
+	var live_by_peer: Dictionary = {}
+	for u: TUnit in units.values():
+		if u.is_wing and not u.ai_controlled and u.hull > 0.0:
+			live_by_peer[u.owner_peer_id] = int(live_by_peer.get(u.owner_peer_id, 0)) + 1
+	# `connected` (ENet's peer list) is resolved by the view and handed in:
+	# `multiplayer` is a Node property and this module is a RefCounted. The
+	# view still fetches it ONCE per panel, not once per row.
+
+	# Players, grouped by side with the local player's side first so your own
+	# team reads top-down without hunting for it.
+	var y: float = MP_PANEL_Y + 26.0
+	for side in [local_team, 1 - local_team]:
+		for entry in roster:
+			if int(entry["team"]) != side:
+				continue
+			draw_mp_player_row(canvas, font, entry, y,
+				int(live_by_peer.get(int(entry["peer_id"]), 0)), connected,
+				units, carrier_ids, local_team, pct_col)
+			y += MP_ROW_H
+
+	draw_net_status(canvas, font, MP_PANEL_Y + h + 6.0, net_lost_msg, stalled)
+
+
+static func draw_mp_player_row(canvas: CanvasItem, font: Font, entry: Dictionary,
+		y: float, live: int, connected: Array, units: Dictionary,
+		carrier_ids: Dictionary, local_team: int, pct_col: Callable) -> void:
+	var pid := int(entry["peer_id"])
+	var side := int(entry["team"])
+	var is_me: bool = pid == GameManager.local_peer_id
+	var carrier: TUnit = units.get(carrier_ids.get(pid, -1)) as TUnit
+	var dead: bool = carrier == null or carrier.hull <= 0.0
+
+	# Side stripe — the same three-way read the blips use, so the panel and the
+	# map agree at a glance.
+	var stripe: Color = Pal.C_ENEMY_BLIP
+	if side == local_team:
+		stripe = Pal.C_FRIENDLY_BLIP if is_me else Pal.C_ALLY
+	canvas.draw_rect(Rect2(MP_PANEL_X + 4, y, 3, MP_ROW_H - 6), stripe)
+
+	# Faction tag, then the name. The tag stays dim: colour means side (the
+	# stripe), never faction (specs/factions.md §2).
+	var fac_tag: String = NetManager.entry_faction_tag(entry)
+	canvas.draw_string(font, Vector2(MP_PANEL_X + 13, y + 10), fac_tag,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Pal.C_DIM)
+	var name_x: float = MP_PANEL_X + 19.0 \
+		+ font.get_string_size(fac_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
+	var name_col: Color = Pal.C_DIM if dead else Pal.C_TEXT
+	var pname: String = String(entry["name"])
+	if is_me:
+		pname += "  (YOU)"
+	canvas.draw_string(font, Vector2(name_x, y + 10), pname,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, name_col)
+
+	if dead:
+		canvas.draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 52, y + 10),
+			"DESTROYED", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Pal.C_DANGER)
+		return
+
+	# Live craft count (counted once for all rows by the caller) plus round-trip
+	# time where ENet can tell us — the host sees every client, a client only
+	# sees the server. RTT is informational; lockstep correctness never depends
+	# on it, so an unknown value just drops off the row rather than showing "?".
+	var cnt := "%d CRAFT" % live
+	var rtt: int = NetManager.peer_rtt_ms(pid, connected)
+	if rtt >= 0:
+		cnt = "%d ms · %s" % [rtt, cnt]
+	var cw := font.get_string_size(cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
+	canvas.draw_string(font, Vector2(MP_PANEL_X + MP_PANEL_W - 8 - cw, y + 10),
+		cnt, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Pal.C_DIM)
+
+	# Micro resource strip: hull (from the live TUnit — the authoritative sim
+	# value) plus that player's own fuel / ammo stores.
+	# player_or_null, never player(): the lazy mint would insert registry
+	# entries from a draw pass, in local-team-first order (see the loop in
+	# _draw_mp_panel) — i.e. a different registry order per client, and that
+	# order decides carrier spawn order and so unit ids.
+	var ps: PlayerState = GameManager.player_or_null(pid)
+	var fuel: float = GameManager.fuel if is_me else (ps.fuel if ps != null else 0.0)
+	var ammo: float = GameManager.munitions if is_me else (ps.munitions if ps != null else 0.0)
+	draw_mp_microbar(canvas, MP_PANEL_X + 13,  y + 15, 110.0, carrier.hull, pct_col.call(carrier.hull))
+	draw_mp_microbar(canvas, MP_PANEL_X + 129, y + 15,  52.0, fuel, Pal.C_DIM)
+	draw_mp_microbar(canvas, MP_PANEL_X + 187, y + 15,  52.0, ammo, Pal.C_DIM)
+
+
+static func draw_mp_microbar(canvas: CanvasItem, x: float, y: float, w: float,
+		pct: float, col: Color) -> void:
+	canvas.draw_rect(Rect2(x, y, w, 4), Color(Pal.C_BORDER.r, Pal.C_BORDER.g, Pal.C_BORDER.b, 0.8))
+	canvas.draw_rect(Rect2(x, y, w * clampf(pct, 0.0, 1.0), 4), col)
+
+
+# Why is the world frozen? A lockstep stall and a dropped peer both look like a
+# hang; this is the line that distinguishes them. Connection loss is sticky —
+# v1 has no reconnect (spec §8) — so it outranks the transient stall warning.
+
+
+static func draw_net_status(canvas: CanvasItem, font: Font, y: float,
+		net_lost_msg: String, stalled: bool) -> void:
+	var msg := ""
+	var col := Pal.C_WARN
+	if not net_lost_msg.is_empty():
+		msg = net_lost_msg
+		col = Pal.C_DANGER
+	elif stalled:
+		msg = "WAITING FOR PLAYERS…"
+	if msg.is_empty():
+		return
+	var w := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 16.0
+	canvas.draw_rect(Rect2(MP_PANEL_X, y, w, 20), Pal.C_HUD_BG)
+	canvas.draw_rect(Rect2(MP_PANEL_X, y, 2, 20), col)
+	canvas.draw_string(font, Vector2(MP_PANEL_X + 8, y + 14), msg,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
+
