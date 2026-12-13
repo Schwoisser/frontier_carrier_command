@@ -3716,10 +3716,16 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 			queue_redraw()
 			return
 
-	# Resupply button
-	if _btn_resupply.has_point(screen_pos) and _can_call_resupply():
-		submit_command(CommandDataScript.call_resupply())
-		queue_redraw()
+	# Resupply button. The gate is INSIDE the hit test, matching SHOP and
+	# DRYDOCK below: a click on a disabled button must be swallowed, not fall
+	# through to the world. With the gate in the `if` condition it fell
+	# through, so clicking the greyed-out 320x44 RESUPPLY bar issued an
+	# ADD_WAYPOINT to the world position behind it (pinned by
+	# tests/unit/TestTacticalHud.gd).
+	if _btn_resupply.has_point(screen_pos):
+		if _can_call_resupply():
+			submit_command(CommandDataScript.call_resupply())
+			queue_redraw()
 		return
 
 	# STRATEGIC button — opens the strategic-map overlay (Part 3): WarMapDisplay
@@ -11383,9 +11389,14 @@ func _force_launch_enemy_hangar(parent: TUnit) -> void:
 	# launch the whole flight via the existing launch path.
 	var leaders: Array = []   # plain Array; could be Array[TUnit] now that TUnit is a real class
 	for u: TUnit in _units.values():
+		# NO dock_timer gate. _spawn_enemy_hangar staggers leaders with
+		# `dock_timer = slot * 0.4`, so requiring `dock_timer <= 0.0` matched
+		# only slot 0 and this "force launch" scrambled ONE wing of four,
+		# contradicting both the comment above and docs/mission-types.md
+		# ("force-launches every docked wing at t=0").
 		if u.team == 1 and u.is_wing and u.craft_idx == 0 \
 				and u.parent_id == parent.id \
-				and u.docked and u.hull > 0.0 and u.dock_timer <= 0.0:
+				and u.docked and u.hull > 0.0:
 			leaders.append(u)
 	for wing: TUnit in leaders:
 		_launch_enemy_wing(wing)
@@ -11494,12 +11505,18 @@ func _spawn_relieve() -> void:
 	var fx := 1415.0 + RELIEVE_ALLY_STANDOFF
 	var fy := WORLD_H * 0.5
 	var allies: Array = []
+	# Three columns: [fleet key, x, y]. There is deliberately NO 4th spread
+	# column — both loops below use a flat `spread * 200.0`. An earlier 4th
+	# entry (ally 120/150/180/240/320, enemy 120/150/180/280/400) was never
+	# read by either loop, and `_lay_fleet_line` DOES honour its own 4th
+	# column — so "unifying" RELIEVE onto that helper would have silently
+	# re-spaced both lines. Removed rather than wired up (RefactorPlan 16.2).
 	for entry in [
-		["carriers",         fx - 150.0, fy, 120.0],
-		["support_carriers", fx -  75.0, fy, 150.0],
-		["cruisers",         fx,         fy, 180.0],
-		["destroyers",       fx + 200.0, fy, 240.0],
-		["frigates",         fx + 400.0, fy, 320.0],
+		["carriers",         fx - 150.0, fy],
+		["support_carriers", fx -  75.0, fy],
+		["cruisers",         fx,         fy],
+		["destroyers",       fx + 200.0, fy],
+		["frigates",         fx + 400.0, fy],
 	]:
 		var count: int = ffleet.get(entry[0], 0)
 		for i in count:
@@ -11544,12 +11561,18 @@ func _spawn_relieve() -> void:
 	var ex := fx + 700.0
 	var ey := fy
 	var primary_set := false
+	# Three columns: [fleet key, x, y]. There is deliberately NO 4th spread
+	# column — both loops below use a flat `spread * 200.0`. An earlier 4th
+	# entry (ally 120/150/180/240/320, enemy 120/150/180/280/400) was never
+	# read by either loop, and `_lay_fleet_line` DOES honour its own 4th
+	# column — so "unifying" RELIEVE onto that helper would have silently
+	# re-spaced both lines. Removed rather than wired up (RefactorPlan 16.2).
 	for entry in [
-		["carriers",         ex + 150.0, ey, 120.0],
-		["support_carriers", ex +  75.0, ey, 150.0],
-		["cruisers",         ex,         ey, 180.0],
-		["destroyers",       ex - 250.0, ey, 280.0],
-		["frigates",         ex - 450.0, ey, 400.0],
+		["carriers",         ex + 150.0, ey],
+		["support_carriers", ex +  75.0, ey],
+		["cruisers",         ex,         ey],
+		["destroyers",       ex - 250.0, ey],
+		["frigates",         ex - 450.0, ey],
 	]:
 		var count: int = efleet.get(entry[0], 0)
 		for i in count:

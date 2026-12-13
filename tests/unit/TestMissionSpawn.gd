@@ -1087,15 +1087,15 @@ func _test_spawn_battle_carrier_duel(v: Node) -> void:
 	ok("…carrying a hangar of whole 5-craft wings", wings > 0 and wings % 5 == 0)
 	_ids_contiguous(v, "BATTLE (carrier duel)")
 
-	# SUSPECT (pinned as observed, not blessed): `_force_launch_enemy_hangar`
-	# gates on `u.dock_timer <= 0.0`, but `_spawn_enemy_hangar` staggers the
-	# roster with `leader.dock_timer = float(slot) * 0.4`. Only slot 0 has a
-	# zero timer, so the "force every docked wing into the air at t=0" promise
-	# in docs/mission-types.md #4 and in the function's own comment launches
-	# exactly ONE of the carrier's four wings. The other 15 craft stay docked
-	# and come out on the normal cadence.
-	eq("SUSPECT: force-launch releases only the slot-0 wing (dock_timer gate)",
-		_docked_count(v), wings - 5)
+	# FIXED (was SUSPECT until the dock_timer gate came out): the force-launch
+	# now empties the hangar, as docs/mission-types.md #4 and the function's
+	# own comment have always promised. It previously gated on
+	# `u.dock_timer <= 0.0` while `_spawn_enemy_hangar` staggers the roster
+	# with `leader.dock_timer = float(slot) * 0.4`, so only slot 0 qualified
+	# and 15 of 20 craft stayed docked. Asserting ZERO docked is what keeps
+	# the gate from being reintroduced.
+	eq("force-launch empties the hangar — every docked wing, not just slot 0",
+		_docked_count(v), 0)
 
 	# Control: without the archetype, nothing launches at all.
 	_arm(v, MissionData.MissionType.BATTLE, efleet, {}, TV.BATTLE_MIXED_SCRAP)
