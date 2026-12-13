@@ -52,6 +52,7 @@ const TUnit = preload("res://scripts/sim/TUnit.gd")
 const Projectiles = preload("res://scripts/sim/Projectiles.gd")
 const CombatResolution = preload("res://scripts/sim/CombatResolution.gd")
 const EnemyAI = preload("res://scripts/sim/EnemyAI.gd")
+const Fog = preload("res://scripts/sim/Fog.gd")
 
 # Emitted once per BattleResult this sector hands to the strategic layer
 # (_write_battle_result) — battle end, or settlement when the last human leaves.
@@ -1729,192 +1730,9 @@ func _tick_auto_scramble(delta: float) -> void:
 # Fog of war
 # ---------------------------------------------------------------------------
 
+# DEFINED in scripts/sim/Fog.gd (RefactorPlan Phase 4 step 13).
 func _update_visibility() -> void:
-	if _cloak_revealers > 0:
-		_reveal_cloaked()
-	_visible_enemy_ids.clear()
-	_visible_friendly_ids.clear()
-	# Primary target is NOT auto-revealed — players must scout to it like any
-	# other enemy. Removes a free-information shortcut and rewards Scout /
-	# Stealth Fighter use. See docs/combat.md § Fog of War.
-
-	# Snapshot both teams in one pass and resolve both directions of visibility
-	# in a single nested loop — one d² compute per (friendly, enemy) pair feeds
-	# both _visible_enemy_ids (friendly sees enemy) and _visible_friendly_ids
-	# (enemy sees friendly). Cloaked units on either side are excluded; nebula
-	# obscures symmetrically.
-	var neb_mult2 := NEBULA_SENSOR_MULT * NEBULA_SENSOR_MULT
-
-	var f_id:      PackedInt32Array  = PackedInt32Array()
-	var f_pos:     PackedVector2Array = PackedVector2Array()
-	var f_dr2:     PackedFloat32Array = PackedFloat32Array()
-	var f_eff2:    PackedFloat32Array = PackedFloat32Array()
-	var f_in_neb:  Array[bool]        = []
-	var f_cloaked: Array[bool]        = []
-
-	var e_id:      PackedInt32Array  = PackedInt32Array()
-	var e_pos:     PackedVector2Array = PackedVector2Array()
-	var e_dr2:     PackedFloat32Array = PackedFloat32Array()
-	var e_eff2:    PackedFloat32Array = PackedFloat32Array()
-	var e_in_neb:  Array[bool]        = []
-	var e_cloaked: Array[bool]        = []
-
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0:
-			continue
-		var is_cloaked: bool = u.cloak_until > _mission_time \
-				and u.cloak_decloak_until <= _mission_time
-		# Units with no detect range (stations, escort targets) contribute 0 —
-		# they're seen but don't see. Docked units also contribute 0 sensor
-		# (they're inside the parent hull) but can still be "seen" if they
-		# weren't already filtered out elsewhere; docked friendlies skip the
-		# snapshot entirely since they're inside the carrier.
-		var dr2: float = 0.0
-		if u.detect_range > 0.0 and not u.docked:
-			dr2 = u.detect_range * u.detect_range
-		var in_neb: bool = _in_nebula(u.position)
-		if u.team == 0:
-			if u.docked:
-				continue
-			f_id.append(u.id)
-			f_pos.append(u.position)
-			f_dr2.append(dr2)
-			f_eff2.append(dr2 * neb_mult2)
-			f_in_neb.append(in_neb)
-			f_cloaked.append(is_cloaked)
-		elif u.team == 1:
-			if u.docked:
-				continue
-			e_id.append(u.id)
-			e_pos.append(u.position)
-			e_dr2.append(dr2)
-			e_eff2.append(dr2 * neb_mult2)
-			e_in_neb.append(in_neb)
-			e_cloaked.append(is_cloaked)
-
-	var nf := f_id.size()
-	var ne := e_id.size()
-
-	# Visibility is a SET membership problem, so a pair stops being interesting
-	# the moment both of its directions are settled. Tracking that explicitly
-	# turns the hot inner loop from "always compute a distance and do two
-	# Dictionary.has() lookups" into "usually skip" — at match scale this loop
-	# is 84 x 84 pairs per tick, and in a brawl most units are mutually visible
-	# within the first few ticks, so most of that work was re-deriving a known
-	# answer. f_seen is a byte array rather than a Dictionary lookup for the
-	# same reason.
-	var f_seen: PackedByteArray = PackedByteArray()
-	f_seen.resize(nf)   # zero-filled
-	for ei in ne:
-		var ep:        Vector2 = e_pos[ei]
-		var e_neb:     bool    = e_in_neb[ei]
-		var e_dr2v:    float   = e_dr2[ei]
-		var e_eff2v:   float   = e_eff2[ei]
-		var e_cloak:   bool    = e_cloaked[ei]
-		var e_id_v:    int     = e_id[ei]
-		# A cloaked enemy can never be seen; a sensorless one can never see.
-		# If both hold there is nothing this enemy can contribute at all.
-		var e_done: bool  = e_cloak
-		var e_blind: bool = e_dr2v <= 0.0
-		if e_done and e_blind:
-			continue
-		for fi in nf:
-			# "Nothing left to learn from this friendly": either it is already
-			# visible to the enemy side, or it can never become visible.
-			var f_done: bool = e_blind or f_cloaked[fi] or f_seen[fi] == 1
-			if e_done and f_done:
-				continue
-			var d2 := ep.distance_squared_to(f_pos[fi])
-			var nebbed: bool = e_neb or f_in_neb[fi]
-
-			# Friendly sees enemy? (gate enemy cloak)
-			if not e_done:
-				var f_dr2v: float = f_dr2[fi]
-				if f_dr2v > 0.0:
-					var lim2_f: float = f_eff2[fi] if nebbed else f_dr2v
-					if d2 <= lim2_f:
-						_visible_enemy_ids[e_id_v] = true
-						e_done = true
-
-			# Enemy sees friendly? (gate friendly cloak)
-			if not f_done:
-				var lim2_e: float = e_eff2v if nebbed else e_dr2v
-				if d2 <= lim2_e:
-					_visible_friendly_ids[f_id[fi]] = true
-					f_seen[fi] = 1
-
-	# Active sensor pings (Scout ability) force-reveal every enemy inside their
-	# radius for the duration of the pulse — bypasses fog and nebulas.
-	if not _pings.is_empty():
-		var ping_r2 := PING_RADIUS * PING_RADIUS
-		for ping: Dictionary in _pings:
-			var pp: Vector2 = ping.get("pos", Vector2.ZERO)
-			var ping_team: int = int(ping.get("team", 0))
-			var ping_set: Dictionary = _vis_set_for(ping_team)
-			for enemy: TUnit in _units.values():
-				if enemy.team == ping_team or enemy.hull <= 0.0:
-					continue
-				if ping_set.has(enemy.id):
-					continue
-				if enemy.position.distance_squared_to(pp) <= ping_r2:
-					ping_set[enemy.id] = true
-
-	# HOOK on_visibility — both sets are built; a faction may add or remove ids.
-	for f: int in _active_factions:
-		FactionHulls.handler(f).on_visibility(self)
-
-	# Materialise each side's visible-opponent set as an ARRAY of TUnit, once
-	# per tick. Target pickers run per CRAFT (128 followers in a 4v4), and every
-	# one of them was walking a Dictionary of ids and resolving each id back to
-	# a unit — ~10k redundant Dictionary lookups per tick between
-	# _pick_enemy_wing_target and _nearest_visible_enemy. Built by walking
-	# _units once, so the array order is _units insertion order: a single
-	# canonical order shared by every consumer, which keeps nearest-target
-	# tie-breaking stable.
-	var vis0: Array[TUnit] = []
-	var vis1: Array[TUnit] = []
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0 or u.docked:
-			continue
-		if _visible_enemy_ids.has(u.id):
-			vis0.append(u)
-		elif _visible_friendly_ids.has(u.id):
-			vis1.append(u)
-	_vis_units_by_team[0] = vis0
-	_vis_units_by_team[1] = vis1
-
-	# Update each SIDE's last-known memory from that side's visibility set, then
-	# prune. Both tables are maintained whether or not a match is live: in
-	# single-player side 1's table is simply never read, and keeping one code
-	# path avoids a second behaviour to reason about.
-	for team: int in [0, 1]:
-		var mem: Dictionary = _last_known_for(team)
-		for id: int in _vis_set_for(team):
-			var u: TUnit = _units.get(id) as TUnit
-			if u != null:
-				mem[id] = {
-					"pos": u.position,
-					"facing": u.facing,
-					"type": u.unit_type,
-					"faction": u.faction,
-					"last_seen": _mission_time,
-				}
-		# Prune entries for dead-or-erased units. Ghosts persist for
-		# GHOST_LINGER seconds after death so the player sees the kill register
-		# (gray '?' blip lingers for a beat) before the entry is dropped.
-		for id: int in mem.keys():
-			var lk: Dictionary = mem[id]
-			var u: TUnit = _units.get(id) as TUnit
-			var dead := (u == null) or (u.hull <= 0.0)
-			if dead:
-				if not lk.has("death_seen_at"):
-					lk["death_seen_at"] = _mission_time
-					mem[id] = lk
-				var seen_at: float = float(lk.get("death_seen_at", _mission_time))
-				if _mission_time - seen_at >= GHOST_LINGER:
-					mem.erase(id)
-
-	_rebuild_unit_grid()
+	Fog.update_visibility(self)
 
 
 # Cloak reveal (hull data `cloak_reveal_range`). A cloaked unit inside a
@@ -4865,27 +4683,29 @@ func _is_friendly_view(u: TUnit) -> bool:
 # _visible_enemy_ids is "what team 0 sees of team 1", _visible_friendly_ids the
 # mirror. A team-1 client reads the mirror, which is why rendering must go
 # through here rather than touching _visible_enemy_ids directly.
+# DEFINED in scripts/sim/Fog.gd (RefactorPlan Phase 4 step 13).
 func _vis_set_for(team: int) -> Dictionary:
-	return _visible_enemy_ids if team == 0 else _visible_friendly_ids
+	return Fog.vis_set_for(self, team)
 
 
 # The opposing units a SIDE can currently see, as an array. Iterate this; use
 # _vis_set_for only when you need a membership test on a known id.
+# DEFINED in scripts/sim/Fog.gd (RefactorPlan Phase 4 step 13).
 func _vis_units_for(team: int) -> Array:
-	return _vis_units_by_team[1 if team == 1 else 0]
+	return Fog.vis_units_for(self, team)
 
 
 # The last-known memory belonging to a SIDE (what side `team` remembers of its
 # opponents). Mirror of _vis_set_for.
+# DEFINED in scripts/sim/Fog.gd (RefactorPlan Phase 4 step 13).
 func _last_known_for(team: int) -> Dictionary:
-	return _last_known_by_team[1 if team == 1 else 0]
+	return Fog.last_known_for(self, team)
 
 
 # Is `u` hidden from the local player's side by fog of war?
+# DEFINED in scripts/sim/Fog.gd (RefactorPlan Phase 4 step 13).
 func _fog_hidden(u: TUnit) -> bool:
-	if u == null or u.team == _local_team:
-		return false
-	return not _vis_set_for(_local_team).has(u.id)
+	return Fog.fog_hidden(self, u)
 
 
 # Blip colour for `u` from the local player's point of view. Three reads, not
