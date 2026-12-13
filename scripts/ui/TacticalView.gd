@@ -49,6 +49,7 @@ const InsysJump = preload("res://scripts/sim/InsysJump.gd")
 # and type annotation (`for u: TUnit in _units.values()`), and external users
 # keep reaching it as `TacticalView.TUnit`.
 const TUnit = preload("res://scripts/sim/TUnit.gd")
+const Projectiles = preload("res://scripts/sim/Projectiles.gd")
 
 # Emitted once per BattleResult this sector hands to the strategic layer
 # (_write_battle_result) — battle end, or settlement when the last human leaves.
@@ -7792,52 +7793,9 @@ func _trigger_strike_escape(u: TUnit) -> void:
 
 
 # Returns the new projectile so a caller can tag it (see _spawn_bolt).
-func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
-		kind: String, speed: float, ttl: float) -> Dictionary:
-	var muzzle := _hardpoint_world(attacker, w)
-	# Lead aim — solve intercept time so torpedoes (and missiles' initial vector)
-	# point at where the target will be, not where it is now. In-flight homing
-	# corrects from there.
-	var lead_pt := _lead_intercept(muzzle, speed, target.position, target.velocity)
-	var aim := lead_pt - muzzle
-	if aim.length_squared() < 0.001:
-		aim = Vector2(cos(attacker.facing), sin(attacker.facing))
-	var vel: Vector2 = aim.normalized() * speed
-	# Per-projectile homing turn rate. Missiles use MISSILE_TURN (with DEAD_EYE
-	# bake-in); torpedoes use TORPEDO_TURN scaled by the variant's torpedo_turn_mul.
-	var turn_rate: float = 0.0
-	if kind == "missile":
-		turn_rate = Weapons.MISSILE_TURN
-		if attacker.perk_dead_eye:
-			turn_rate *= 1.5
-	elif kind == "torpedo":
-		turn_rate = Weapons.TORPEDO_TURN * float(w.get("torpedo_turn_mul", 1.0))
-	# Deterministic per-projectile id — keys the impact damage / evasion rolls so
-	# they stay reproducible across lockstep peers (see _SALT_PROJ_* / _proj_next_id).
-	var pid: int = _proj_next_id
-	_proj_next_id += 1
-	var proj: Dictionary = {
-		"kind": kind,
-		"pid": pid,
-		"pos": muzzle,
-		"vel": vel,
-		"speed": speed,
-		"target_id": target.id,
-		"attacker_id": attacker.id,
-		"team": attacker.team,
-		"ttl": ttl, "life": ttl,
-		"damage_mul": float(w.get("damage_mul", 1.0)),
-		"bias_capital": float(w.get("bias_capital", 1.0)),
-		"bias_fighter": float(w.get("bias_fighter", 1.0)),
-		"homing_turn": turn_rate,
-		"variant_id": String(w.get("variant_id", "")),
-		# Render look only (which sprite / muzzle flash) — the sim never reads
-		# it and compute_state_hash does not fold it.
-		"faction": attacker.faction,
-		"hp": _hp_local(attacker, muzzle),
-	}
-	_projectiles.append(proj)
-	return proj
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
+func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit, kind: String, speed: float, ttl: float) -> Dictionary:
+	return Projectiles.spawn_projectile(self, attacker, w, target, kind, speed, ttl)
 
 
 # A bolt lives this many times its flight time to the aim point, so a shot the
@@ -7850,12 +7808,9 @@ const BOLT_OVERFLY: float = 1.25
 # mutated in place, never re-inserted, so the index is stable for the unit's
 # lifetime. Not Array.find: that compares Dictionaries by CONTENT and returns
 # the first content-equal twin.
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _hp_index(attacker: TUnit, w: Dictionary) -> int:
-	var ws: Array = attacker.weapons
-	for i: int in ws.size():
-		if is_same(ws[i], w):
-			return i
-	return -1
+	return Projectiles.hp_index(attacker, w)
 
 
 # Fire `w` as a bolt: an unguided travelling shot (projectile kind "bolt") that
@@ -7865,26 +7820,9 @@ func _hp_index(attacker: TUnit, w: Dictionary) -> int:
 # hit itself is decided when the bolt arrives (_bolt_step). A bolt is not a
 # missile or a torpedo: point defence, interceptors, homing and the inbound-
 # ordnance scans never see it.
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _spawn_bolt(attacker: TUnit, w: Dictionary, target: TUnit, speed: float) -> Dictionary:
-	var hp_index: int = _hp_index(attacker, w)
-	var base_key: int = SimRand.mix([_sim_tick, attacker.id, hp_index, target.id])
-	var dmg: float = _roll_damage(attacker, w, target,
-		SimRand.mix([base_key, _SALT_CANNON_DMG]))
-	if attacker.perk_ace_pilot and dmg > 0.001 \
-			and SimRand.chance(SimRand.mix([base_key, _SALT_ACE_CRIT]), Weapons.ACE_CRIT_CHANCE):
-		dmg *= Weapons.ACE_CRIT_BONUS
-	var evasion: float = target.defense
-	if attacker.traits != null:   # HOOK target_evasion
-		evasion = attacker.traits.target_evasion(self, attacker, w, target, evasion)
-	var muzzle := _hardpoint_world(attacker, w)
-	var lead := _lead_intercept(muzzle, speed, target.position, target.velocity)
-	var ttl: float = muzzle.distance_to(lead) / speed * BOLT_OVERFLY + SIM_DT * 2.0
-	var p: Dictionary = _spawn_projectile(attacker, w, target, "bolt", speed, ttl)
-	p["dmg"] = dmg
-	p["hit_chance"] = clampf(
-		CANNON_HIT_BASE + attacker.cannon_hit_bonus - evasion * EVASION_SCALE,
-		CANNON_HIT_MIN, CANNON_HIT_MAX)
-	return p
+	return Projectiles.spawn_bolt(self, attacker, w, target, speed)
 
 
 # One sim step of a bolt that flew from `from` to `to`. Returns true when the
@@ -7892,238 +7830,44 @@ func _spawn_bolt(attacker: TUnit, w: Dictionary, target: TUnit, speed: float) ->
 # jinked it (the cannon hit roll, made on arrival). A bolt whose target is no
 # longer where it was aimed flies on until its ttl runs out; it never hits
 # anything but its target.
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _bolt_step(p: Dictionary, from: Vector2, to: Vector2) -> bool:
-	var tid: int = int(p["target_id"])
-	if not (tid in _units):
-		return false
-	var tgt: TUnit = _units[tid]
-	if tgt.hull <= 0.0 or tgt.docked:
-		return false
-	var hit_r: float = _torpedo_hit_radius(tgt)
-	var near: Vector2 = Geometry2D.get_closest_point_to_segment(tgt.position, from, to)
-	if near.distance_squared_to(tgt.position) > hit_r * hit_r:
-		return false
-	var hit_key: int = SimRand.mix([_sim_tick, int(p["pid"]), tgt.id, _SALT_PROJ_EVADE])
-	if not SimRand.chance(hit_key, float(p["hit_chance"])):
-		return true
-	var dmg: float = float(p["dmg"])
-	if dmg > 0.001:
-		var attacker: TUnit = _units.get(int(p["attacker_id"]))
-		if attacker == null:
-			# The shooter died while the bolt was in flight: a stand-in takes
-			# the kill credit. The damage was rolled at the muzzle.
-			attacker = TUnit.new()
-			attacker.team = int(p["team"])
-		_apply_damage(attacker, tgt, dmg)
-	return true
+	return Projectiles.bolt_step(self, p, from, to)
 
 
 # Closed-form intercept: where to aim a constant-speed projectile so it reaches
 # a target moving at constant velocity. Returns the predicted impact point, or
 # the target's current position if no real positive intercept exists (e.g. the
 # target is faster than the projectile and running away).
-func _lead_intercept(start: Vector2, proj_speed: float,
-		t_pos: Vector2, t_vel: Vector2) -> Vector2:
-	var to_t := t_pos - start
-	var a := t_vel.length_squared() - proj_speed * proj_speed
-	var b := 2.0 * to_t.dot(t_vel)
-	var c := to_t.length_squared()
-	var t_intercept := -1.0
-	if absf(a) < 0.0001:
-		if absf(b) > 0.0001:
-			t_intercept = -c / b
-	else:
-		var disc := b * b - 4.0 * a * c
-		if disc >= 0.0:
-			var sq := sqrt(disc)
-			var t1 := (-b - sq) / (2.0 * a)
-			var t2 := (-b + sq) / (2.0 * a)
-			if t1 > 0.0 and (t2 <= 0.0 or t1 < t2):
-				t_intercept = t1
-			elif t2 > 0.0:
-				t_intercept = t2
-	if t_intercept <= 0.0:
-		return t_pos
-	return t_pos + t_vel * t_intercept
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
+func _lead_intercept(start: Vector2, proj_speed: float, t_pos: Vector2, t_vel: Vector2) -> Vector2:
+	return Projectiles.lead_intercept(start, proj_speed, t_pos, t_vel)
 
 
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _advance_projectiles(delta: float) -> void:
-	if _projectiles.is_empty():
-		return
-	# Player Carrier PD curtain — every active bubble rolls a per-tick
-	# intercept against any enemy missile/torpedo inside its radius. Resolved
-	# before homing/impact so an intercepted projectile costs no more cycles.
-	# Every carrier with a live bubble protects its own hull (Agent #5) — in
-	# multiplayer each player has their own one-per-match charge. Single-player
-	# collapses to the one carrier, unchanged.
-	var pd_carriers: Array = []
-	for pdc: TUnit in _units.values():
-		if pdc.is_carrier and pdc.hull > 0.0 and pdc.pd_bubble_until > _mission_time:
-			pd_carriers.append(pdc)
-	# Reverse-iterate so `remove_at(i)` doesn't disturb the indices of
-	# unprocessed projectiles. Avoids the per-frame `var alive = []` + N
-	# appends + reassignment that the previous pass paid every frame
-	# (hundreds of in-flight rounds → measurable allocation churn).
-	var i: int = _projectiles.size() - 1
-	while i >= 0:
-		var p: Dictionary = _projectiles[i]
-		p["ttl"] = float(p["ttl"]) - delta
-		if p["ttl"] <= 0.0:
-			_projectiles.remove_at(i)
-			i -= 1
-			continue
-		# PD intercept roll. A bubble only engages ordnance fired by the OTHER
-		# side (Agent #5 — in PvP "enemy" is relative to the carrier being
-		# protected, not a hard-coded team 1). Carriers are walked in id order so
-		# overlapping bubbles resolve identically on every client.
-		var pd_killed := false
-		if not pd_carriers.is_empty():
-			var pkind := String(p.get("kind", ""))
-			if pkind == "missile" or pkind == "torpedo":
-				var ppos: Vector2 = p["pos"]
-				var pteam_p: int = int(p.get("team", 0))
-				for pdc: TUnit in pd_carriers:
-					if pdc.team == pteam_p:
-						continue
-					if ppos.distance_squared_to(pdc.position) \
-							> PD_BUBBLE_RADIUS * PD_BUBBLE_RADIUS:
-						continue
-					# Deterministic per-tick intercept roll (Agent #3). Key on the
-					# sim tick + projectile id so the compounding per-tick rolls stay
-					# reproducible across lockstep peers.
-					var pd_key: int = SimRand.mix([
-						_sim_tick, int(p.get("pid", 0)), pdc.id, _SALT_PD_INTERCEPT])
-					var pd_pct: float = PD_BUBBLE_INTERCEPT_PCT
-					if pdc.traits != null:   # HOOK pd_intercept_chance
-						pd_pct = pdc.traits.pd_intercept_chance(self, pdc, p, pd_pct)
-					if SimRand.chance(pd_key, pd_pct):
-						pd_killed = true
-						break
-		if pd_killed:
-			_projectiles.remove_at(i)
-			i -= 1
-			continue
-		var pos: Vector2 = p["pos"]
-		var vel: Vector2 = p["vel"]
-		var speed: float = float(p["speed"])
-		# Missiles and torpedoes both home toward a live target (torpedoes
-		# turn slowly — TORPEDO_TURN × variant mul). Cloaked Stealth Fighters
-		# break the lock; the projectile flies straight from then on.
-		var p_kind := String(p["kind"])
-		var turn_rate: float = float(p.get("homing_turn", 0.0))
-		if turn_rate > 0.0 and (p_kind == "missile" or p_kind == "torpedo"):
-			var tid: int = int(p["target_id"])
-			if tid in _units:
-				var t: TUnit = _units[tid]
-				if t.hull > 0.0 and not t.docked and not _missile_lock_broken(t):
-					# Lead-correcting homing — chase the predicted impact point,
-					# not the current position, so the curve stays tight and
-					# wide shots converge instead of trailing.
-					var aim_pt := _lead_intercept(pos, speed, t.position, t.velocity)
-					var desired := (aim_pt - pos).normalized() * speed
-					var cur_a := vel.angle()
-					var des_a := desired.angle()
-					var d_a := wrapf(des_a - cur_a, -PI, PI)
-					var max_step: float = turn_rate * delta
-					var step: float = clampf(d_a, -max_step, max_step)
-					vel = vel.rotated(step)
-		pos += vel * delta
-		p["pos"] = pos
-		p["vel"] = vel
-		if p_kind == "bolt":
-			# Unguided bolt: its own swept arrival test and hit roll.
-			if _bolt_step(p, pos - vel * delta, pos):
-				_projectiles.remove_at(i)
-			i -= 1
-			continue
-		# Impact check
-		var tid2: int = int(p["target_id"])
-		if tid2 in _units:
-			var tgt: TUnit = _units[tid2]
-			var hit_r: float
-			if String(p["kind"]) == "missile":
-				hit_r = Weapons.MISSILE_HIT_R
-			else:
-				# Torpedoes' effective hit radius scales with the target's
-				# physical size — capitals are easy targets, small craft aren't.
-				hit_r = _torpedo_hit_radius(tgt)
-			if tgt.hull > 0.0 and not tgt.docked and not _missile_lock_broken(tgt) \
-					and pos.distance_to(tgt.position) <= hit_r:
-				# Evasion roll — defense subtracts from the impact chance.
-				# Small / agile craft (high defense) often jink the warhead;
-				# capitals (low defense) almost never dodge. Failed roll
-				# consumes the projectile harmlessly. Deterministic (Agent #3):
-				# keyed on the sim tick + projectile id + target id.
-				var evade_key: int = SimRand.mix([
-					_sim_tick, int(p.get("pid", 0)), tgt.id, _SALT_PROJ_EVADE])
-				if SimRand.chance(evade_key, tgt.defense * EVASION_SCALE):
-					_projectiles.remove_at(i)
-					i -= 1
-					continue
-				# Impact-tier explosion — fires on landing regardless of damage
-				# (VETERAN_CREW absorb still spawns the burst; the *impact*
-				# happened, the *damage* didn't). Missiles get a compact pop;
-				# torpedoes get a punchier burst with light debris.
-				_spawn_impact_explosion(pos, String(p["kind"]))
-				_apply_projectile_impact(p, tgt)
-				_projectiles.remove_at(i)
-				i -= 1
-				continue
-		i -= 1
-
-	# Rebuild the inbound projectile bucket caches. PD/Surge/Flak/Split-S
-	# saturation scans now query the 3×3 ring around their position instead of
-	# walking the full _projectiles list per call. Both team buckets built in
-	# one pass — enemy reactive passives (Split-S on enemy fighters) scan the
-	# friendly bucket symmetrically.
-	_enemy_proj_bucket.clear()
-	_friendly_proj_bucket.clear()
-	for proj: Dictionary in _projectiles:
-		var pteam: int = int(proj.get("team", -1))
-		if pteam != 0 and pteam != 1:
-			continue
-		var k: String = String(proj.get("kind", ""))
-		if k != "missile" and k != "torpedo":
-			continue
-		var pp: Vector2 = proj["pos"]
-		var key := Vector2i(
-			floori(pp.x / float(_GRID_BUCKET)),
-			floori(pp.y / float(_GRID_BUCKET))
-		)
-		var bucket: Dictionary = _enemy_proj_bucket if pteam == 1 else _friendly_proj_bucket
-		var arr: Array = bucket.get(key, [])
-		arr.append(proj)
-		bucket[key] = arr
+	Projectiles.advance_projectiles(self, delta)
 
 
 # Walk the bucket ring around `from` for inbound enemy missiles+torpedoes.
 # Returns an Array of projectile dicts to scan. `radius` sets the ring size in
 # world pixels — the caller still does the precise per-projectile distance check.
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _enemy_projectiles_near(from: Vector2, radius: float) -> Array:
-	return _projectiles_near_bucket(_enemy_proj_bucket, from, radius)
+	return Projectiles.enemy_projectiles_near(self, from, radius)
 
 
 # Symmetric helper: returns inbound projectiles targeting the observer team
 # (opposite-team missiles/torpedoes). Use this in reactive triggers that may
 # run on either team — e.g. Split-S on enemy fighters.
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _inbound_projectiles_near(observer_team: int, from: Vector2, radius: float) -> Array:
-	var bucket: Dictionary = _enemy_proj_bucket if observer_team == 0 else _friendly_proj_bucket
-	return _projectiles_near_bucket(bucket, from, radius)
+	return Projectiles.inbound_projectiles_near(self, observer_team, from, radius)
 
 
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _projectiles_near_bucket(bucket: Dictionary, from: Vector2, radius: float) -> Array:
-	var out: Array = []
-	if bucket.is_empty():
-		return out
-	var ring := int(ceil(radius / float(_GRID_BUCKET))) + 1
-	var cx := floori(from.x / float(_GRID_BUCKET))
-	var cy := floori(from.y / float(_GRID_BUCKET))
-	for dy in range(-ring, ring + 1):
-		for dx in range(-ring, ring + 1):
-			var arr: Array = bucket.get(Vector2i(cx + dx, cy + dy), [])
-			for p: Dictionary in arr:
-				out.append(p)
-	return out
+	return Projectiles.projectiles_near_bucket(self, bucket, from, radius)
 
 
 # Sole-survivor predicate: true if `wing` is the only living craft of its
@@ -8202,58 +7946,20 @@ func _torpedo_hit_radius(tgt: TUnit) -> float:
 	return 14.0
 
 
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _apply_projectile_impact(p: Dictionary, defender: TUnit) -> void:
-	# Deterministic damage-roll key (Agent #3) — projectile id + target id keyed
-	# on the impact tick, so the impact damage matches across lockstep peers.
-	var dmg_key: int = SimRand.mix([
-		_sim_tick, int(p.get("pid", 0)), defender.id, _SALT_PROJ_DMG])
-	var attacker_id: int = int(p["attacker_id"])
-	if not (attacker_id in _units):
-		# Attacker died mid-flight — still resolve, but skill_mult will be 1.0
-		var fake := TUnit.new()
-		fake.attack_power = 1.0
-		fake.team = int(p["team"])
-		_apply_damage(fake, defender, _roll_damage_synthetic(p, defender, dmg_key),
-			String(p["kind"]))
-		return
-	var attacker: TUnit = _units[attacker_id]
-	# Synthesize a weapon dict for the bias/dmul lookup
-	var fake_w := {
-		"damage_mul": float(p["damage_mul"]),
-		"bias_capital": float(p["bias_capital"]),
-		"bias_fighter": float(p["bias_fighter"]),
-		"kind": String(p["kind"]),
-	}
-	var dmg := _roll_damage(attacker, fake_w, defender, dmg_key)
-	if dmg > 0.001:
-		_apply_damage(attacker, defender, dmg, String(p["kind"]))
+	Projectiles.apply_projectile_impact(self, p, defender)
 
 
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _roll_damage_synthetic(p: Dictionary, defender: TUnit, roll_key: int) -> float:
-	# Fallback when the attacker no longer exists. Use stored multipliers
-	# against a baseline 1.0 attack_power so something still gets applied.
-	var dmul: float = float(p["damage_mul"])
-	var bias: float = 1.0
-	var capital_target := defender.is_carrier or defender.is_station \
-		or defender.unit_type in [
-			"carrier", "support_carrier", "cruiser", "destroyer", "frigate"
-		]
-	if capital_target:
-		bias = float(p["bias_capital"])
-	elif defender.is_wing:
-		bias = float(p["bias_fighter"])
-	# Deterministic roll (Agent #3) — same projectile-keyed stream as the live path.
-	var att_roll: float = SimRand.randf_key(roll_key) * 1.0 * dmul * bias
-	return att_roll * DAMAGE_SCALE
+	return Projectiles.roll_damage_synthetic(self, p, defender, roll_key)
 
 
 # World-space hardpoint position for tracer/projectile spawn.
+# DEFINED in scripts/sim/Projectiles.gd (RefactorPlan Phase 4 step 12a).
 func _hardpoint_world(unit: TUnit, w: Dictionary) -> Vector2:
-	var fwd  := Vector2(cos(unit.facing), sin(unit.facing))
-	var perp := Vector2(-sin(unit.facing), cos(unit.facing))
-	var hx: float = float(w.get("hp_x", 0.0))
-	var hy: float = float(w.get("hp_y", 0.0))
-	return _svg_pt(unit.position, fwd, perp, hx, hy)
+	return Projectiles.hardpoint_world(self, unit, w)
 
 
 # Returns the role overlay for a variant_id, or {} for stock / unmapped.
