@@ -45,6 +45,8 @@ extends RefCounted
 # ---------------------------------------------------------------------------
 
 const Pal = preload("res://scripts/render/TacticalPalette.gd")
+const TUnit = preload("res://scripts/sim/TUnit.gd")
+const WingData = preload("res://scripts/data/WingData.gd")
 
 
 # ---------------------------------------------------------------------------
@@ -110,8 +112,22 @@ static func draw_perf_hud(canvas: CanvasItem, font: Font, mean_us: Callable,
 const ROSETTE_R_OUT := 92.0
 const ROSETTE_R_IN  := 32.0
 const ROSETTE_SLICES := 6
-const ROSETTE_LABELS := ["ESCORT", "ATTACK", "STRIKE",
+# One definition, two readers. TacticalView used to carry a byte-identical
+# ORDER_LABELS for the wing panel and the inspect tooltip while the rosette
+# carried this copy; they are the same six WingOrder labels (WAYPOINT, the
+# seventh enum value, is deliberately unlabelled in both). Merged when the
+# tooltip moved here. The view reads TacticalHud.ORDER_LABELS for the wing
+# panel it still owns.
+const ORDER_LABELS := ["ESCORT", "ATTACK", "STRIKE",
 	"PATROL", "RECALL", "RECON"]
+const ROSETTE_LABELS := ORDER_LABELS
+
+# TacticalView.WingOrder.WAYPOINT, the one order with no label. This module
+# cannot preload TacticalView to name the enum — the view preloads THIS file,
+# so the dependency only runs one way. The index is pinned against the real
+# enum by TestStaticDraw._test_rosette_geometry, which is what keeps a new
+# order inserted mid-enum from silently relabelling every slice.
+const ORDER_WAYPOINT: int = 6
 
 
 static func rosette_slice_angle(i: int) -> float:
@@ -414,3 +430,153 @@ static func draw_net_status(canvas: CanvasItem, font: Font, y: float,
 	canvas.draw_string(font, Vector2(MP_PANEL_X + 8, y + 14), msg,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
 
+
+
+# ---------------------------------------------------------------------------
+# Inspect tooltip
+# ---------------------------------------------------------------------------
+#
+# No hit rects — hovering is handled by the view, which decides WHICH unit to
+# inspect and then hands the resolved facts here. Six view calls became
+# parameters rather than being reached for: `_side_color`, `_hull_label`,
+# `_is_friendly_view`, `_wing_data_for`, `_wing_is_dry` and `_mission_time`.
+#
+# `_wing_data_for` in particular stays on the view ON PURPOSE. It is one of
+# four draw panels that reach it, and it is careful to use
+# `GameManager.player_or_null` rather than `player()`, whose lazy insert would
+# add a registry entry from a draw pass — on the drawing client only, since a
+# hidden instance never draws, and the registry's insertion order feeds
+# carrier spawn order and so unit ids. Keeping the call view-side keeps that
+# hazard where TestMultiplayerSim's draw-path guard has always watched it.
+
+static func draw_inspect_tooltip(canvas: CanvasItem, unit: TUnit, font: Font,
+		accent: Color, type_label: String, friendly: bool, wd: WingData,
+		is_dry: bool, mission_time: float, screen_pos: Vector2,
+		trait_lines: Array) -> void:
+	var tx  := clampf(screen_pos.x + 14.0, 4.0, 1180.0)
+	var ty  := clampf(screen_pos.y - 54.0, 4.0, 660.0)
+
+	var type_lbl: String = type_label
+	var hull_pct := int(unit.hull * 100.0)
+	var role_lbl: String
+	match unit.unit_type:
+		"carrier":         role_lbl = "CARRIER  — heavy, slow, high hull"
+		"support_carrier": role_lbl = "SUPPORT CARRIER — mid-tier hangar boss"
+		"cruiser":         role_lbl = "CRUISER  — long range, heavy guns"
+		"destroyer":       role_lbl = "DESTROYER — anti-fighter, flak"
+		"frigate":         role_lbl = "FRIGATE  — fast, stealth capable"
+		_:                 role_lbl = type_lbl
+
+	var lines: Array = [
+		"[ %s ]" % type_lbl,
+		"HULL   %d%%" % hull_pct,
+		"ATK    %.2f  DEF %.2f" % [unit.attack_power, unit.defense],
+		"RANGE  %.0f" % unit.attack_range,
+		role_lbl,
+	]
+	# HOOK inspect_lines (render only), under HULL. The hook takes the VIEW, so
+	# TacticalView calls it and hands the result in; the insertion position is
+	# still owned here.
+	if not trait_lines.is_empty():
+		for k in trait_lines.size():
+			lines.insert(2 + k, trait_lines[k])
+
+	# Friendly-specific fields
+	if friendly and unit.is_wing:
+		var order_lbl: String = "WAYPOINT" if unit.order == ORDER_WAYPOINT \
+			else (ORDER_LABELS[unit.order] if unit.order < ORDER_LABELS.size() else "?")
+		lines.append("ORDER  %s" % order_lbl)
+		lines.append("KILLS  %d" % unit.kills)
+		if wd != null:
+			lines.append("CRAFT  %d/%d" % [wd.craft_count, wd.max_craft])
+			if wd.pilot:
+				lines.append("PILOT  '%s' Sk%d" % [wd.pilot.callsign, wd.pilot.skill_level])
+		if unit.max_missiles > 0:
+			lines.append("MSL    %d/%d" % [unit.missiles, unit.max_missiles])
+		if unit.max_torpedoes > 0:
+			lines.append("TORP   %d/%d" % [unit.torpedoes, unit.max_torpedoes])
+		if unit.max_ammo > 0:
+			lines.append("AMMO   %d/%d" % [unit.ammo, unit.max_ammo])
+		if is_dry:
+			lines.append("WINCHESTER — RTB")
+		# Signature ability state — abilities now fire from passive AI triggers,
+		# so the readout is informational (charge counters + ACTIVE state).
+		if unit.unit_type == "SCOUT":
+			lines.append("PING   %d" % unit.ping_charges)
+		if unit.unit_type == "HEAVY_FIGHTER":
+			if unit.speed_mul > 1.0:
+				lines.append("DIVE   ACTIVE")
+			else:
+				lines.append("DIVE   %d" % unit.dive_charges)
+		if unit.unit_type == "BOMBER":
+			lines.append("SALVO  %d" % unit.salvo_charges)
+		if unit.unit_type == "GUNSHIP":
+			lines.append("FLAK   %d" % unit.flak_charges)
+		if unit.unit_type == "RECON":
+			if unit.cloak_until > mission_time:
+				lines.append("CLOAK  ACTIVE")
+			else:
+				lines.append("CLOAK  %d" % unit.cloak_charges)
+		if unit.unit_type == "FRIGATE":
+			if unit.surge_until > mission_time:
+				lines.append("SURGE  ACTIVE")
+			else:
+				lines.append("SURGE  %d" % unit.surge_charges)
+		if unit.unit_type == "DESTROYER":
+			lines.append("SALVO  %d" % unit.salvo_charges)
+		if unit.unit_type == "CRUISER":
+			if unit.siege_until > mission_time:
+				lines.append("SIEGE  ACTIVE")
+			else:
+				lines.append("SIEGE  %d" % unit.siege_charges)
+		# Per-wing stance toggles (added by AI-passive rework). Stance flags
+		# default to ON — agents register their flags via TUnit.stance dict.
+		for stance_key: String in unit.stance.keys():
+			var on: bool = bool(unit.stance.get(stance_key, true))
+			lines.append("%s  %s" % [stance_key, "ON" if on else "OFF"])
+
+	# Enemy-specific flags
+	if unit.is_stealth:
+		lines.append("STEALTH CAPABLE")
+	if unit.is_primary_target:
+		lines.append("PRIMARY TARGET")
+	# LOGISTIC_STRIKE transport variant tag (debug / convoy intel).
+	if unit.unit_type == "transport" and unit.variant != "":
+		lines.append("VARIANT %s" % unit.variant)
+
+	var pad  := 6.0
+	var lh   := 14.0
+	var bw   := 178.0
+	var bh   := pad * 2.0 + lines.size() * lh
+	var bx := clampf(tx, 4.0, 1280.0 - bw - 4.0)
+	var by := clampf(ty, 4.0, 720.0 - bh - 4.0)
+
+	canvas.draw_rect(Rect2(bx, by, bw, bh), Color(Pal.C_PANEL.r, Pal.C_PANEL.g, Pal.C_PANEL.b, 0.94))
+	canvas.draw_rect(Rect2(bx, by, bw, bh), accent, false, 1.0)
+	# Accent rule under the type header (board 2).
+	var rule_y := by + lh + pad * 1.5
+	canvas.draw_line(Vector2(bx, rule_y), Vector2(bx + bw, rule_y), accent, 1.0)
+
+	for i in lines.size():
+		var line: String = lines[i]
+		if i == 0:
+			canvas.draw_string(font, Vector2(bx + pad, by + pad + lh - 2.0),
+				line, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, accent)
+			continue
+		# Aligned key/value columns: split a "KEY   VALUE" line on the first run
+		# of >=2 spaces so the value right-aligns to the panel edge.
+		var ly := by + pad + lh * (i + 1) - 2.0
+		var sp_idx := line.find("  ")
+		if sp_idx > 0:
+			var key := line.substr(0, sp_idx).strip_edges(false, true)
+			var val := line.substr(sp_idx).strip_edges(true, false)
+			canvas.draw_string(font, Vector2(bx + pad, ly), key,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Pal.C_DIM)
+			var vw := font.get_string_size(val, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			canvas.draw_string(font, Vector2(bx + bw - pad - vw, ly), val,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Pal.C_TEXT)
+		else:
+			canvas.draw_string(font, Vector2(bx + pad, ly), line,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Pal.C_TEXT)
+
+	canvas.draw_circle(screen_pos, 3.5, accent)

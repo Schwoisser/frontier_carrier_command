@@ -83,6 +83,8 @@ const StarfieldVisuals = preload("res://scripts/render/StarfieldVisuals.gd")
 const MinimapVisuals = preload("res://scripts/render/MinimapVisuals.gd")
 const TacticalHud = preload("res://scripts/ui/TacticalHud.gd")
 const TUnitScript = preload("res://scripts/sim/TUnit.gd")
+const TVScript = preload("res://scripts/ui/TacticalView.gd")
+const WingDataScript = preload("res://scripts/data/WingData.gd")
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 # Reached for its constants only (the class-constant map), never mounted.
 const TacticalViewScript = preload("res://scripts/ui/TacticalView.gd")
@@ -658,6 +660,40 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 	for gi: int in range(TacticalHud.ROSETTE_SLICES):
 		TacticalHud.rosette_glyph(c, Vector2(200 + gi * 30, 500), gi)
 
+	# Inspect tooltip. Two shapes matter: a friendly WING (the long branch —
+	# order, kills, craft/pilot from the WingData, ordnance rows, ability
+	# timers) and a bare enemy capital (the short branch, no WingData). The
+	# timers are driven past `mission_time` so the cloak/surge/siege arms run.
+	var tip := TUnitScript.new()
+	tip.id = 900
+	tip.is_wing = true
+	tip.unit_type = "FIGHTER"
+	tip.hull = 0.62
+	tip.order = 1
+	tip.kills = 3
+	tip.max_missiles = 4
+	tip.missiles = 2
+	tip.cloak_until = 99.0
+	tip.surge_until = 99.0
+	tip.siege_until = 99.0
+	var tip_wd := WingDataScript.new()
+	c.mark("TacticalHud.draw_inspect_tooltip")
+	TacticalHud.draw_inspect_tooltip(c, tip, font, Color(0.2, 0.9, 0.45), "FTR",
+		true, tip_wd, false, 1.0, Vector2(400, 300), [])
+	if full:
+		# Enemy capital: not friendly, no WingData, dry, and a trait hook that
+		# contributed lines. Clamped to a corner so the edge clamps run.
+		var tip2 := TUnitScript.new()
+		tip2.id = 901
+		tip2.unit_type = "cruiser"
+		tip2.hull = 0.18
+		TacticalHud.draw_inspect_tooltip(c, tip2, font, Color(0.9, 0.22, 0.22),
+			"CRU", false, null, true, 1.0, Vector2(-50, 700), ["ZEAL  3"])
+		# WAYPOINT order — the one index ORDER_LABELS deliberately omits.
+		tip.order = TacticalHud.ORDER_WAYPOINT
+		TacticalHud.draw_inspect_tooltip(c, tip, font, Color(0.2, 0.9, 0.45),
+			"FTR", true, tip_wd, true, 200.0, Vector2(400, 300), [])
+
 	# MP roster panel. NetManager is idle in tests, so `roster` is supplied
 	# directly — the panel reads NetManager only for the mode label and the
 	# per-entry faction tag, both of which tolerate an inactive transport.
@@ -891,6 +927,17 @@ func _test_rosette_geometry() -> void:
 		int(obs.get("rosette_miss_in", 0)), -1)
 	eq("a click outside the rosette rim selects no slice",
 		int(obs.get("rosette_miss_out", 0)), -1)
+
+	# TacticalHud cannot preload TacticalView to name WingOrder (the view
+	# preloads the module, not the reverse), so it hard-codes the WAYPOINT
+	# index. Pin it against the real enum: inserting an order mid-enum would
+	# otherwise relabel every entry in the tooltip and the rosette silently.
+	var tv_sc: Script = TVScript
+	var wo: Dictionary = tv_sc.get_script_constant_map().get("WingOrder", {})
+	eq("TacticalHud.ORDER_WAYPOINT tracks TacticalView.WingOrder.WAYPOINT",
+		TacticalHud.ORDER_WAYPOINT, int(wo.get("WAYPOINT", -1)))
+	eq("ORDER_LABELS covers every order except WAYPOINT",
+		TacticalHud.ORDER_LABELS.size(), int(wo.get("WAYPOINT", -1)))
 
 
 func _test_ship_sprite_path() -> void:

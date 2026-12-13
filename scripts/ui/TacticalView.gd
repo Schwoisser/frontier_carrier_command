@@ -392,7 +392,8 @@ const PD_BUBBLE_INTERCEPT_PCT    := 0.6
 # Wing orders
 # ---------------------------------------------------------------------------
 enum WingOrder { ESCORT, ATTACK, STRIKE, PATROL, RECALL, RECON, WAYPOINT }
-const ORDER_LABELS := ["ESCORT", "ATTACK", "STRIKE", "PATROL", "RECALL", "RECON"]
+# ORDER_LABELS MOVED to scripts/ui/TacticalHud.gd, where it is now the single
+# definition shared with the rosette (which carried a byte-identical copy).
 
 # ---------------------------------------------------------------------------
 # State
@@ -2929,7 +2930,7 @@ func _draw_wing_panel(su: TUnit, font: Font) -> void:
 		# BUTTON-STATE recipe — current order = active (C_PANEL_HI + stripe +
 		# 1.5px border). Label colour: accent when current/hover, C_TEXT when idle.
 		# (The helper draws the label once in the passed tint — no re-stamp.)
-		var lbl: String = ORDER_LABELS[i]
+		var lbl: String = TacticalHud.ORDER_LABELS[i]
 		var lcol: Color = C_ACCENT if (is_current or is_hover) else C_TEXT
 		_draw_button_state(font, br, lbl, is_hover, is_current, 11, lcol)
 		# Keyboard shortcut hint, top-right.
@@ -8465,135 +8466,17 @@ func _draw_federation_ship(unit_type: String, carrier_class: int, pos: Vector2,
 # HUD helpers
 # ---------------------------------------------------------------------------
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _draw_inspect_tooltip(unit: TUnit, font: Font) -> void:
-	var sp  := w2s(unit.position)
-	var tx  := clampf(sp.x + 14.0, 4.0, 1180.0)
-	var ty  := clampf(sp.y - 54.0, 4.0, 660.0)
-	var accent: Color = _side_color(unit)
-
-	var type_lbl: String = _hull_label(unit)
-	var hull_pct := int(unit.hull * 100.0)
-	var role_lbl: String
-	match unit.unit_type:
-		"carrier":         role_lbl = "CARRIER  — heavy, slow, high hull"
-		"support_carrier": role_lbl = "SUPPORT CARRIER — mid-tier hangar boss"
-		"cruiser":         role_lbl = "CRUISER  — long range, heavy guns"
-		"destroyer":       role_lbl = "DESTROYER — anti-fighter, flak"
-		"frigate":         role_lbl = "FRIGATE  — fast, stealth capable"
-		_:                 role_lbl = type_lbl
-
-	var lines: Array = [
-		"[ %s ]" % type_lbl,
-		"HULL   %d%%" % hull_pct,
-		"ATK    %.2f  DEF %.2f" % [unit.attack_power, unit.defense],
-		"RANGE  %.0f" % unit.attack_range,
-		role_lbl,
-	]
-	if unit.traits != null:   # HOOK inspect_lines (render only), under HULL
-		var trait_lines: Array = unit.traits.inspect_lines(self, unit)
-		for k in trait_lines.size():
-			lines.insert(2 + k, trait_lines[k])
-
-	# Friendly-specific fields
-	if _is_friendly_view(unit) and unit.is_wing:
-		var order_lbl: String = "WAYPOINT" if unit.order == WingOrder.WAYPOINT \
-			else (ORDER_LABELS[unit.order] if unit.order < ORDER_LABELS.size() else "?")
-		lines.append("ORDER  %s" % order_lbl)
-		lines.append("KILLS  %d" % unit.kills)
-		var wd: WingData = _wing_data_for(unit)
-		if wd != null:
-			lines.append("CRAFT  %d/%d" % [wd.craft_count, wd.max_craft])
-			if wd.pilot:
-				lines.append("PILOT  '%s' Sk%d" % [wd.pilot.callsign, wd.pilot.skill_level])
-		if unit.max_missiles > 0:
-			lines.append("MSL    %d/%d" % [unit.missiles, unit.max_missiles])
-		if unit.max_torpedoes > 0:
-			lines.append("TORP   %d/%d" % [unit.torpedoes, unit.max_torpedoes])
-		if unit.max_ammo > 0:
-			lines.append("AMMO   %d/%d" % [unit.ammo, unit.max_ammo])
-		if _wing_is_dry(unit):
-			lines.append("WINCHESTER — RTB")
-		# Signature ability state — abilities now fire from passive AI triggers,
-		# so the readout is informational (charge counters + ACTIVE state).
-		if unit.unit_type == "SCOUT":
-			lines.append("PING   %d" % unit.ping_charges)
-		if unit.unit_type == "HEAVY_FIGHTER":
-			if unit.speed_mul > 1.0:
-				lines.append("DIVE   ACTIVE")
-			else:
-				lines.append("DIVE   %d" % unit.dive_charges)
-		if unit.unit_type == "BOMBER":
-			lines.append("SALVO  %d" % unit.salvo_charges)
-		if unit.unit_type == "GUNSHIP":
-			lines.append("FLAK   %d" % unit.flak_charges)
-		if unit.unit_type == "RECON":
-			if unit.cloak_until > _mission_time:
-				lines.append("CLOAK  ACTIVE")
-			else:
-				lines.append("CLOAK  %d" % unit.cloak_charges)
-		if unit.unit_type == "FRIGATE":
-			if unit.surge_until > _mission_time:
-				lines.append("SURGE  ACTIVE")
-			else:
-				lines.append("SURGE  %d" % unit.surge_charges)
-		if unit.unit_type == "DESTROYER":
-			lines.append("SALVO  %d" % unit.salvo_charges)
-		if unit.unit_type == "CRUISER":
-			if unit.siege_until > _mission_time:
-				lines.append("SIEGE  ACTIVE")
-			else:
-				lines.append("SIEGE  %d" % unit.siege_charges)
-		# Per-wing stance toggles (added by AI-passive rework). Stance flags
-		# default to ON — agents register their flags via TUnit.stance dict.
-		for stance_key: String in unit.stance.keys():
-			var on: bool = bool(unit.stance.get(stance_key, true))
-			lines.append("%s  %s" % [stance_key, "ON" if on else "OFF"])
-
-	# Enemy-specific flags
-	if unit.is_stealth:
-		lines.append("STEALTH CAPABLE")
-	if unit.is_primary_target:
-		lines.append("PRIMARY TARGET")
-	# LOGISTIC_STRIKE transport variant tag (debug / convoy intel).
-	if unit.unit_type == "transport" and unit.variant != "":
-		lines.append("VARIANT %s" % unit.variant)
-
-	var pad  := 6.0
-	var lh   := 14.0
-	var bw   := 178.0
-	var bh   := pad * 2.0 + lines.size() * lh
-	var bx := clampf(tx, 4.0, 1280.0 - bw - 4.0)
-	var by := clampf(ty, 4.0, 720.0 - bh - 4.0)
-
-	draw_rect(Rect2(bx, by, bw, bh), Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.94))
-	draw_rect(Rect2(bx, by, bw, bh), accent, false, 1.0)
-	# Accent rule under the type header (board 2).
-	var rule_y := by + lh + pad * 1.5
-	draw_line(Vector2(bx, rule_y), Vector2(bx + bw, rule_y), accent, 1.0)
-
-	for i in lines.size():
-		var line: String = lines[i]
-		if i == 0:
-			draw_string(font, Vector2(bx + pad, by + pad + lh - 2.0),
-				line, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, accent)
-			continue
-		# Aligned key/value columns: split a "KEY   VALUE" line on the first run
-		# of >=2 spaces so the value right-aligns to the panel edge.
-		var ly := by + pad + lh * (i + 1) - 2.0
-		var sp_idx := line.find("  ")
-		if sp_idx > 0:
-			var key := line.substr(0, sp_idx).strip_edges(false, true)
-			var val := line.substr(sp_idx).strip_edges(true, false)
-			draw_string(font, Vector2(bx + pad, ly), key,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_DIM)
-			var vw := font.get_string_size(val, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
-			draw_string(font, Vector2(bx + bw - pad - vw, ly), val,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-		else:
-			draw_string(font, Vector2(bx + pad, ly), line,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-
-	draw_circle(sp, 3.5, accent)
+	# _wing_data_for stays here: it is the player_or_null hop the draw-path
+	# guard watches, and three other panels share it.
+	# HOOK inspect_lines takes the view, so it is called HERE and the result
+	# handed in; the module owns only where the lines get inserted.
+	var trait_lines: Array = unit.traits.inspect_lines(self, unit) \
+		if unit.traits != null else []
+	TacticalHud.draw_inspect_tooltip(self, unit, font, _side_color(unit),
+		_hull_label(unit), _is_friendly_view(unit), _wing_data_for(unit),
+		_wing_is_dry(unit), _mission_time, w2s(unit.position), trait_lines)
 
 
 func _draw_hull_bar(x: float, y: float, w: float, h: float,
