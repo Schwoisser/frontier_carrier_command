@@ -396,3 +396,60 @@ Painted region backdrops are in (`specs/backgrounds.md`, `docs/rendering.md`
 - Player ATTACK ignores enemy-player capitals (case-sensitive type check); treat them like NPC capitals (decided 2026-12-08). Check `_wing_ready_to_launch` (team vs owner) for 2v2.
 - `docs/combat-units.md` does not yet describe the new bot standoff / wing targeting.
 - Perf leftovers: minimap redraw throttle not done; `_on_screen` hardcodes a 1280x720 viewport; PD carrier walk via `_carrier_ids` skipped (insertion-order tie-breaks).
+
+## Found by the step 15 / 16 test gates (2026-12-13)
+
+Pinned as observed in `tests/unit/TestMissionResolve.gd` and
+`tests/unit/TestTacticalHud.gd` (grep `SUSPECT`). Pinning them means the
+refactor preserves the behaviour rather than silently "fixing" it; each needs
+a deliberate decision.
+
+- **Enemy pings reveal RECON nodes.** `_pings` entries carry a `team` (set by
+  `WingCombat`), but `_update_scan_node_reveals` only distance-tests
+  `ping["pos"]` — so a **team-1** Scout's Active Ping surfaces RECON nodes for
+  team 0. Every other reveal trigger is team-gated. Likely a one-word fix, but
+  it changes RECON difficulty in PvP.
+- **Dangling `_primary_id` after the last escape.** `_logistic_transport_escape`
+  and `_intercept_frigate_escape` clear `is_primary_target`, then look for a
+  successor; with none eligible they leave `_primary_id` pointing at the id they
+  just erased from `_units`. Harmless today (neither mission reads it), but
+  `_resupply_transport_delivered` resets its twin `_escort_id` to `-1` in the
+  identical case — the three callbacks disagree with each other.
+- **`_resupply_transport_delivered` doesn't manage `is_primary_target`** at all,
+  unlike its logistic twin: it neither clears the flag on the departing hull nor
+  sets it on the new spearhead.
+- **Three cluster fields are reset by NEITHER teardown path:**
+  `_mission_engaged_time`, `_relieve_relief_reached`, `_intercept_forward_kills`.
+  They are zeroed only in `_load_sector`. Resolving a mission in place and
+  designating another in the SAME sector therefore inherits the previous
+  mission's contact latch and forward-kill tally — and `_finish` gates the
+  INTERCEPT tier-3 reinforcement bonus on `_intercept_forward_kills`.
+- **A destroyed carrier keeps a clickable hangar row.** `_draw_hangar_panel`
+  builds the carrier row from `_units[_carrier_id]` with no hull check, while
+  wing rows are filtered on `hull > 0.0`.
+- **Order buttons bypass leader resolution.** The handler submits
+  `set_order(_selected_id, i)` directly rather than via `_resolve_to_leader_peek`
+  as the rosette path does. Harmless for single-craft wings; inconsistent.
+
+## Refactor follow-ups (2026-12-13)
+
+- `_move_wing` (194 lines, the PLAYER wing steering loop) is still on
+  `TacticalView` — the player-side mirror of `EnemyAI.move_enemy_wing` and the
+  obvious next `WingCombat` candidate.
+- `TestMultiplayerSim._test_draw_paths_do_not_mutate_sim_state` scans the literal
+  path `res://scripts/ui/TacticalView.gd`. **The moment HUD code moves to
+  `TacticalHud.gd` that guard goes blind without going red** — it must learn the
+  new file in the SAME commit as the first peel.
+- `TestStaticDraw._discover_entry_points` only finds
+  `static func f(canvas: CanvasItem, …)`. Any new `TacticalHud` entry must use
+  that shape, or it gets no auto-coverage at all.
+- `RefactorPlan.md` step 15 prescribes a `_layout_hud()` split — **no such
+  function exists**; it is one to write, and it needs to be three
+  (`_layout_topbar`, `_layout_hangar_rows` returning the ordered roster,
+  `_layout_selection_panel`), because two rects are genuine draw side effects:
+  `_btn_insysjump`'s width is font-measured from a four-way state ladder, and
+  `_hangar_row_rects` rides a cursor advanced by the previous row.
+- `TacticalView._pct_col` is EXCLUSIVE (`> 0.6` / `> 0.3`); `UIChrome.pct_col` is
+  inclusive. Adopting the shared one changes the top bar at exactly 60 % and
+  30 % hull — a behaviour change that needs its own commit, never folded into a
+  move whose proof is byte-identity.
