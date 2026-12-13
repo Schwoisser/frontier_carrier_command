@@ -51,6 +51,7 @@ const InsysJump = preload("res://scripts/sim/InsysJump.gd")
 const TUnit = preload("res://scripts/sim/TUnit.gd")
 const Projectiles = preload("res://scripts/sim/Projectiles.gd")
 const CombatResolution = preload("res://scripts/sim/CombatResolution.gd")
+const TacticalHud = preload("res://scripts/ui/TacticalHud.gd")
 const EnemyAI = preload("res://scripts/sim/EnemyAI.gd")
 const Fog = preload("res://scripts/sim/Fog.gd")
 
@@ -1203,34 +1204,12 @@ func _perf_mean_us(phase: String) -> float:
 
 
 func _draw_perf_hud(font: Font) -> void:
-	# F3 overlay — fixed bottom-left, two compact lines. Live rolling means.
-	# Drawn last in _draw_hud so the overlay's own draw cost is excluded from
-	# the draw_hud measurement.
+	# F3 overlay — DEFINED in scripts/ui/TacticalHud.gd (Phase 4 step 15).
+	# The visibility gate stays here; the module is pure drawing.
 	if not _perf_hud_visible:
 		return
-	var compute_phases: Array = ["ai_friendly", "ai_enemy", "hazard", "weapons",
-		"projectiles", "fog", "dock_repair", "mission"]
-	var draw_phases: Array = ["draw_hazards", "draw_units", "draw_ghosts",
-		"draw_detect_arcs", "draw_trails", "draw_projectiles", "draw_effects",
-		"draw_hud", "draw_minimap"]
-	var line1 := "P "
-	for ph: String in compute_phases:
-		line1 += "%s %.1f " % [ph.substr(0, 4), _perf_mean_us(ph) / 1000.0]
-	var line2 := "D "
-	for ph: String in draw_phases:
-		var tag: String = ph.replace("draw_", "")
-		line2 += "%s %.1f " % [tag.substr(0, 4), _perf_mean_us(ph) / 1000.0]
-	var total_us: float = _perf_mean_us("process_total") + _perf_mean_us("draw_total")
-	var total_ms: float = total_us / 1000.0
-	var fps: float = (1000.0 / total_ms) if total_ms > 0.0 else 0.0
-	var line3 := "TOT %.2f ms (%.1f fps) units=%d proj=%d zoom=%.3f" \
-		% [total_ms, fps, _units.size(), _projectiles.size(), cam_zoom]
-	var bg_h: float = 44.0
-	var y0: float = 720.0 - bg_h - 6.0
-	draw_rect(Rect2(4, y0, 1100, bg_h), Color(0, 0, 0, 0.55))
-	draw_string(font, Vector2(8, y0 + 12),  line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-	draw_string(font, Vector2(8, y0 + 24),  line2, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-	draw_string(font, Vector2(8, y0 + 38),  line3, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
+	TacticalHud.draw_perf_hud(self, font, _perf_mean_us,
+		_units.size(), _projectiles.size(), cam_zoom)
 
 
 func _perf_dump() -> void:

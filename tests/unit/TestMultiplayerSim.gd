@@ -303,20 +303,44 @@ func _test_wing_leader_peek_does_not_promote() -> void:
 # GameManager.player() lazily inserts into a registry whose insertion order
 # decides carrier spawn order (and so unit ids); _wing_leader() promotes.
 func _test_draw_paths_do_not_mutate_sim_state() -> void:
-	var bodies: Dictionary = _func_bodies("res://scripts/ui/TacticalView.gd")
+	# EVERY file that holds draw code must be listed here. This guard used to
+	# scan TacticalView.gd alone; the Phase 4 step 15 HUD peel moves draw code
+	# into TacticalHud.gd, and a single-path scan would have kept PASSING over
+	# a shrinking root set — going blind without going red. Add the next HUD
+	# file here in the same commit that creates it.
+	const DRAW_SOURCES: Array = [
+		"res://scripts/ui/TacticalView.gd",
+		"res://scripts/ui/TacticalHud.gd",
+	]
+	var bodies: Dictionary = {}
+	for src_v: Variant in DRAW_SOURCES:
+		var src: String = String(src_v)
+		var part: Dictionary = _func_bodies(src)
+		ok("%s parsed" % src.get_file(), not part.is_empty())
+		for k_v: Variant in part:
+			bodies[String(k_v)] = part[k_v]
 	ok("TacticalView.gd parsed", bodies.size() > 100)
 	ok("the scanner found the draw entry points", bodies.has("_draw_world"))
+	ok("the peeled HUD module's entries are parsed",
+		bodies.has("draw_perf_hud"))
 
 	# TRANSITIVE closure, not a name filter. The first version of this test
 	# scanned only functions NAMED _draw*, and passed while _draw_hangar_panel
 	# reached a minting call one hop away through _wing_data_for. A helper
 	# called only from draw code is still a draw path.
+	# Roots: private `_draw*` on the view AND public `draw_*` module entries.
+	# Seeding the public ones is NOT belt-and-braces — `_callees` matches only
+	# underscore-prefixed names and explicitly excludes a preceding ".", so a
+	# `TacticalHud.draw_perf_hud(...)` call is invisible to the walk. Without
+	# this seed a peeled entry sits in `bodies` unscanned, and the assertion
+	# that it "parsed" would pass while nothing checked its body.
 	var reached: Dictionary = {}
 	var work: Array = []
 	for name_v in bodies:
-		if String(name_v).begins_with("_draw"):
-			work.append(String(name_v))
-			reached[String(name_v)] = true
+		var n: String = String(name_v)
+		if n.begins_with("_draw") or n.begins_with("draw_"):
+			work.append(n)
+			reached[n] = true
 	while not work.is_empty():
 		var fname: String = String(work.pop_back())
 		for callee_v in _callees(String(bodies[fname])):
@@ -325,6 +349,8 @@ func _test_draw_paths_do_not_mutate_sim_state() -> void:
 				reached[callee] = true
 				work.append(callee)
 	ok("the closure is larger than the _draw_* set alone", reached.size() > 50)
+	ok("the peeled HUD module's entries are IN the scanned closure",
+		reached.has("draw_perf_hud"))
 
 	var minting: Array = []
 	var promoting: Array = []
@@ -377,11 +403,20 @@ func _func_bodies(path: String) -> Dictionary:
 	var buf := PackedStringArray()
 	while not f.eof_reached():
 		var line := f.get_line()
+		# `static func` as well as `func` — the peeled render/HUD modules
+		# declare every entry static, and a scanner that only knew `func `
+		# returned an EMPTY body map for them, which would have made the
+		# whole guard silently vacuous for those files.
+		var head: int = -1
 		if line.begins_with("func "):
+			head = 5
+		elif line.begins_with("static func "):
+			head = 12
+		if head > 0:
 			if cur != "":
 				out[cur] = "\n".join(buf)
 			var paren: int = line.find("(")
-			cur = line.substr(5, paren - 5) if paren > 5 else line.substr(5)
+			cur = line.substr(head, paren - head) if paren > head else line.substr(head)
 			buf = PackedStringArray()
 		elif cur != "":
 			if not line.strip_edges().begins_with("#"):

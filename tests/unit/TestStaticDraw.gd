@@ -81,6 +81,7 @@ const BlipVisuals = preload("res://scripts/render/BlipVisuals.gd")
 const WorldFxVisuals = preload("res://scripts/render/WorldFxVisuals.gd")
 const StarfieldVisuals = preload("res://scripts/render/StarfieldVisuals.gd")
 const MinimapVisuals = preload("res://scripts/render/MinimapVisuals.gd")
+const TacticalHud = preload("res://scripts/ui/TacticalHud.gd")
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 # Reached for its constants only (the class-constant map), never mounted.
 const TacticalViewScript = preload("res://scripts/ui/TacticalView.gd")
@@ -631,6 +632,18 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 			Vector2(500, 500), 2.8, 19800.0, 14140.0)
 		MinimapVisuals.draw_minimap(c, font, [], [], [],
 			Vector2(9900, 7070), 0.16, 19800.0, 14140.0)
+	# ── TacticalHud (Phase 4 step 15) ───────────────────────────────────
+	# `mean_us` is a Callable the view supplies; a stub keeps this smoke case
+	# free of a mounted TacticalView. The zero-total branch is the one worth
+	# forcing — it guards a divide by `total_ms` that would otherwise be hit
+	# the first frame, before any sample has landed.
+	c.mark("TacticalHud.draw_perf_hud")
+	TacticalHud.draw_perf_hud(c, font, func(_ph: String) -> float: return 1234.0,
+		42, 17, 0.35)
+	if full:
+		TacticalHud.draw_perf_hud(c, font, func(_ph: String) -> float: return 0.0,
+			0, 0, 1.0)
+
 	# The rect and its inverse are not draw entry points (no CanvasItem), so
 	# the coverage scan does not see them — but they are the mapping the blip
 	# loop above inverts, and a drift between the two is a click-to-pan bug.
