@@ -51,6 +51,7 @@ const InsysJump = preload("res://scripts/sim/InsysJump.gd")
 const TUnit = preload("res://scripts/sim/TUnit.gd")
 const Projectiles = preload("res://scripts/sim/Projectiles.gd")
 const CombatResolution = preload("res://scripts/sim/CombatResolution.gd")
+const EnemyAI = preload("res://scripts/sim/EnemyAI.gd")
 
 # Emitted once per BattleResult this sector hands to the strategic layer
 # (_write_battle_result) — battle end, or settlement when the last human leaves.
@@ -6008,145 +6009,20 @@ func _move_friendly(unit: TUnit, delta: float) -> void:
 # routine patrols) and team 1 for friendly NPC capitals (BATTLE
 # defenders). Handles patrol / hunt / advance / pursue / attack with
 # graceful target re-acquisition when the current target dies or docks.
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
-	if unit.speed < 1.0:
-		var idle_tgt := _nearest_in_range(unit.position, enemy_team, unit.attack_range * 2.0)
-		if idle_tgt:
-			var desired := (idle_tgt.position - unit.position).angle()
-			unit.facing = _rotate_toward(unit.facing, desired, unit.turn_rate * delta)
-		return
-
-	# Fleet Carrier — Standoff Drift. Orient fore toward the hull-weighted
-	# centroid of player units inside CARRIER_DRIFT_TRIGGER_RANGE, then drift
-	# directly away from it. Falls back to the standard state machine when
-	# nothing is close enough to threaten arc geometry.
-	if unit.unit_type == "carrier" and enemy_team == 0:
-		if _carrier_standoff_drift(unit, delta):
-			return
-
-	match unit.ai_state:
-		"probe":
-			# INTERCEPT-only: head for the waypoint stamped on `destination`,
-			# ignore the player unless one wanders into detect_range. If a
-			# friendly is detected, flip aggressive so the probe defends itself
-			# (and keeps engaging if it survives — won't fall back to "probe").
-			# Reaching the waypoint counts as an escape and despawns the unit.
-			_steer_toward(unit, unit.destination, delta)
-			if unit.position.distance_to(unit.destination) < INTERCEPT_ESCAPE_DIST:
-				_intercept_frigate_escape(unit)
-				return
-			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
-			if seen:
-				_make_aggressive(unit)
-				unit.target_id = seen.id
-				unit.ai_state = "pursue"
-
-		"patrol":
-			unit.patrol_angle = fmod(unit.patrol_angle + delta * (unit.speed / 3000.0), TAU)
-			var dest := unit.patrol_center + Vector2(
-				cos(unit.patrol_angle), sin(unit.patrol_angle)
-			) * unit.patrol_radius
-			_steer_toward(unit, dest, delta)
-			var tgt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
-			if tgt:
-				unit.ai_state = "pursue"
-				unit.target_id = tgt.id
-
-		"ambush":
-			# SWEEP nebula ambush — destroyer hides in a gas cloud and orbits
-			# its anchor (patrol_center is the nebula's centre). Detect range
-			# is already halved by NEBULA_SENSOR_MULT for any in-cloud check
-			# in _update_visibility, so the ambusher only acquires once a
-			# friendly closes inside that compressed bubble. Once acquired,
-			# flips to the standard aggressive state machine.
-			unit.patrol_angle = fmod(unit.patrol_angle + delta * (unit.speed / 4000.0), TAU)
-			var lurk_dest := unit.patrol_center + Vector2(
-				cos(unit.patrol_angle), sin(unit.patrol_angle)
-			) * unit.patrol_radius
-			_steer_toward(unit, lurk_dest, delta)
-			# Acquire at a felt range (floor ≥ SWEEP_AMBUSH_ACQUIRE), not knife
-			# distance, so the spring reads on the 8x map and survives large
-			# per-frame steps under time-acceleration.
-			var acq := maxf(unit.detect_range, SWEEP_AMBUSH_ACQUIRE)
-			var seen := _nearest_in_range(unit.position, enemy_team, acq)
-			if seen:
-				# Spring the whole nest at once: wake every co-nebula ambusher so
-				# the trap reads as one dramatic beat, not a staggered trickle.
-				_wake_co_nebula_ambushers(unit, seen.id)
-
-		"hunt":
-			# Repath every SEARCH_REPATH_INTERVAL toward the nearest opposing
-			# unit. Waypoint is committed between repaths so a fast wing can't
-			# outrun a constantly-recomputed search vector.
-			if unit.search_repath_timer <= 0.0:
-				var closest := _nearest_team_unit(unit.position, enemy_team)
-				unit.search_waypoint = closest.position if closest else _scan_nodes_centroid()
-				unit.search_repath_timer = SEARCH_REPATH_INTERVAL
-			unit.search_repath_timer -= delta
-			_steer_toward(unit, unit.search_waypoint, delta)
-			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
-			if seen:
-				unit.ai_state = "pursue"
-				unit.target_id = seen.id
-
-		"advance":
-			# Close the distance toward the nearest opposing unit, no range
-			# cap. Flips to pursue once a target enters detect range.
-			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
-			if seen:
-				unit.ai_state = "pursue"
-				unit.target_id = seen.id
-			else:
-				var tgt := _nearest_team_unit(unit.position, enemy_team)
-				if tgt:
-					_steer_toward(unit, tgt.position, delta)
-
-		"pursue":
-			var tgt: TUnit = _units.get(unit.target_id) as TUnit
-			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
-				var nxt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
-				if nxt == null:
-					unit.ai_state = "advance" if unit.is_aggressive else "patrol"
-					unit.target_id = -1
-				else:
-					unit.target_id = nxt.id
-				return
-			var dist := unit.position.distance_to(tgt.position)
-			if dist <= unit.attack_range * 0.85:
-				unit.ai_state = "attack"
-			elif dist > unit.detect_range * 1.6:
-				unit.ai_state = "advance" if unit.is_aggressive else "patrol"
-				unit.target_id = -1
-			else:
-				_steer_toward(unit, tgt.position, delta)
-
-		"attack":
-			var tgt: TUnit = _units.get(unit.target_id) as TUnit
-			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
-				var nxt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
-				if nxt == null:
-					unit.ai_state = "advance" if unit.is_aggressive else "patrol"
-					unit.target_id = -1
-				else:
-					unit.target_id = nxt.id
-					unit.ai_state = "pursue"
-				return
-			var dist := unit.position.distance_to(tgt.position)
-			if dist > unit.attack_range * 1.15:
-				unit.ai_state = "pursue"
-			else:
-				var side := 1.0 if (unit.id % 2 == 0) else -1.0
-				_steer_toward(unit, _pursuit_aim_point(unit, tgt, side), delta)
+	EnemyAI.capital_ai_step(self, unit, delta, enemy_team)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _nearest_in_range(from: Vector2, team: int, max_dist: float) -> TUnit:
-	return _nearest_friendly_in_range(from, max_dist) if team == 0 \
-			else _nearest_enemy_to_pos(from, max_dist)
+	return EnemyAI.nearest_in_range(self, from, team, max_dist)
 
 
 # Friendly NPC capitals (BATTLE) — target team 1.
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _move_npc_capital(unit: TUnit, delta: float) -> void:
-	_capital_ai_step(unit, delta, 1)
+	EnemyAI.move_npc_capital(self, unit, delta)
 
 
 # ---------------------------------------------------------------------------
@@ -6371,44 +6247,9 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 					_steer_toward(wing, carrier.position, delta)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _move_enemy(unit: TUnit, delta: float) -> void:
-	# Carrier-class enemies tick their launch cadence regardless of speed.
-	if ENEMY_HANGAR_COMPOSITION.has(unit.unit_type):
-		_tick_enemy_hangar(unit, delta)
-		# Focus broker — one pick per carrier, refreshed at FOCUS_BROKER_INTERVAL
-		# cadence with FOCUS_BROKER_LOCK hysteresis. Airborne wings of this
-		# carrier soft-bias their target score toward parent.focus_target_id.
-		_tick_enemy_focus(unit, delta)
-
-	# Enemy small-craft branch off to a separate AI — they're launched from a
-	# parent carrier, target friendlies, and RTB to refit when low. Wings fly
-	# as flights: leader runs the state machine, followers fly formation.
-	if unit.is_wing:
-		if unit.craft_idx > 0:
-			_move_follower(unit, delta)
-		else:
-			_move_enemy_wing(unit, delta)
-		return
-
-	# LOGISTIC_STRIKE convoy — enemy transports run on a fixed waypoint toward
-	# their jump-out destination. They never engage; the danger is them
-	# *escaping*, not fighting back.
-	if unit.unit_type == "transport":
-		_steer_toward(unit, unit.destination, delta)
-		if unit.position.distance_to(unit.destination) < 80.0:
-			_logistic_transport_escape(unit)
-		return
-
-	# STRIKE primary running for the jump-out — overrides _capital_ai_step.
-	# Triggered by either the WITHDRAWING posture (set at spawn) or the
-	# escape-threshold breakaway (hull < STRIKE_ESCAPE_HULL, latched in
-	# _apply_damage). Either way, the primary stops engaging and steers
-	# straight for strike_jump_out.
-	if unit.is_primary_target and unit.strike_runner:
-		_steer_toward(unit, unit.strike_jump_out, delta)
-		return
-
-	_capital_ai_step(unit, delta, 0)
+	EnemyAI.move_enemy(self, unit, delta)
 
 
 # Despawn an enemy transport that reached its jump-out point. Counts as an
@@ -6482,42 +6323,9 @@ func _resupply_transport_delivered(transport: TUnit) -> void:
 const ENEMY_LAUNCH_TRIGGER_RANGE := 1500.0
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _tick_enemy_hangar(parent: TUnit, delta: float) -> void:
-	if parent.hull <= 0.0:
-		return
-	parent.launch_cooldown = maxf(0.0, parent.launch_cooldown - delta)
-	if parent.launch_cooldown > 0.0:
-		return
-	# Trigger: any live, undocked friendly within range.
-	var trigger_r2 := ENEMY_LAUNCH_TRIGGER_RANGE * ENEMY_LAUNCH_TRIGGER_RANGE
-	var any_close := false
-	for u: TUnit in _units.values():
-		if u.team != 0 or u.hull <= 0.0 or u.docked:
-			continue
-		if u.position.distance_squared_to(parent.position) <= trigger_r2:
-			any_close = true
-			break
-	if not any_close:
-		return
-	# Fleet Carrier — Alpha Strike Launch. The first time the trigger fires,
-	# the carrier launches every ready wing simultaneously and stamps a shared
-	# strike target (player carrier preferred, otherwise the closest threat
-	# that just tripped the trigger) on every bomber/HF leader. After the
-	# alpha, fall back to the standard ENEMY_LAUNCH_INTERVAL trickle.
-	if parent.unit_type == "carrier" and not parent.first_wave_fired:
-		_launch_enemy_alpha_strike(parent)
-		parent.first_wave_fired = true
-		parent.launch_cooldown = ENEMY_LAUNCH_INTERVAL
-		return
-	# Launch one ready wing — find a leader (craft_idx == 0) whose entire
-	# flight is docked + rearmed, then launch the whole flight together.
-	for u: TUnit in _units.values():
-		if u.team == 1 and u.is_wing and u.craft_idx == 0 \
-				and u.parent_id == parent.id \
-				and u.docked and u.hull > 0.0 and u.dock_timer <= 0.0:
-			_launch_enemy_wing(u)
-			parent.launch_cooldown = ENEMY_LAUNCH_INTERVAL
-			return
+	EnemyAI.tick_enemy_hangar(self, parent, delta)
 
 
 # Pick one wounded, hard-pressed friendly wing every FOCUS_BROKER_INTERVAL
@@ -6526,119 +6334,14 @@ func _tick_enemy_hangar(parent: TUnit, delta: float) -> void:
 # shift frame-to-frame. The pick is a soft preference (FOCUS_BROKER_WEIGHT
 # applied in _target_score) — Fighter Wingman Cover still wins for fighters
 # peeling to defend a Bomber, so the broker steers without overriding.
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _tick_enemy_focus(parent: TUnit, delta: float) -> void:
-	if parent.hull <= 0.0:
-		return
-	parent.focus_broker_cd = maxf(0.0, parent.focus_broker_cd - delta)
-	# Drop a stale lock if the target died or vanished — lets the next refresh
-	# pick fresh meat rather than re-evaluating against a corpse.
-	if parent.focus_target_id != -1:
-		if not (parent.focus_target_id in _units):
-			parent.focus_target_id = -1
-			parent.focus_locked_until = -1.0
-		else:
-			var ft: TUnit = _units[parent.focus_target_id]
-			if ft.team != 0 or ft.hull <= 0.0 or ft.docked:
-				parent.focus_target_id = -1
-				parent.focus_locked_until = -1.0
-	if parent.focus_broker_cd > 0.0:
-		return
-	parent.focus_broker_cd = FOCUS_BROKER_INTERVAL
-	# Hysteresis — don't flip the pick while the lock window is open.
-	if _mission_time < parent.focus_locked_until and parent.focus_target_id != -1:
-		return
-	# Walk this carrier's airborne wings and tally attacker counts per target.
-	# Only count wings that are alive, undocked, and engaging team-0 visible
-	# units — the broker should only consider targets that enemies can actually
-	# pile on.
-	var attackers: Dictionary = {}   # friendly id → int count
-	for u: TUnit in _units.values():
-		if not (u.team == 1 and u.is_wing and not u.docked and u.hull > 0.0):
-			continue
-		if u.parent_id != parent.id:
-			continue
-		if u.target_id == -1 or not (u.target_id in _units):
-			continue
-		var t: TUnit = _units[u.target_id]
-		if t.team != 0 or t.hull <= 0.0 or t.docked:
-			continue
-		attackers[t.id] = int(attackers.get(t.id, 0)) + 1
-	# Score candidates: must satisfy attacker threshold AND hull cap. Tie-break
-	# lowest hull (finish-the-wreck preference).
-	var best_id: int = -1
-	var best_hull: float = INF
-	for fid in attackers:
-		if int(attackers[fid]) < FOCUS_BROKER_MIN_ATTACKERS:
-			continue
-		var f: TUnit = _units[fid]
-		if f.hull >= FOCUS_BROKER_HULL_MAX:
-			continue
-		if f.hull < best_hull:
-			best_hull = f.hull
-			best_id = fid
-	if best_id == -1:
-		# No eligible target — clear the focus so wings don't keep pulling on
-		# yesterday's pick.
-		parent.focus_target_id = -1
-		return
-	if best_id != parent.focus_target_id:
-		parent.focus_target_id = best_id
-		parent.focus_locked_until = _mission_time + FOCUS_BROKER_LOCK
-		# Visual tell — pulse-ring the new focus blip for one short frame so
-		# the player can see the coordination decision land.
-		var pick: TUnit = _units[best_id]
-		pick.focus_pulse_until = _mission_time + FOCUS_PULSE_DURATION
-		queue_redraw()
+	EnemyAI.tick_enemy_focus(self, parent, delta)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _launch_enemy_wing(wing: TUnit) -> void:
-	if not (wing.parent_id in _units):
-		return
-	var parent: TUnit = _units[wing.parent_id]
-	if parent.hull <= 0.0:
-		return
-	# Multi-craft enemy wings: launch every live, docked craft of the wing as
-	# a flight. Followers spawn at formation-slot offsets so the wing exits the
-	# hangar in formation.
-	var craft: Array = []
-	for u: TUnit in _units.values():
-		if u.team == 1 and u.is_wing and u.wing_idx == wing.wing_idx \
-				and u.hull > 0.0 and u.docked:
-			craft.append(u)
-	craft.sort_custom(func(a: TUnit, b: TUnit) -> bool: return a.craft_idx < b.craft_idx)
-	var fwd := Vector2(cos(parent.facing), sin(parent.facing))
-	var perp := Vector2(-fwd.y, fwd.x)
-	for c: TUnit in craft:
-		c.docked = false
-		var foff: Vector2 = _formation_offset(c.craft_idx)
-		# Deterministic launch scatter (Agent #7) — was a bare randf_range pair,
-		# which desynced every enemy hangar launch on tick one.
-		var elk: int = SimRand.mix([_SALT_ENEMY_LAUNCH, _sim_tick, c.id])
-		c.position = parent.position \
-				+ fwd * (SimRand.randf_range_key(elk, 40.0, 90.0) - foff.y) \
-				+ perp * (SimRand.randf_range_key(
-					SimRand.mix([elk, 1]), -50.0, 50.0) + foff.x)
-		c.facing   = parent.facing
-		c.velocity = Vector2.ZERO
-		c.target_id = -1
-		c.ai_state = "patrol"
-		c.missiles  = c.max_missiles
-		c.ammo      = c.max_ammo
-		c.torpedoes = c.max_torpedoes
-		c.bomber_run_phase    = 0
-		c.bomber_egress_until = -1.0
-		c.bomber_egress_dir   = Vector2.ZERO
-		c.hf_dive_armed = false
-		c.extend_until  = -1.0
-		c.extend_dir    = Vector2.ZERO
-		# Fighter Split-S — drop any active boost from the prior sortie so the
-		# relaunched flight starts at baseline turn_rate / speed_mul.
-		if c.splits_until > 0.0:
-			c.splits_until = -1.0
-			c.speed_mul = 1.0
-			c.turn_rate = c.turn_rate / FIGHTER_SPLITS_TURN_MUL
-		c.fighter_tail_timer = 0.0
-		_reset_weapon_cooldowns(c)
+	EnemyAI.launch_enemy_wing(self, wing)
 
 
 # Fleet Carrier alpha-strike — launch every ready wing in one frame and stamp
@@ -6646,198 +6349,19 @@ func _launch_enemy_wing(wing: TUnit) -> void:
 # coordinated push. Fighter-class wings keep their own picker (escort role,
 # fall through to standard `_pick_enemy_wing_target`). Called once per parent
 # carrier from `_tick_enemy_hangar`; subsequent launches use the standard path.
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _launch_enemy_alpha_strike(parent: TUnit) -> void:
-	# Resolve the strike anchor — prefer the player carrier; fall back to the
-	# nearest team-0 unit that tripped the trigger if the carrier is gone.
-	# Prefer the NEAREST hostile carrier (Agent #5) — in multiplayer there are
-	# several, and hard-coding the local one would make every client's AI commit
-	# to a different target. Single-player has exactly one, unchanged.
-	var anchor_id := -1
-	var anchor_d2 := INF
-	for pc: TUnit in _units.values():
-		if not pc.is_carrier or pc.ai_controlled or pc.hull <= 0.0:
-			continue
-		if pc.team == parent.team:
-			continue
-		var d2 := parent.position.distance_squared_to(pc.position)
-		if d2 < anchor_d2:
-			anchor_d2 = d2
-			anchor_id = pc.id
-	if anchor_id == -1:
-		var nearest := _nearest_in_range(
-			parent.position, 0, ENEMY_LAUNCH_TRIGGER_RANGE
-		)
-		if nearest:
-			anchor_id = nearest.id
-	# Walk every ready leader of this hangar and launch in one frame. Stamp
-	# strike_target_id on bomber/HF leaders only — fighters stay flexible.
-	for u: TUnit in _units.values():
-		if u.team != 1 or not u.is_wing or u.craft_idx != 0:
-			continue
-		if u.parent_id != parent.id or not u.docked:
-			continue
-		if u.hull <= 0.0 or u.dock_timer > 0.0:
-			continue
-		_launch_enemy_wing(u)
-		if anchor_id != -1 and (u.unit_type == "BOMBER" or u.unit_type == "HEAVY_FIGHTER"):
-			# Override the launched flight's target acquisition so the strike
-			# commits even if the anchor sits outside detect_range. Stamping
-			# both strike_target_id (record) and target_id (live engagement)
-			# on every craft skips the standard `_pick_enemy_wing_target` gate.
-			for c: TUnit in _units.values():
-				if c.team == 1 and c.is_wing and c.wing_idx == u.wing_idx:
-					c.strike_target_id = anchor_id
-					c.target_id = anchor_id
+	EnemyAI.launch_enemy_alpha_strike(self, parent)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _move_enemy_wing(wing: TUnit, delta: float) -> void:
-	if wing.docked:
-		return
-
-	# Reactive passives mirror the player side. The trigger helpers are now
-	# team-symmetric (read `_visible_to(wing)` and the symmetric projectile
-	# bucket) and gate on airframe + charges, so enemy fighters reflex Split-S
-	# under missile fire or sustained tail-chase exactly like the player.
-	# Charges are granted in `_apply_enemy_wing_perks` on the supply-tier ladder.
-	if wing.unit_type == "FIGHTER":
-		_try_passive_split_s(wing, delta)
-
-	# RTB trigger — OR'd named gates. Reads as a checklist:
-	#   RTB_HULL_LOW       hull at or below ENEMY_WING_RTB_HULL (legacy 0.30)
-	#   RTB_DRY            every weapon counter spent (_wing_is_dry)
-	#   RTB_LAST_OF_WING   sole survivor of a wing that launched >= 3 craft
-	#   RTB_OUTNUMBERED    >= 3 visible enemy attackers AND hull < 0.55
-	#   RTB_PARENT_RECALL  parent carrier hull < 0.40 (carrier panics)
-	var dry := _wing_is_dry(wing)
-	var rtb_hull_low      := wing.hull <= ENEMY_WING_RTB_HULL
-	var rtb_dry           := dry
-	var rtb_last_of_wing  := _wing_is_last_survivor(wing)
-	var rtb_outnumbered   := wing.hull < 0.55 and _count_visible_attackers(wing) >= 3
-	var parent_alive := wing.parent_id != -1 and wing.parent_id in _units \
-			and (_units[wing.parent_id] as TUnit).hull > 0.0
-	var rtb_parent_recall := parent_alive \
-			and (_units[wing.parent_id] as TUnit).hull < 0.40
-	var should_rtb := rtb_hull_low or rtb_dry or rtb_last_of_wing \
-			or rtb_outnumbered or rtb_parent_recall
-	if should_rtb and parent_alive and wing.ai_state != "rtb":
-		wing.ai_state = "rtb"
-		# Earned kill-confirm chip: the player whittled an enemy wing down to
-		# one craft. Once per wing (parent.lost_contact_chip_seen reuse would
-		# collide — separate latch on the wing leader).
-		if rtb_last_of_wing and not wing.wing_broken_chip_seen:
-			wing.wing_broken_chip_seen = true
-			_notif("Enemy wing broken", 2.0)
-	# Panic Break — short-lived reflex when missile saturation pushes a fighter
-	# below half hull AND no Split-S charge is available. Separate from RTB:
-	# wing keeps target, doesn't dock, just breaks away from the projectile
-	# centroid for PANIC_DURATION s. Explicit exit by timer.
-	if wing.unit_type == "FIGHTER" and wing.panic_until < _mission_time \
-			and wing.splits_charges <= 0 and wing.hull < 0.5:
-		# _enemy_missile_centroid returns Vector2.INF when fewer than
-		# PANIC_MISSILE_THRESHOLD inbound missiles are inside the scan ring.
-		var panic_centroid: Vector2 = _enemy_missile_centroid(wing.position, PANIC_SCAN_RADIUS)
-		if panic_centroid != Vector2.INF:
-			wing.panic_until = _mission_time + PANIC_DURATION
-			var away := wing.position - panic_centroid
-			if away.length_squared() > 0.01:
-				wing.panic_away_dir = away.normalized()
-			else:
-				wing.panic_away_dir = Vector2.RIGHT.rotated(wing.facing + PI)
-
-	# Drop any dead / docked target reference.
-	if wing.target_id in _units:
-		var t: TUnit = _units[wing.target_id]
-		if t.hull <= 0.0 or t.docked or t.team != 0:
-			wing.target_id = -1
-			wing.strike_target_id = -1
-			wing.lost_contact_until = -1.0
-			wing.formation_compress_until = -1.0
-
-	# Lost-contact reflex. With enemies now fog-gated, an alpha-strike anchor or
-	# previously-acquired target may sit outside _visible_friendly_ids if the
-	# player kites out of sensor range. Stamp a LOST_CONTACT_TIMEOUT countdown
-	# on the first invisible frame; on expiry, drop the strike anchor and let
-	# the wing return to patrol around its parent. Reacquiring (target visible
-	# again) clears the timer.
-	if wing.target_id != -1:
-		if _visible_friendly_ids.has(wing.target_id):
-			# Reacquired — drop any pending lost-contact window.
-			wing.lost_contact_until = -1.0
-			wing.formation_compress_until = -1.0
-		else:
-			if wing.lost_contact_until < 0.0:
-				wing.lost_contact_until = _mission_time + LOST_CONTACT_TIMEOUT
-				wing.formation_compress_until = _mission_time + LOST_CONTACT_TIMEOUT
-				# Fire the chip once per parent wave so a 5-wing strike package
-				# generates a single notification, not five.
-				if wing.parent_id in _units:
-					var parent: TUnit = _units[wing.parent_id]
-					if not parent.lost_contact_chip_seen:
-						parent.lost_contact_chip_seen = true
-						_notif("Enemy strike lost contact", 2.0)
-			elif _mission_time >= wing.lost_contact_until:
-				wing.target_id        = -1
-				wing.strike_target_id = -1
-				wing.lost_contact_until = -1.0
-				wing.formation_compress_until = -1.0
-
-	# Refresh / acquire target while not RTBing.
-	if wing.ai_state != "rtb" and wing.target_id == -1:
-		var picked := _pick_enemy_wing_target(wing)
-		if picked:
-			wing.target_id = picked.id
-			wing.lost_contact_until = -1.0
-			wing.formation_compress_until = -1.0
-
-	if wing.ai_state == "rtb":
-		_enemy_wing_rtb(wing, delta)
-		return
-
-	# Panic Break override — steer along the cached away-vector for the rest of
-	# the panic window. Skips both engage and loiter so the break is uninterrupted;
-	# weapon AI in _update_weapons still gets to fire in arc on the original
-	# target during the break. Explicit exit by timer (panic_until expiry).
-	if wing.panic_until > _mission_time and wing.panic_away_dir != Vector2.ZERO:
-		var dest := wing.position + wing.panic_away_dir * 400.0
-		_steer_toward(wing, dest, delta)
-		return
-
-	if wing.target_id in _units:
-		_engage_target(wing, _units[wing.target_id], delta)
-		return
-
-	# No target — loiter near parent (or current position if feral).
-	_enemy_wing_loiter(wing, delta)
+	EnemyAI.move_enemy_wing(self, wing, delta)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
-	# Per-airframe scoring lives in _target_score. The candidate gate (team,
-	# hull, dock, cloak, detect range) stays here so every airframe shares the
-	# same eligibility rules. Enemies now respect fog symmetrically — they
-	# can only target friendlies that have been seen by an enemy sensor this
-	# frame (_visible_friendly_ids, populated in _update_visibility).
-	var best: TUnit = null
-	var dr2 := wing.detect_range * wing.detect_range
-	var best_score := dr2 + 1.0
-	var wp := wing.position
-	# Pre-resolved, pre-filtered (hull/dock) array for this side — see
-	# _vis_units_for. Distance is tested before the class and cloak checks
-	# because it rejects the most candidates for the least work.
-	for u: TUnit in _vis_units_for(wing.team):
-		var d2 := wp.distance_squared_to(u.position)
-		if d2 > dr2:
-			continue
-		if not (u.is_wing or u.is_carrier or u.is_npc_capital or u.is_station):
-			continue
-		# Cloak skip is redundant with the visibility set (cloaked units are
-		# excluded from it), but kept defensively.
-		if u.cloak_until > _mission_time and u.cloak_decloak_until <= _mission_time:
-			continue
-		var score := _target_score(wing, u, d2)
-		if score < best_score:
-			best_score = score
-			best = u
-	return best
+	return EnemyAI.pick_enemy_wing_target(self, wing)
 
 
 # Team-symmetric fog query: returns the visibility set FROM the perspective of
@@ -6845,10 +6369,9 @@ func _pick_enemy_wing_target(wing: TUnit) -> TUnit:
 # (_visible_enemy_ids). For team-1 (enemy) callers, returns the enemy's view of
 # friendlies (_visible_friendly_ids). Use this in any reactive trigger that
 # scans for "who can I see right now" so the same code works on both teams.
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _visible_to(wing: TUnit) -> Dictionary:
-	if wing.team == 0:
-		return _visible_enemy_ids
-	return _visible_friendly_ids
+	return EnemyAI.visible_to(self, wing)
 
 
 # Per-airframe target preference. Lower score = preferred. Returns a multiplier
@@ -6856,233 +6379,49 @@ func _visible_to(wing: TUnit) -> Dictionary:
 # fall-off; per-airframe biases just rescale. Per-unit agents add their case to
 # express role-specific preferences (Stealth Fighter hunts wounded capitals,
 # Fighter covers strike wings, etc).
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
-	var capital: bool = candidate.is_carrier or candidate.is_npc_capital or candidate.is_station
-	# Focus broker — soft preference applied across every airframe arm. The
-	# parent carrier's _tick_enemy_focus stamps focus_target_id on the most-
-	# shot-at wounded friendly; matching candidates get the FOCUS_BROKER_WEIGHT
-	# (< 1.0) multiplier. Stays compatible with the Fighter Wingman Cover
-	# weight (×0.225) so fighters can still peel to cover a wingmate.
-	var focus_mul: float = 1.0
-	if wing.team == 1 and wing.parent_id in _units:
-		var parent: TUnit = _units[wing.parent_id]
-		if parent.focus_target_id == candidate.id and candidate.id != -1:
-			focus_mul = FOCUS_BROKER_WEIGHT
-	match wing.unit_type:
-		"BOMBER":
-			# Bombers prefer heaviest capital first (hangar > line > screen),
-			# then small craft last. _bomber_target_weight encodes the ladder.
-			# Clamp the weight floor at 0.40 — the raw 0.20 carrier weight pulled
-			# bombers across the 19,800-px map for a distant carrier even when a
-			# closer cruiser was on offer. Flooring carrier/support_carrier/cruiser
-			# to the same 0.40 makes distance the tiebreaker among heavy capitals;
-			# destroyer (0.55), frigate (0.85), small craft (1.0) keep their gap.
-			return base_d2 * maxf(_bomber_target_weight(candidate), 0.40) * focus_mul
-		"RECON":
-			# Stealth Fighter — capital prey only. De-weight wings heavily so a
-			# straggler frigate doesn't pull the dagger off a wounded cruiser.
-			# Low-hull capitals (≤60%) are juicier — finish-the-wreck targeting.
-			if candidate.is_wing:
-				return base_d2 * 6.0 * focus_mul
-			if not capital:
-				return base_d2 * 3.0 * focus_mul
-			var w: float = 1.0
-			if candidate.hull < 0.6:
-				w *= 0.5
-			return base_d2 * w * focus_mul
-		"FIGHTER":
-			# Wingman Cover — bias toward enemies whose current target is a
-			# friendly Bomber, Heavy Fighter, Scout, or capital (the slow /
-			# fragile ships that need cover). The Hellcat peels off to whoever
-			# is shooting their wingmate.
-			if candidate.is_wing:
-				var weight: float = 0.5
-				var ctid: int = candidate.target_id
-				if ctid in _units:
-					var ct: TUnit = _units[ctid]
-					if ct.team == wing.team and ct.hull > 0.0:
-						var protectee: bool = ct.is_carrier or ct.is_npc_capital \
-							or (ct.is_wing and (ct.unit_type == "BOMBER" \
-								or ct.unit_type == "HEAVY_FIGHTER" \
-								or ct.unit_type == "SCOUT"))
-						if protectee:
-							weight *= 0.45
-				return base_d2 * weight * focus_mul
-			return base_d2 * focus_mul
-		_:
-			# Default: prefer wings (small craft), fall through to capitals.
-			if candidate.is_wing:
-				return base_d2 * 0.5 * focus_mul
-			return base_d2 * focus_mul
+	return EnemyAI.target_score(self, wing, candidate, base_d2)
 
 
 # Bomber tiered capital preference. Heaviest capital first (Proposal #4).
 # Carrier 0.20, support carrier 0.25, cruiser 0.35, destroyer 0.55, frigate
 # 0.85, small craft 1.0. Used by both _target_score (enemy bomber AI) and
 # _bomber_pick_capital (friendly bomber ATTACK target).
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _bomber_target_weight(target: TUnit) -> float:
-	if target.is_carrier:
-		if target.unit_type == "carrier":
-			return 0.20
-		return 0.25                                  # support_carrier
-	match target.unit_type:
-		"cruiser",   "CRUISER":   return 0.35
-		"destroyer", "DESTROYER": return 0.55
-		"frigate",   "FRIGATE":   return 0.85
-		_: return 1.0
+	return EnemyAI.bomber_target_weight(self, target)
 
 
 # Friendly bomber's ATTACK target picker — heaviest visible capital first.
 # Returns null if no capital is visible (caller falls back to any enemy).
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _bomber_pick_capital(from: Vector2, team: int = 0) -> TUnit:
-	var best: TUnit = null
-	var best_score := INF
-	# Pre-resolved, hull/dock-filtered array for this side (see _vis_units_for)
-	# instead of re-resolving every visible id to a unit on each call.
-	for u: TUnit in _vis_units_for(team):
-		if not _is_capital(u):
-			continue
-		var w: float = _bomber_target_weight(u)
-		if w >= 1.0:
-			continue                                  # not a capital tier
-		var d2: float = from.distance_squared_to(u.position)
-		var s: float = d2 * w
-		if s < best_score:
-			best_score = s
-			best = u
-	return best
+	return EnemyAI.bomber_pick_capital(self, from, team)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _enemy_wing_rtb(wing: TUnit, delta: float) -> void:
-	if wing.parent_id == -1 or not (wing.parent_id in _units):
-		# Parent gone — go feral, fight on with whatever ordnance remains.
-		wing.parent_id = -1
-		wing.ai_state = "patrol"
-		return
-	var parent: TUnit = _units[wing.parent_id]
-	if parent.hull <= 0.0:
-		wing.parent_id = -1
-		wing.ai_state = "patrol"
-		return
-	if wing.position.distance_to(parent.position) < 40.0:
-		var damage := 1.0 - wing.hull
-		wing.docked      = true
-		wing.dock_timer  = _dock_time(wing, damage)
-		wing.dock_total  = wing.dock_timer
-		wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
-	else:
-		_steer_toward(wing, parent.position, delta)
+	EnemyAI.enemy_wing_rtb(self, wing, delta)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _enemy_wing_loiter(wing: TUnit, delta: float) -> void:
-	var center: Vector2 = wing.position
-	if wing.parent_id != -1 and wing.parent_id in _units:
-		center = (_units[wing.parent_id] as TUnit).position
-	wing.patrol_angle = fmod(wing.patrol_angle + delta * 0.6, TAU)
-	var dest := center + Vector2(
-		cos(wing.patrol_angle), sin(wing.patrol_angle)
-	) * 280.0
-	_steer_toward(wing, dest, delta)
+	EnemyAI.enemy_wing_loiter(self, wing, delta)
 
 
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _move_follower(follower: TUnit, delta: float) -> void:
-	if follower.docked:
-		return
-	# Promote to leader if no live leader exists. _wing_leader handles the
-	# in-place craft_idx swap; the next frame this unit takes the leader path.
-	var leader: TUnit = _wing_leader(follower.wing_idx, follower.team)
-	if leader == null or leader.id == follower.id:
-		# Either we just got promoted, or there is no leader at all. Either
-		# way, fall back to the leader path so this craft can run orders.
-		# Control picks the state machine, not side (a team-1 human/bot wing).
-		if not follower.ai_controlled:
-			_move_wing(follower, delta)
-		else:
-			_move_enemy_wing(follower, delta)
-		return
-
-	# Leader is RECALLing — follower also seeks the carrier dock. Each craft
-	# docks individually when it enters the dock zone (see RECALL handler).
-	if not follower.ai_controlled and leader.order == WingOrder.RECALL \
-			and _carrier_for(follower) != null:
-		var carrier: TUnit = _carrier_for(follower)
-		if follower.position.distance_to(carrier.position) < 40.0:
-			var damage := 1.0 - follower.hull
-			follower.docked      = true
-			follower.dock_timer  = _dock_time(follower, damage)
-			follower.dock_total  = follower.dock_timer
-			follower.repair_rate = damage / follower.dock_timer if follower.dock_timer > 0.0 else 0.0
-			_consume_carrier_ammo_on_dock(follower)
-		else:
-			_steer_toward(follower, carrier.position, delta)
-		return
-
-	# Enemy follower whose leader is in RTB: head to parent carrier.
-	if follower.team == 1 and leader.ai_state == "rtb" \
-			and follower.parent_id != -1 and follower.parent_id in _units:
-		var parent: TUnit = _units[follower.parent_id]
-		if follower.position.distance_to(parent.position) < 40.0:
-			var damage := 1.0 - follower.hull
-			follower.docked      = true
-			follower.dock_timer  = _dock_time(follower, damage)
-			follower.dock_total  = follower.dock_timer
-			follower.repair_rate = damage / follower.dock_timer if follower.dock_timer > 0.0 else 0.0
-		else:
-			_steer_toward(follower, parent.position, delta)
-		return
-
-	# Opportunistic engagement — each craft picks its own target every frame.
-	# When a target is within range and arc, break formation to engage; when
-	# nothing is in reach, fly the formation slot relative to the leader.
-	var tgt: TUnit = _follower_pick_target(follower, leader)
-	if tgt != null:
-		_engage_target(follower, tgt, delta)
-		return
-
-	# Default: formation slot. Place follower at leader.position +
-	# perp*sx - fwd*sy in leader-local space, exactly mirroring _svg_pt.
-	var fwd  := Vector2(cos(leader.facing), sin(leader.facing))
-	var perp := Vector2(-sin(leader.facing), cos(leader.facing))
-	var foff: Vector2 = _formation_offset(follower.craft_idx)
-	# Lost-contact tells: compress the wedge while leader.formation_compress_until
-	# is in the future. Visual cue that the wing has lost sensor on its target.
-	if leader.formation_compress_until > _mission_time:
-		foff *= 0.55
-	var dest := leader.position + perp * foff.x - fwd * foff.y
-	_steer_toward(follower, dest, delta)
+	EnemyAI.move_follower(self, follower, delta)
 
 
 # Per-craft target acquisition. Followers prefer whatever the leader is
 # engaging when in range; otherwise the nearest visible enemy in detect range.
 # Each craft running its own pick lets the formation spread fire across
 # multiple targets when the leader is committed.
+# DEFINED in scripts/sim/EnemyAI.gd (RefactorPlan Phase 4 step 14).
 func _follower_pick_target(follower: TUnit, leader: TUnit) -> TUnit:
-	var dr2: float = follower.detect_range * follower.detect_range
-	# Player-commanded leaders' STRIKE order: prefer the strike target if their
-	# side can see it. Control, not side: a team-1 human or bot wing strikes too.
-	if not follower.ai_controlled:
-		if leader.order == WingOrder.STRIKE and leader.strike_target_id in _units:
-			var st: TUnit = _units[leader.strike_target_id]
-			if st.hull > 0.0 and not st.docked \
-					and _vis_set_for(follower.team).has(st.id) \
-					and follower.position.distance_squared_to(st.position) <= dr2:
-				return st
-	# Enemy leader pursuing a target: same preference, but fog-gated.
-	# The leader may be holding a target_id that is no longer visible to any
-	# enemy sensor (lost-contact window). Followers don't inherit a target the
-	# enemy collectively can't see.
-	if follower.team == 1 and leader.target_id in _units:
-		var lt: TUnit = _units[leader.target_id]
-		if lt.hull > 0.0 and not lt.docked \
-				and _visible_friendly_ids.has(lt.id) \
-				and follower.position.distance_squared_to(lt.position) <= dr2:
-			return lt
-	# Fall through: a human-commanded craft takes the nearest opponent its own
-	# side can see; an AI craft runs the scored picker (which also range-gates
-	# on its detect_range).
-	if not follower.ai_controlled:
-		return _nearest_visible_enemy(follower.position, [], follower.team)
-	return _pick_enemy_wing_target(follower)
+	return EnemyAI.follower_pick_target(self, follower, leader)
 
 
 # ---------------------------------------------------------------------------
