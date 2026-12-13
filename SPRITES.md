@@ -3,6 +3,8 @@
 > **2026-12-04: superseded for ships.** Ship art is now image sprites; the asset list and art brief are in `specs/sprite-assets.md`. This file still describes the procedural fallback blips, the HUD and the effects.
 >
 > **2026-12-08:** the ship sprites and the group-C effect sprites (projectile heads, tracers, Lyceum beam, explosions, jump flash, shield bubble) are wired in — see `docs/rendering.md` § Ship sprites. The procedural shapes below still draw whenever a sprite file is missing, and the side-coloured parts of each effect (trails, tracer lines, halos) are still drawn as described here underneath the sprite.
+>
+> **2026-12-13: §2 and §3 are art direction only.** Every faction now ships a PNG for every capital and small-craft role it rosters, so the capital blips and the sprited `blip_wing` arms were deleted from `BlipVisuals` (RefactorPlan Phase 4 step 5). The shapes described in §1–§3 still define how a hull should *read*, but the only silhouettes the code can still draw procedurally are transport, station and the Shuttle / Bomber / Gunship / Recon arms of `blip_wing` — the surviving set is tabulated in `docs/rendering.md` § SVG → World Mapping.
 
 Prompt-ready visual specs for Claude Design (or any image generator). Every sprite shares one global aesthetic so the whole set reads as one game.
 
@@ -99,7 +101,7 @@ All enemy capitals are **asymmetric, nose-forward** so the heading reads at a gl
 
 **Ghost variant** (fog-of-war last-known): same shape, 45 % opacity gray `#597D6E`, with a small `?` glyph floating beside it.
 
-**Carrier-launched enemy wings.** Support Carriers and Carriers spawn small craft from a fixed hangar (4 and 6 bays, 2:1:1 fighter / heavy fighter / bomber). These reuse the **player Fighter, Heavy Fighter and Bomber blip geometry from §1** rendered in danger red `#EB3838` instead of accent green — there is no separate enemy small-craft sprite. The same `_blip_wing(sp, facing, type, col)` path is used for both teams; only the colour differs.
+**Carrier-launched enemy wings.** Support Carriers and Carriers spawn small craft from a fixed hangar (4 and 6 bays, 2:1:1 fighter / heavy fighter / bomber). These reuse the **player Fighter, Heavy Fighter and Bomber blip geometry from §1** rendered in danger red `#EB3838` instead of accent green — there is no separate enemy small-craft sprite. The same draw path is used for both teams; only the colour differs (`ShipVisuals.draw_ship` keyed on the airframe, falling back to `BlipVisuals.blip_wing` where no sprite exists).
 
 ---
 

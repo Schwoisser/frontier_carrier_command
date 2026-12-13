@@ -12,7 +12,7 @@ Every shot resolves in two phases: a **hit-chance gate** (defense as evasion) an
 
 `defender.defense` is an **evasion stat (0–1)** — bigger silhouette → lower value, agile craft → higher value. It only governs whether a shot lands; it never reduces damage.
 
-- **Cannons** (`_apply_cannon_damage`):
+- **Cannons** (`CombatResolution.apply_cannon_damage`):
 
     ```
     hit_chance = clamp(CANNON_HIT_BASE + attacker.cannon_hit_bonus
@@ -22,7 +22,7 @@ Every shot resolves in two phases: a **hit-chance gate** (defense as evasion) an
 
     Constants in `TacticalView.gd`: `CANNON_HIT_BASE = 0.75`, `EVASION_SCALE = 0.6`, `CANNON_HIT_MIN = 0.10`, `CANNON_HIT_MAX = 0.99`. The VETERAN pilot perk adds `cannon_hit_bonus = 0.15` on top. A miss draws an overshoot tracer and stops; no damage roll happens.
 
-- **Missiles / torpedoes** (`_advance_projectiles`): a guided projectile reaches its target's hit radius (constant 14 px for missiles; size-scaled for torpedoes via `_torpedo_hit_radius`), then rolls evasion:
+- **Missiles / torpedoes** (`Projectiles.advance_projectiles`): a guided projectile reaches its target's hit radius (constant 14 px for missiles; size-scaled for torpedoes via `_torpedo_hit_radius`), then rolls evasion:
 
     ```
     if randf() < defender.defense * EVASION_SCALE: dodged   # projectile consumed, no damage
@@ -31,7 +31,7 @@ Every shot resolves in two phases: a **hit-chance gate** (defense as evasion) an
 
     Cloaked targets break the lock entirely; the projectile flies straight and never reaches the impact check.
 
-### Damage roll (`_roll_damage`)
+### Damage roll (`CombatResolution.roll_damage`)
 
 Once a hit is confirmed, damage is purely attacker-side:
 
@@ -45,24 +45,24 @@ att_roll = randf() * attacker.attack_power
 damage   = att_roll * DAMAGE_SCALE                          # 0.10
 ```
 
-`_skill_mult` returns 1.0 for any attacker without a player pilot — i.e. all enemy units, including launched wings. Player pilot skill 1–5 maps to 0.33×–1.67×, so player wings with veteran pilots out-damage parity-stat enemy wings even before `ENEMY_WING_ATK_MUL = 0.85` is applied.
+`CombatResolution.skill_mult` returns 1.0 for any attacker without a player pilot — i.e. all enemy units, including launched wings. Player pilot skill 1–5 maps to 0.33×–1.67×, so player wings with veteran pilots out-damage parity-stat enemy wings even before `ENEMY_WING_ATK_MUL = 0.85` is applied.
 
-After the roll, two perks adjust the final value in `_apply_damage`:
+After the roll, two perks adjust the final value in `CombatResolution.apply_damage`:
 
 ```
 if attacker has HUNTER perk and target_is_capital: damage *= 1.30
 if defender has VETERAN_CREW and not yet used:     damage = 0   (one-shot absorb)
 ```
 
-ACE_PILOT crit applies to cannons only (`_apply_cannon_damage`) — missile/torpedo impacts do not roll the crit.
+ACE_PILOT crit applies to cannons only (`CombatResolution.apply_cannon_damage`) — missile/torpedo impacts do not roll the crit.
 
 `bias_capital` and `bias_fighter` default to 1.0 — only weapons that explicitly favour a target class set them above 1.0. There is no defense subtraction in the damage path; toughness comes from `defender.hull`, not from attenuating each hit.
 
-**DPS preservation across the squadron.** Small-craft wings spawn as `max_craft` (5) independent TUnits, so `attack_power` is computed per-craft as `WING_STATS[type][1] / max_craft`. A full-strength wing therefore lands the same total damage per second as the legacy single-blip implementation; losses thin DPS linearly (4 craft = 80% of stock, 3 craft = 60%). Each craft picks its own target every frame via `_pick_enemy_wing_target`, so the squadron splits fire across multiple enemies in arc — wing-level orders (STRIKE target, PATROL waypoint) propagate from the leader but do not force every craft to fire at the same enemy. Enemy carrier-launched wings mirror the model: per-craft `attack_power = WING_STATS[type][1] * ENEMY_WING_ATK_MUL / max_craft`, preserving both the 5-craft split and the 0.85 enemy parity penalty.
+**DPS preservation across the squadron.** Small-craft wings spawn as `max_craft` (5) independent TUnits, so `attack_power` is computed per-craft as `WING_STATS[type][1] / max_craft`. A full-strength wing therefore lands the same total damage per second as the legacy single-blip implementation; losses thin DPS linearly (4 craft = 80% of stock, 3 craft = 60%). Each craft picks its own target every frame via `EnemyAI.pick_enemy_wing_target`, so the squadron splits fire across multiple enemies in arc — wing-level orders (STRIKE target, PATROL waypoint) propagate from the leader but do not force every craft to fire at the same enemy. Enemy carrier-launched wings mirror the model: per-craft `attack_power = WING_STATS[type][1] * ENEMY_WING_ATK_MUL / max_craft`, preserving both the 5-craft split and the 0.85 enemy parity penalty.
 
 ## Hardpoints / Firing Arcs
 
-Combat is per-frame, projectile-aware. `_update_weapons(delta)` ticks each hardpoint independently and `_advance_projectiles(delta)` flies missiles/torpedoes — there is no batched 1Hz combat tick.
+Combat is per-frame, projectile-aware. `CombatResolution.update_weapons(delta)` ticks each hardpoint independently and `Projectiles.advance_projectiles(delta)` flies missiles/torpedoes — there is no batched 1Hz combat tick.
 
 Every spawned unit (wing, capital, station, enemy) populates its `weapons: Array` from `WEAPONS_TABLE` (`Weapons.gd`). Each entry is a dict:
 
@@ -116,7 +116,7 @@ Every spawned unit (wing, capital, station, enemy) populates its `weapons: Array
 
 `WING_SLOT_CLASS` (`Weapons.gd`) declares which class each hardpoint accepts, in the same order as `WEAPONS_TABLE`. Each class has 1 stock variant (cost 0, all multipliers 1.0) plus 2 paid variants in `WEAPON_VARIANTS`. Variants overlay multiplicative tweaks: `range_mul`, `cd_mul`, `damage_mul`, optional `bias_capital_mul` / `bias_fighter_mul`. Stock variants are free; non-stock variants unlock once globally per `(slot_class, variant_id)` into `GameManager.owned_variants`, then equip freely.
 
-Variants are applied at spawn in `_apply_weapon_variants` (player wings only — enemies always fly stock). The same function stamps `variant_id` and `slot_class` onto each hardpoint dict so the render layer can give each variant a distinct in-flight tell (warm/long/rapid roles, cannon class width). Visual mapping lives entirely in `TacticalView.gd` — see `rendering.md` § Weapon FX.
+Variants are applied at spawn in `UnitFactory.apply_weapon_variants` (player wings only — enemies always fly stock). The same function stamps `variant_id` and `slot_class` onto each hardpoint dict so the render layer can give each variant a distinct in-flight tell (warm/long/rapid roles, cannon class width). Visual mapping lives entirely in `TacticalView.gd` — see `rendering.md` § Weapon FX.
 
 | Class | Used by | Tier role |
 |---|---|---|
@@ -141,9 +141,9 @@ See `Weapons.WEAPON_VARIANTS` for the catalog. The armory UI in `LoadoutScreen` 
 | Missile          | `380` | `5.4`  | `14` | yes — `MISSILE_TURN = 3.0 rad/s` |
 | Torpedo          | `230` | `12.0` | scaled by target size (see below) | yes — `TORPEDO_TURN = 0.7 rad/s` × variant `torpedo_turn_mul` |
 
-All guided projectiles spawn with **lead aim** (`_lead_intercept`) — the launch vector is solved for the predicted impact point given the target's current velocity, so a torpedo on a slow capital lands without needing the in-flight homing budget. Homing then corrects from there: missiles snap to deflection shots (3.0 rad/s), torpedoes drift toward the lead point (0.7 rad/s base) and converge on anything they were close to anyway. Cloaked targets break the lock; the projectile keeps its last vector.
+All guided projectiles spawn with **lead aim** (`Projectiles.lead_intercept`) — the launch vector is solved for the predicted impact point given the target's current velocity, so a torpedo on a slow capital lands without needing the in-flight homing budget. Homing then corrects from there: missiles snap to deflection shots (3.0 rad/s), torpedoes drift toward the lead point (0.7 rad/s base) and converge on anything they were close to anyway. Cloaked targets break the lock; the projectile keeps its last vector.
 
-If the attacker dies mid-flight, projectile impact rolls through `_roll_damage_synthetic` at `attack_power = 1.0` and skips both `skill_mult` and Siege Mode multipliers. Niche corner — a salvo whose launcher dies still lands measurable damage.
+If the attacker dies mid-flight, projectile impact rolls through `Projectiles.roll_damage_synthetic` at `attack_power = 1.0` and skips both `skill_mult` and Siege Mode multipliers. Niche corner — a salvo whose launcher dies still lands measurable damage.
 
 **Torpedo variant turn-rate trade.** Each torpedo variant (small-craft `TORPEDO`, capital `CAP_TORPEDO_LR`) declares a `torpedo_turn_mul` overlay on `TORPEDO_TURN`:
 - **Heavy / sluggish** (`PLASMA_TORP` 0.5×, `CAP_TORP_LR` 0.4×) — high yield, lazy tracker. Lands consistently on slow / large capitals (cruiser, carrier) where lead aim already nails the shot.
@@ -158,20 +158,20 @@ All constants live at the top of `Weapons.gd`.
 
 ## Movement Physics
 
-All units carry momentum. Each `TUnit` has `velocity: Vector2`, `accel: float` (units/s²), and `turn_rate: float` (rad/s). `_steer_toward(unit, dest, delta)` rotates `facing` toward the destination at most `turn_rate * delta`, ramps `velocity` toward `Vector2.RIGHT.rotated(facing) * speed` at `accel * delta`, then integrates `position`. Every facing change goes through `_rotate_toward` — there is no instant-snap path.
+All units carry momentum. Each `TUnit` has `velocity: Vector2`, `accel: float` (units/s²), and `turn_rate: float` (rad/s). `WingCombat.steer_toward(unit, dest, delta)` rotates `facing` toward the destination at most `turn_rate * delta`, ramps `velocity` toward `Vector2.RIGHT.rotated(facing) * speed` at `accel * delta`, then integrates `position`. Every facing change goes through `WingCombat.rotate_toward` — there is no instant-snap path.
 
-Per-class `accel` and `turn_rate` are read from `WING_STATS` and `ENEMY_STATS` (`TacticalView.gd`). Wings turn fast (2.0–4.2 rad/s; Bomber slowest, Stealth Fighter fastest); capitals are sluggish (Frigate 0.90, Destroyer 0.55, Cruiser 0.35; enemy carrier 0.15). Stations and idle escort targets have `speed = accel = 0` and don't move.
+Per-class `accel` and `turn_rate` are read from `WING_STATS` and `ENEMY_STATS` (`scripts/sim/UnitFactory.gd`; the view aliases both names). Wings turn fast (2.0–4.2 rad/s; Bomber slowest, Stealth Fighter fastest); capitals are sluggish (Frigate 0.90, Destroyer 0.55, Cruiser 0.35; enemy carrier 0.15). Stations and idle escort targets have `speed = accel = 0` and don't move.
 
 `_apply_hazard_pushback(delta)` runs once per frame after movement and applies asteroid-field repulsion to capitals (small craft fly through unimpeded). Push is capped at `speed * 2.4 * delta` so it never dwarfs intended motion.
 
 There is **no unit-vs-unit separation** — units may overlap freely. Why: the radar-blip aesthetic doesn't need physical collision, and overlap-allowed simplifies orbit/escort geometry. If separation is ever added, expect orbit/strike paths to need re-tuning.
 
-**Engagement geometry** — `_engage_target(wing, target, delta)` dispatches on `ENGAGE_PROFILE[wing.unit_type]`. Per-airframe agents register a profile dict with a `kind` field; absent entries fall through to `pursuit`.
+**Engagement geometry** — `WingCombat.engage_target(wing, target, delta)` dispatches on `ENGAGE_PROFILE[wing.unit_type]`. Per-airframe agents register a profile dict with a `kind` field; absent entries fall through to `pursuit`.
 
-- **`pursuit`** (default, `_engage_pursuit`) — a three-line fly-through: steer at `_pursuit_aim_point(wing, target, side)` every tick, where `side` alternates by `wing_idx` parity so a flight doesn't stack on the same arc. The aim point is the target's linearly-predicted position (`lead_t = clampf(d / 600, 0, 0.4)`) plus a perpendicular offset of `clampf(70 - d × 0.35, 14, 55)` px — tight at long range for maximum time-on-target through the fore cone, wider close in so the attacker breaks past instead of ramming. There is **no ring to hold and no range term**: pursuit never consults weapon range, so it is the attack geometry for dogfighters and AA screens that simply want the target inside their forward cannon cone.
-- **`kite`** (`_engage_kite`) — orbit at the profile's `kite_range`; if the target closes inside `break_dist`, break perpendicular to the engagement vector to re-establish range; close back in when range exceeds `kite_range × 1.1`. Used by strike-class wings (Bomber, Heavy Fighter, Stealth Fighter, capital long-lance platforms) that want to fight at torpedo range without diving inside enemy gun range.
+- **`pursuit`** (default, `WingCombat.engage_pursuit`) — a three-line fly-through: steer at `WingCombat.pursuit_aim_point(wing, target, side)` every tick, where `side` alternates by `wing_idx` parity so a flight doesn't stack on the same arc. The aim point is the target's linearly-predicted position (`lead_t = clampf(d / 600, 0, 0.4)`) plus a perpendicular offset of `clampf(70 - d × 0.35, 14, 55)` px — tight at long range for maximum time-on-target through the fore cone, wider close in so the attacker breaks past instead of ramming. There is **no ring to hold and no range term**: pursuit never consults weapon range, so it is the attack geometry for dogfighters and AA screens that simply want the target inside their forward cannon cone.
+- **`kite`** (`WingCombat.engage_kite`) — orbit at the profile's `kite_range`; if the target closes inside `break_dist`, break perpendicular to the engagement vector to re-establish range; close back in when range exceeds `kite_range × 1.1`. Used by strike-class wings (Bomber, Heavy Fighter, Stealth Fighter, capital long-lance platforms) that want to fight at torpedo range without diving inside enemy gun range.
 
-Standoff distance is therefore a `kite`-only dial (`kite_range` / `break_dist` per profile in `ENGAGE_PROFILE`) — tuning how close a pursuing wing comes means editing `_pursuit_aim_point`'s offset curve, not a range multiplier. Turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
+Standoff distance is therefore a `kite`-only dial (`kite_range` / `break_dist` per profile in `ENGAGE_PROFILE`) — tuning how close a pursuing wing comes means editing `WingCombat.pursuit_aim_point`'s offset curve, not a range multiplier. Turn-rate-limited facing + per-arc weapon firing produces bursty cannon fire as the cone sweeps past the target.
 
 `velocity`, `accel`, `turn_rate` are mission-only state — not persisted in saves. `_launch_wing` zeroes `velocity` so a relaunched wing doesn't carry pre-dock momentum.
 
@@ -201,7 +201,7 @@ local RNG (short version: cosmetic-only values that never feed a sim read).
 
 Enemy units are hidden unless detected by a friendly unit within its `detect_range`.
 
-- `_update_visibility()` runs every frame and populates **two per-side sets** in one pass: `_visible_enemy_ids` ("what team 0 sees of team 1") and `_visible_friendly_ids` (the mirror). They are indexed by *side*, not by client, and are identical on every peer — which is what makes it safe for the sim (targeting) and not just the view to read them. Rendering goes through `_vis_set_for(_local_team)` / `_fog_hidden(u)`, because a client on team 1 sees through the mirrored set. Co-op shared vision is free: every friendly sensor feeds the same per-side set.
+- `Fog.update_visibility()` runs every frame and populates **two per-side sets** in one pass: `_visible_enemy_ids` ("what team 0 sees of team 1") and `_visible_friendly_ids` (the mirror). They are indexed by *side*, not by client, and are identical on every peer — which is what makes it safe for the sim (targeting) and not just the view to read them. Rendering goes through `_vis_set_for(_local_team)` / `_fog_hidden(u)`, because a client on team 1 sees through the mirrored set. Co-op shared vision is free: every friendly sensor feeds the same per-side set.
 - Invisible enemies are excluded from: unit drawing, trails, minimap blips, right-click inspection, and friendly target acquisition.
 - Friendly `detect_range`: wings 500–1000 (Scout 1000, Stealth Fighter 800, others 500), carrier 280, escort target / transport 200, station 0.
 - Enemy `detect_range` controls AI aggro range, not player visibility — read from `ENEMY_STATS[6]`.

@@ -4258,31 +4258,12 @@ func _unload_sector() -> void:
 	_hazards.clear()
 	_asteroid_hazards.clear()
 	# Objective trackers — all reference now-freed unit ids.
-	_station_id = -1
-	_escort_id = -1
-	_escort_dest = Vector2.ZERO
-	_wave_data.clear()
-	_wave_num = 0
-	_wave_timer = 0.0
-	_all_waves_spawned = false
-	_depot_ids.clear()
-	_depot_initial_count = 0
-	_command_target_id = -1
-	_logistic_transport_ids.clear()
-	_logistic_escaped = 0
-	_resupply_transport_ids.clear()
-	_resupply_delivered = 0
-	_intercept_initial = 0
-	_intercept_escaped = 0
-	_intercept_border_sector = -1
-	_intercept_outcome_tier = -1
-	_scan_nodes.clear()
-	_scan_done = false
+	_reset_mission_props()
+	# Sector furniture, NOT mission props — these survive a mission being
+	# cleared in place and are only dropped when the sector itself unloads.
 	_jump_points.clear()
 	_travel_jps.clear()
-	_carrier_strike_reinforce_idx = 0
 	_encounter_timer = 0.0
-	_primary_id = -1
 	_inspect_id = -1
 	_resupply_runs.clear()
 
@@ -8137,6 +8118,46 @@ func _on_debrief_dismissed() -> void:
 	close_overlay()
 
 
+# The reset shared by _unload_sector and _clear_designated_mission. Both used
+# to carry this same 22-assignment run inline, in the same order; the copies
+# were byte-identical, so a field added to one and forgotten in the other
+# would leak across missions silently (RefactorPlan step 16.1).
+#
+# What is deliberately NOT here, because the two callers genuinely differ:
+#   * _unload_sector additionally drops _jump_points, _travel_jps and
+#     _encounter_timer. Those are SECTOR furniture, not mission props — a
+#     mission cleared in place keeps its jump points.
+#   * _unload_sector additionally drops _inspect_id and _resupply_runs (UI /
+#     per-sector state), and _clear_designated_mission additionally clears
+#     _retreated and calls queue_redraw().
+# Keep that asymmetry. tests/unit/TestMissionResolve.gd pins which fields each
+# caller resets, so folding either extra in here fails that suite.
+func _reset_mission_props() -> void:
+	_station_id = -1
+	_escort_id = -1
+	_escort_dest = Vector2.ZERO
+	_wave_data.clear()
+	_wave_num = 0
+	_wave_timer = 0.0
+	_all_waves_spawned = false
+	_depot_ids.clear()
+	_depot_initial_count = 0
+	_command_target_id = -1
+	_logistic_transport_ids.clear()
+	_logistic_escaped = 0
+	_resupply_transport_ids.clear()
+	_resupply_delivered = 0
+	_intercept_initial = 0
+	_intercept_escaped = 0
+	_intercept_border_sector = -1
+	_intercept_outcome_tier = -1
+	_scan_nodes.clear()
+	_scan_done = false
+	_carrier_strike_reinforce_idx = 0
+	_primary_id = -1
+
+
+
 # Clear the just-resolved mission: null the designation + _mission, mark the
 # mission resolved, and despawn mission-only props (scan nodes, depots, station,
 # escort / transport / convoy units, primary tag). Generic combatants — the
@@ -8183,28 +8204,7 @@ func _clear_designated_mission() -> void:
 		pu.is_primary_target = false
 
 	# Zero the mission-prop trackers (their unit ids are now stale).
-	_station_id = -1
-	_escort_id = -1
-	_escort_dest = Vector2.ZERO
-	_wave_data.clear()
-	_wave_num = 0
-	_wave_timer = 0.0
-	_all_waves_spawned = false
-	_depot_ids.clear()
-	_depot_initial_count = 0
-	_command_target_id = -1
-	_logistic_transport_ids.clear()
-	_logistic_escaped = 0
-	_resupply_transport_ids.clear()
-	_resupply_delivered = 0
-	_intercept_initial = 0
-	_intercept_escaped = 0
-	_intercept_border_sector = -1
-	_intercept_outcome_tier = -1
-	_scan_nodes.clear()
-	_scan_done = false
-	_carrier_strike_reinforce_idx = 0
-	_primary_id = -1
+	_reset_mission_props()
 	_retreated = false
 	queue_redraw()
 

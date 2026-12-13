@@ -34,7 +34,7 @@ Per-faction engine looks (`FxVisuals.ENGINE`):
 
 `scripts/render/FxVisuals.gd` draws the group-C sprites in `assets/sprites/fx/`. Every function returns false (or does nothing) when its file is missing, and the caller keeps its procedural shape. **The side cue stays procedural and underneath**: projectile trails / halos and tracer lines are still `_team_color` / `_tracer_color` against `_local_team`; the sprite on top carries the faction look.
 
-- **Faction look** comes from a `"faction"` field stamped on tracer and projectile dicts at spawn (`_apply_cannon_damage`, `_spawn_projectile`). Render data: not in `compute_state_hash`, never read by the sim; readers use `.get("faction", 0)`.
+- **Faction look** comes from a `"faction"` field stamped on tracer and projectile dicts at spawn (`CombatResolution.apply_cannon_damage`, `Projectiles.spawn_projectile`). Render data: not in `compute_state_hash`, never read by the sim; readers use `.get("faction", 0)`.
 - **Projectiles.** `missile` (Federation missiles), `torpedo` (Federation torpedoes), `rocket` (any Cave Cats missile / torpedo), `plasma_bolt` (bolts — Litany), `plasma_torpedo` (`look == "plasma"`). Head size `PROJ_PX` × variant `head_mul`. A launch flash shows for `PROJ_MUZZLE_TIME` (0.08 s) at the muzzle (`pos − vel·age`).
 - **Tracers.** A thin side-coloured line from shooter to target, then `cannon_tracer` running along it (Cave Cats tinted amber) — or, for Lyceum (`"lighten"` beams and Lyceum cannon shots), `beam_segment` stretched muzzle → target with a glow where it lands. A muzzle flash in the faction's colour sits on the drawn sprite for the first half of the tracer's life: the hardpoint's local offset (fwd, right) as a fraction of the sim hull length (`FactionHulls.hull_length` × `_SVG_S`), times the drawn length (`ShipVisuals.hardpoint_screen`). Tracer and projectile dicts carry render-only `"src"` (shooter id) and `"hp"` (local offset) for this — not hashed, never read by the sim. When the shooter is gone the flash falls back to the world origin. Tracers without a `team` (the Cave Cats pounce streaks) stay plain lines.
 - **Explosions.** `_explosions` entries play `explosion_small_1..4` or `explosion_capital_1..6` as a cross-faded flipbook (`_draw_explosion_sprite`): impacts at 16 px (missile) / 26 px (torpedo), deaths at the hull's draw length × 2 (small craft) / × 1.35 (capitals), spun by a fixed per-unit angle. Death lives were lengthened to 0.70 / 1.30 s so the frames play out.
@@ -50,7 +50,7 @@ Per-faction engine looks (`FxVisuals.ENGINE`):
 
 All `draw_*` calls live inside `_draw()` or its callees. Calling `draw_line(...)` from `_process` or a callback is a silent no-op (the canvas isn't flushed outside the redraw pass).
 
-**Wings render as formations, not as one blip.** A small-craft wing is 5 TUnits in `_units` sharing one `wing_idx`; each craft is drawn by `ShipVisuals.draw_ship` at its own `position` and `facing` (falling back to the `BlipVisuals.blip_wing` dispatcher only for an airframe with no sprite). No new draw helpers were added for the formation refactor — the V-wedge geometry comes purely from per-craft world positions computed in `_move_follower` (`leader.position + perp * sx - fwd * sy` using the `_FORMATION_V` offsets). Trails are per-craft as well; `_advance_projectiles` and `_update_weapons` already iterate `_units.values()`, so projectile origins and impact effects scale up automatically. The `N/M` craft count badge in the wings panel is the only new chrome.
+**Wings render as formations, not as one blip.** A small-craft wing is 5 TUnits in `_units` sharing one `wing_idx`; each craft is drawn by `ShipVisuals.draw_ship` at its own `position` and `facing` (falling back to the `BlipVisuals.blip_wing` dispatcher only for an airframe with no sprite). No new draw helpers were added for the formation refactor — the V-wedge geometry comes purely from per-craft world positions computed in `EnemyAI.move_follower` (`leader.position + perp * sx - fwd * sy` using the `_FORMATION_V` offsets). Trails are per-craft as well; `Projectiles.advance_projectiles` and `CombatResolution.update_weapons` already iterate `_units.values()`, so projectile origins and impact effects scale up automatically. The `N/M` craft count badge in the wings panel is the only new chrome.
 
 **Overlays draw above a scrim, not inside `_draw()`.** The persistent-tactical-hub overlays (StrategicOverlay, LoadoutScreen, DrydockOverlay, DebriefScreen) are *hosted child scenes* on a TacticalView-owned CanvasLayer (layer 50, opened via `open_overlay`) — they are full scenes with their own draw/UI, **not** procedural `draw_*` calls inside TacticalView's `_draw()`. To separate them from the live world, the last thing `_draw_hud()` does is paint a full-screen scrim when `_overlay_active()` returns true: `draw_rect(Rect2(0, 0, 1280, 720), Color(C_BG.r, C_BG.g, C_BG.b, 0.82))`. The hosted overlay node sits above this scrim and renders its opaque UI on top, so the world dims behind it.
 
@@ -72,7 +72,7 @@ The sky behind the play field is painted art in parallax layers, one set per **r
 
 ## Starfield Background
 
-`_draw_starfield()` runs inside `_draw_world()` immediately after the `C_BG` fill and before the radar grid. Three parallax star layers — `p = 0.15 / 0.45 / 0.75` (`_STARFIELD_PARALLAX`) — plus a mid-depth galaxy layer at `p = 0.35`. Each layer projects via `(star.pos − cam_pos * p) * cam_zoom + (HALF_W, HALF_H)` and culls offscreen points before `draw_circle`. Stars and galaxies are generated once per mission in `_generate_starfield()`, seeded from `hash(target_sector_idx)` (same convention as SWEEP / STRIKE / RELIEVE) — stable across save/load, varies by sector. Mission-only state; not persisted.
+`StarfieldVisuals.draw_starfield()` runs inside `_draw_world()` immediately after the `C_BG` fill and before the radar grid. Three parallax star layers — `p = 0.15 / 0.45 / 0.75` (`_STARFIELD_PARALLAX`) — plus a mid-depth galaxy layer at `p = 0.35`. Each layer projects via `(star.pos − cam_pos * p) * cam_zoom + (HALF_W, HALF_H)` and culls offscreen points before `draw_circle`. Stars and galaxies are generated once per mission in `StarfieldVisuals.generate_starfield()`, seeded from `hash(target_sector_idx)` (same convention as SWEEP / STRIKE / RELIEVE) — stable across save/load, varies by sector. Mission-only state; not persisted.
 
 Galaxies render as 4 concentric ellipses (rising alpha, shrinking radii) with a bright core; most use a neutral `C_DIM` tint, ~25% roll a `C_GALAXY_WARM` or `C_GALAXY_COOL` accent. Below `LOW_ZOOM_GATE = 0.10` galaxies skip rendering (they collapse to noise at strategic zoom); stars stay visible at all zooms. Near-layer stars twinkle by modulating alpha against `_pulse`; twinkle is frozen while `_paused` so a paused frame reads as "stopped time". `Frontier Carrier Command Background.html` at project root is the visual mockup / source-of-truth — mirror that geometry when adjusting parameters.
 
@@ -86,7 +86,7 @@ BlipVisuals.svg_pt(sp: Vector2, fwd: Vector2, perp: Vector2, sx: float, sy: floa
 
 Maps an SVG point `(sx, sy)` (nose-up authoring convention) into rotated world space around screen position `sp`. `fwd` is the unit's forward vector, `perp` is the perpendicular (right of nose). SVG scale is baked in as `const SVG_S := 0.5` — SVG units in the design sheet are 2× the in-game pixel size, so a 40 px SVG silhouette renders as 20 px in-game.
 
-**`svg_pt` / `SVG_S` have exactly one definition.** `TacticalView._hardpoint_world` maps a hardpoint's hull-local offset through them to get a projectile's spawn position, and that position is hashed by the lockstep state hash — so `TacticalView` holds only the `_SVG_S` alias and a one-line `_svg_pt` forwarder, never a second copy. `tests/unit/TestStaticDraw.gd` asserts the alias and the forwarder still agree with `BlipVisuals`.
+**`svg_pt` / `SVG_S` have exactly one definition.** `Projectiles.hardpoint_world` (reached through the view's `_hardpoint_world` forwarder) maps a hardpoint's hull-local offset through them to get a projectile's spawn position, and that position is hashed by the lockstep state hash — so `TacticalView` holds only the `_SVG_S` alias and a one-line `_svg_pt` forwarder, never a second copy. `tests/unit/TestStaticDraw.gd` asserts the alias and the forwarder still agree with `BlipVisuals`.
 
 **What is left of the blips.** Ships are drawn from sprites (`ShipVisuals.draw_ship`); a procedural blip only runs when no sprite and no faction placeholder exists for a `(faction, role)`. Every faction now ships art for every role it rosters, and `ShipVisuals.key_chain` routes `carrier_escort` / `carrier_super` / `support_carrier` onto `<faction>/carrier.png`, so the capital blips (`blip_player_carrier`, `blip_enemy_carrier`, `blip_support_carrier`, `blip_cruiser`, `blip_destroyer`, `blip_frigate`), the small-craft arms of `blip_wing` that have art (SCOUT / FIGHTER / HEAVY_FIGHTER / FRIGATE / DESTROYER / CRUISER), and the capital-scale helpers `cap_basis` / `cap_radius` / `CAP_SPRITE_SCALE` were **deleted** (RefactorPlan Phase 4 step 5). Do not reintroduce them; a new look goes in `ShipVisuals`.
 
@@ -149,7 +149,7 @@ Stock variants (`AUTO_CANNON`, `STD_MISSILE`, `HEAVY_TORP`, etc.) carry no role 
 
 **Cannon base tracer width** is keyed off slot class (`_CANNON_BASE_WIDTH`), so heavier mounts read thicker before any variant overlay: L_CANNON 1.0 → M 1.3 → H 1.6; CAP_LIGHT 1.4 → CAP_MED 1.8 → CAP_HEAVY 2.2. Role `width_mul` (HEAVY 1.45, LONG 0.80, RAPID 1.30) layers on top — so a Cruiser Heavy Plasma broadside lands at ~3.2 px while a Destroyer Long-Range Railgun line slugs at ~1.4 px. Enemy weapons (no `variant_id` baked) fall through to 1.0 px team-coloured tracers.
 
-**Data plumbing** — `_apply_weapon_variants` (`TacticalView.gd`) stamps both `w["variant_id"]` and `w["slot_class"]` onto each hardpoint at wing spawn. `_spawn_projectile` propagates `variant_id` onto the projectile dict; the render path in `_draw_world` calls `_variant_fx(variant_id)` to pull the role overlay, then `_variant_tint(team_col, fx)` to recolour the base.
+**Data plumbing** — `UnitFactory.apply_weapon_variants` (`scripts/sim/UnitFactory.gd`) stamps both `w["variant_id"]` and `w["slot_class"]` onto each hardpoint at wing spawn. `Projectiles.spawn_projectile` propagates `variant_id` onto the projectile dict; the render path in `_draw_world` calls `_variant_fx(variant_id)` to pull the role overlay, then `_variant_tint(team_col, fx)` to recolour the base.
 
 ## Travel Jump Points & Friendly Base
 
@@ -175,7 +175,7 @@ The persistent-hub refactor adds two world-anchored zone draws to `_draw_world` 
 Fog is likewise side-relative: `_fog_hidden(u)` reads `_vis_set_for(_local_team)`
 rather than touching `_visible_enemy_ids` directly, because a client on team 1
 sees through the mirrored set. Both sets are computed every tick in
-`_update_visibility` and are identical on every peer — which is what lets the
+`Fog.update_visibility` and are identical on every peer — which is what lets the
 *sim* read them for targeting as well.
 
 ## Carrier In-System Jump FX
@@ -209,13 +209,13 @@ Three explosion tiers, dispatched in `_draw_world` on `e.kind`:
 
 With the explosion sprites present, all three tiers draw the sprite flipbook instead of the rings (§ Effect sprites); the rings are the fallback.
 
-`death` is the legacy unit-kill tier (capital vs small craft branches on `e.capital`). Impact tiers fire from `_advance_projectiles` immediately on confirmed impact — independent of whether the damage roll lands (VETERAN_CREW absorb still shows the burst; the impact happened, the damage didn't). Dodged projectiles (evasion roll succeeds) are consumed silently with no explosion.
+`death` is the legacy unit-kill tier (capital vs small craft branches on `e.capital`). Impact tiers fire from `Projectiles.advance_projectiles` immediately on confirmed impact — independent of whether the damage roll lands (VETERAN_CREW absorb still shows the burst; the impact happened, the damage didn't). Dodged projectiles (evasion roll succeeds) are consumed silently with no explosion.
 
 Spawn via `_spawn_impact_explosion(pos, kind)` for impact tiers, `_spawn_explosion(unit)` for unit deaths. Both write to the shared `_explosions` array; the render branch in `_draw_world` does the dispatch.
 
 ## Jump FX
 
-World-anchored hyperspace burst — the same TTL-dict-in-`_process`, drawn-in-`_draw_world` family as `_pings` / `_explosions`. `spawn_jump_fx(world_pos, kind)` (kind = `"arrival"` / `"departure"`) appends `{pos, ttl, life, kind}` to `_jump_fx` and plays the shared jump tone; `_decay_ttl_list(_jump_fx, delta)` ticks it each frame, `_draw_jump_fx()` renders it from `_draw_world` (offscreen entries culled via `_on_screen`).
+World-anchored hyperspace burst — the same TTL-dict-in-`_process`, drawn-in-`_draw_world` family as `_pings` / `_explosions`. `spawn_jump_fx(world_pos, kind)` (kind = `"arrival"` / `"departure"`) appends `{pos, ttl, life, kind}` to `_jump_fx` and plays the shared jump tone; `_decay_ttl_list(_jump_fx, delta)` ticks it each frame, `WorldFxVisuals.draw_jump_fx()` renders it from `_draw_world` (offscreen entries culled via `_on_screen`).
 
 - **Triggers** — departure fires in `_begin_jump` at the carrier's current position before the sector unloads; arrival fires in `_load_sector` at the drop-in point (replaces the legacy thin jump-in flash — the richer burst reads as a real jump).
 - **Life** — `JUMP_FX_LIFE = 0.7 s`. Alpha is driven by `ttl / life` (1→0); `prog = 1 - t` drives the streak expansion.

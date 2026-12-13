@@ -223,7 +223,7 @@ Reference all of them with `const X = preload(...)`, never by bare class name.
 
 | Where | Field | Filled from |
 |---|---|---|
-| `TUnit` | `faction`, `traits`, `fstate`, `cloak_reveal_range` | `_stamp_faction(u, faction)` at every spawn |
+| `TUnit` | `faction`, `traits`, `fstate`, `cloak_reveal_range` | `UnitFactory.stamp_faction(u, faction)` at every spawn |
 | `WingData` | `faction` (saved) | the owning commander, at roster build and at purchase |
 | `BattleSpec.CommanderSpec` | `faction` | `PlayerState.faction` |
 | `BattleSpec.FleetSpec` | `faction` | `WarStateManager.side_faction(side)` |
@@ -294,25 +294,25 @@ A hook is a method of the faction's package, overriding the no-op in
 site is `if u.traits != null:`, so the Federation never reaches a hook.
 `view` is the `TacticalView`; units are its `TUnit`s.
 
-| Hook | Signature | Called from (`TacticalView.gd`) |
+| Hook | Signature | Called from (the view, or the `scripts/sim/` module the function now lives in) |
 |---|---|---|
 | spawn | `on_spawn(view, u) -> void` | `_faction_spawned(u)`, the last step of `_spawn_carrier`, `_spawn_match_carrier`, `_spawn_player_craft`, `_new_enemy`, `_new_enemy_wing`, `_new_npc_friendly`. Stats, hull multiplier, weapons and perks are set. |
 | weapons built | `on_weapons(view, u) -> void` | end of `_populate_weapons`, on spawn and on every rebuild |
 | per tick | `on_tick(view, dt: float) -> void` | `_sim_step`, before the in-system jump block. Once per faction that has spawned a unit in the view (`_active_factions`), not once per unit. |
-| outgoing damage | `outgoing_damage(view, attacker, w: Dictionary, defender, dmg: float) -> float` | return of `_roll_damage`: after attack power, pilot skill, weapon multipliers and target bias, before ace-crit and HUNTER |
-| incoming damage | `incoming_damage(view, attacker, defender, dmg: float, kind: String) -> float` | `_apply_damage`, after the hull multiplier, just before `hull -= dmg`. `kind` is `cannon`, `missile` or `torpedo`. |
-| hit chance | `target_evasion(view, attacker, w: Dictionary, defender, evasion: float) -> float` | `_apply_cannon_damage`, before the hitscan miss roll |
-| detection | `on_visibility(view) -> void` | `_update_visibility`, after both sides' sets are rebuilt. Edit them through `view._vis_set_for(team)`. |
-| cloak reveal | no code: `cloak_reveal_range` on the hull | `_reveal_cloaked`, at the top of `_update_visibility`. A cloaked opponent in range is held decloaked through `cloak_decloak_until`, so every cloak check agrees. |
-| kill | `on_kill(view, attacker, victim) -> void` | `_apply_damage`, kill branch, for the killer's faction |
-| death | `on_death(view, victim, attacker) -> void` | `_apply_damage`, kill branch, for the victim's faction; also for each wing that burns in a destroyed carrier's hangar |
+| outgoing damage | `outgoing_damage(view, attacker, w: Dictionary, defender, dmg: float) -> float` | return of `CombatResolution.roll_damage`: after attack power, pilot skill, weapon multipliers and target bias, before ace-crit and HUNTER |
+| incoming damage | `incoming_damage(view, attacker, defender, dmg: float, kind: String) -> float` | `CombatResolution.apply_damage`, after the hull multiplier, just before `hull -= dmg`. `kind` is `cannon`, `missile` or `torpedo`. |
+| hit chance | `target_evasion(view, attacker, w: Dictionary, defender, evasion: float) -> float` | `CombatResolution.apply_cannon_damage`, before the hitscan miss roll |
+| detection | `on_visibility(view) -> void` | `Fog.update_visibility`, after both sides' sets are rebuilt. Edit them through `view._vis_set_for(team)`. |
+| cloak reveal | no code: `cloak_reveal_range` on the hull | `_reveal_cloaked`, at the top of `Fog.update_visibility`. A cloaked opponent in range is held decloaked through `cloak_decloak_until`, so every cloak check agrees. |
+| kill | `on_kill(view, attacker, victim) -> void` | `CombatResolution.apply_damage`, kill branch, for the killer's faction |
+| death | `on_death(view, victim, attacker) -> void` | `CombatResolution.apply_damage`, kill branch, for the victim's faction; also for each wing that burns in a destroyed carrier's hangar |
 | dock | `dock_time(view, u, seconds: float) -> float` | `_dock_time(u, damage)`, used by all four docking sites |
-| ordnance pool | `shot_ordnance(view, u, w: Dictionary, ordnance: String) -> String` | `_weapon_can_fire` and `_fire_weapon`. Return `none` for a weapon that consumes nothing. |
-| shot kind | `shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String` | `_fire_weapon`, after cooldown and ordnance are spent. Return `cannon`, `missile` or `torpedo` to reroute the shot, or `""` when the faction resolved it itself. |
-| engage | `on_engage(view, u, target) -> void` | top of `_engage_target`, every tick a wing craft or commander capital engages a target, before the role's own attack behaviour (bombing run, dive strike, passives). Not reached by NPC capitals. |
-| engage posture | `engage_profile(view, u, target, profile: Dictionary) -> Dictionary` | `_engage_target`, at the `ENGAGE_PROFILE` dispatch. `profile` is the Federation posture of the unit type. Return `{}` for fly-through pursuit or `{"kind": "kite", "kite_range", "break_dist"}` to hold a ring. |
-| point-defence intercept | `pd_intercept_chance(view, defender, projectile: Dictionary, chance: float) -> float` | `_advance_projectiles`, before the per-tick intercept roll of a PD bubble. `defender` is the unit projecting the bubble. |
-| bolt (travelling gun shot) | no hook: call `view._spawn_bolt(attacker, w: Dictionary, target, speed: float) -> Dictionary` from `shot_kind` and return `""` | The bolt is projectile kind `bolt`: unguided, aimed at the lead point, hits only its target. Damage and hit chance are computed at the muzzle like a cannon shot; `_bolt_step` (in `_advance_projectiles`) rolls the hit on arrival and applies it as a `cannon` hit. Point defence, interceptors and the inbound-ordnance scans match only `missile` and `torpedo`, so they never see a bolt. `_spawn_projectile` now returns the projectile, so a faction can tag it (a `look` key is read by the projectile draw only). |
+| ordnance pool | `shot_ordnance(view, u, w: Dictionary, ordnance: String) -> String` | `CombatResolution.weapon_can_fire` and `CombatResolution.fire_weapon`. Return `none` for a weapon that consumes nothing. |
+| shot kind | `shot_kind(view, attacker, w: Dictionary, target, kind: String) -> String` | `CombatResolution.fire_weapon`, after cooldown and ordnance are spent. Return `cannon`, `missile` or `torpedo` to reroute the shot, or `""` when the faction resolved it itself. |
+| engage | `on_engage(view, u, target) -> void` | top of `WingCombat.engage_target`, every tick a wing craft or commander capital engages a target, before the role's own attack behaviour (bombing run, dive strike, passives). Not reached by NPC capitals. |
+| engage posture | `engage_profile(view, u, target, profile: Dictionary) -> Dictionary` | `WingCombat.engage_target`, at the `ENGAGE_PROFILE` dispatch. `profile` is the Federation posture of the unit type. Return `{}` for fly-through pursuit or `{"kind": "kite", "kite_range", "break_dist"}` to hold a ring. |
+| point-defence intercept | `pd_intercept_chance(view, defender, projectile: Dictionary, chance: float) -> float` | `Projectiles.advance_projectiles`, before the per-tick intercept roll of a PD bubble. `defender` is the unit projecting the bubble. |
+| bolt (travelling gun shot) | no hook: call `view._spawn_bolt(attacker, w: Dictionary, target, speed: float) -> Dictionary` (the view's forwarder onto `Projectiles.spawn_bolt`) from `shot_kind` and return `""` | The bolt is projectile kind `bolt`: unguided, aimed at the lead point, hits only its target. Damage and hit chance are computed at the muzzle like a cannon shot; `Projectiles.bolt_step` (in `Projectiles.advance_projectiles`) rolls the hit on arrival and applies it as a `cannon` hit. Point defence, interceptors and the inbound-ordnance scans match only `missile` and `torpedo`, so they never see a bolt. `Projectiles.spawn_projectile` now returns the projectile, so a faction can tag it (a `look` key is read by the projectile draw only). |
 | placeholder (render) | `draw_placeholder(canvas, role: String, pos: Vector2, facing: float, col: Color, carrier_class: int) -> bool` | `ShipVisuals.draw_ship` |
 | status cues (render) | `draw_status(view, u, screen_pos: Vector2) -> void` | `_draw_unit`, right after the hull bar and under the hull. Shield ring, morale mark. Never writes `fstate`. |
 | inspect panel (render) | `inspect_lines(view, u) -> Array` | `_draw_inspect_tooltip`: the returned strings are inserted right under the `HULL` line |
@@ -344,7 +344,7 @@ Rules for a trait:
   `damage_mul`, `bias_capital` and `bias_fighter`. Props run no hooks. A
   travelling gun shot has no hook of its own: a faction's `shot_kind` calls
   `view._spawn_bolt(attacker, w, target, speed)` and returns `""`, and
-  `_advance_projectiles` resolves it in its `bolt` branch (`_bolt_step`).
+  `Projectiles.advance_projectiles` resolves it in its `bolt` branch (`Projectiles.bolt_step`).
   Point defence reaches a faction only through `pd_intercept_chance`; an own
   screen (Mirror PD) runs from `on_tick`.
 
@@ -398,7 +398,7 @@ data tables.
 #### Names
 
 `Factions.hull_name(faction, role)` is shown in the loadout and shop rows
-(`WingData.type_label()`), and in the tactical view through `_hull_label(u)`:
+(`WingData.type_label()`), and in the tactical view through `UnitFactory.hull_label(u)`:
 the inspect panel, the wings panel, the primary-target line, and the
 WINCHESTER and DAMAGED notifications. A Federation unit keeps the role key it
 always showed.
@@ -410,8 +410,10 @@ always showed.
   `FactionHulls`. The role must be in the faction's roster in `Factions.gd`.
 - **A trait.** Override the hook(s) in the same file. Keep per-unit state in
   `u.fstate`, seeded in `on_spawn`. Put the trait's numbers in `const`s. If no
-  hook fits, add the call in `TacticalView.gd` behind `if u.traits != null:`
-  and the no-op in `FactionBase.gd`.
+  hook fits, add the call behind `if u.traits != null:` at the site that owns
+  the moment — `TacticalView.gd` or the `scripts/sim/` module the path moved
+  to — and the no-op in `FactionBase.gd`. Every hook still receives the view as
+  its first argument either way.
 - **A placeholder look** (optional, until the sprite exists). Override
   `draw_placeholder`, draw with the canvas' `draw_*` calls and return `true`.
   Keep it to a few lines; sprites replace it.
@@ -497,7 +499,7 @@ writing, kept for the record.
    and `_tracer_color` pick the colour at draw time against `_local_team`.
    Covers the base cannon tracer, projectile and bolt drawing, and both
    Lyceum beams. A fixed-colour cue keeps `col` and has no `team`.
-2. **Shield-absorbed hits count as under fire.** `_apply_damage` sets
+2. **Shield-absorbed hits count as under fire.** `CombatResolution.apply_damage` sets
    `last_damaged_mission_time` on every hit.
 3. **Projectiles in the state hash.** `compute_state_hash` folds
    `_proj_next_id`, the count, and per projectile `pid`, kind hash,
@@ -691,10 +693,10 @@ shield ring clutters a fighter swarm.
 ### 7.7 F1 Cave Cats: report summary (added after hand-back)
 
 **Hooks added** (generic, guarded, rows in the §4.1 table):
-`on_engage(view, u, target)` at the top of `_engage_target`;
+`on_engage(view, u, target)` at the top of `WingCombat.engage_target`;
 `engage_profile(view, u, target, profile) -> Dictionary` at the
 `ENGAGE_PROFILE` dispatch; `pd_intercept_chance(view, defender, projectile, chance) -> float`
-in `_advance_projectiles` before the PD-curtain roll.
+in `Projectiles.advance_projectiles` before the PD-curtain roll.
 
 **Decisions and deviations from §1.2 (confirm or change):**
 
@@ -746,7 +748,7 @@ All four still hold as of 2026-12-11.
   rocket's turning is 0, so every multiplier is still 0.)
 - NPC Cave Cats capitals never reach `on_engage` / `engage_profile` (NPC
   pursue machine); only commander escorts get the Pride Ship ring. (Both hooks
-  fire only from `_engage_target`, which is on the commander-wing path.)
+  fire only from `WingCombat.engage_target`, which is on the commander-wing path.)
 - `GameManager.new_campaign` does not reset `deployed_wing_indices` /
   `reserve_wing_indices` (the test works around it with `set_default_loadout()`).
   (`_reset_local_to_fresh_campaign` clears the stores, mods, variants and
@@ -770,13 +772,13 @@ on the Ravager; armory hardpoint labels.
 `draw_status(view, u, screen_pos)` in `_draw_unit` after `_draw_hull_bar`, and
 `inspect_lines(view, u) -> Array` in `_draw_inspect_tooltip`. No hook for the
 bolt: a faction's `shot_kind` calls `view._spawn_bolt(attacker, w, target, speed)`
-and returns `""`. `_spawn_projectile` now returns the projectile dictionary.
-`_advance_projectiles` has one unguarded `if p_kind == "bolt":` branch
-(`_bolt_step`).
+and returns `""`. `Projectiles.spawn_projectile` now returns the projectile dictionary.
+`Projectiles.advance_projectiles` has one unguarded `if p_kind == "bolt":` branch
+(`Projectiles.bolt_step`).
 
 **Status (2026-12-07):**
 
-- Fixed: shielded carrier jump. `_apply_damage` sets
+- Fixed: shielded carrier jump. `CombatResolution.apply_damage` sets
   `last_damaged_mission_time` on every hit, absorbed or not.
 - Fixed: projectiles (all kinds) are folded into `compute_state_hash`.
 - Fixed: §4.1 "Limits of the hooks today" describes the bolt.
@@ -790,13 +792,13 @@ record of what was changed and where:**
 - ~~**Bolts are not in the state hash.**~~ Fixed: `compute_state_hash` folds
   `_proj_next_id`, the projectile count, and per projectile its `pid`, kind
   hash, `target_id` and rounded position — all kinds, bolts included.
-- ~~**Shielded carrier can jump out under fire.**~~ Fixed: `_apply_damage` sets
+- ~~**Shielded carrier can jump out under fire.**~~ Fixed: `CombatResolution.apply_damage` sets
   `defender.last_damaged_mission_time = _mission_time` unconditionally, after
   the `incoming_damage` hook, so a fully absorbed hit still starts
   `CARRIER_JUMP_FIRE_GRACE`.
 - ~~**§4.1 "Limits of the hooks today" says a plasma bolt has no hook.**~~
   Fixed: §4.1 now describes `shot_kind` → `view._spawn_bolt(...)` → the `bolt`
-  branch of `_advance_projectiles`.
+  branch of `Projectiles.advance_projectiles`.
 - ~~**Same campaign harness FAIL as in §7.7.**~~ Fixed by H1 + H2 — see §7.7.
 
 **Decisions and deviations from §1.4 (confirm or change):**
@@ -804,7 +806,7 @@ record of what was changed and where:**
 - Bolt: new projectile kind `"bolt"`; weapon rows stay `kind: "cannon"`.
   Damage and hit chance are computed at the muzzle like a cannon shot;
   unguided, aimed at the lead point; on arrival it still rolls the cannon hit
-  gate; hits only its own target; lands through `_apply_damage(..., "cannon")`.
+  gate; hits only its own target; lands through `CombatResolution.apply_damage(..., "cannon")`.
   Point defence, the PD bubble and the Lyceum intercept never see it.
 - `BOLT_SPEED = 420` px/s is the agent's number (a missile is 380). Share of
   bolts reaching the target in the test brawls: about 61–73 % against small
@@ -1060,7 +1062,7 @@ reads only synchronized state.
   handle those.
 - **Wing targets.** Each airborne leader gets a `SET_STRIKE_TARGET`, chosen
   from what its side can see (`_vis_units_for(team)`) within 2500 px. The
-  score is `TacticalView._target_score` (the same per-airframe rules player
+  score is `EnemyAI.target_score` (the same per-airframe rules player
   wings use) plus two role factors:
   - Screen types (fighter, gunship, frigate, scout) weight enemies within
     1000 px of their own carrier ×0.2.
@@ -1077,9 +1079,9 @@ reads only synchronized state.
   human) behave like team 0:
   - `_nearest_enemy_to_carrier`: a team-1 carrier's escorts used to "engage"
     their own side.
-  - `_carrier_broadside_threat`.
-  - `_follower_pick_target`: the STRIKE preference.
-  - `_move_follower`: promotion.
+  - `CarrierAuto.carrier_broadside_threat`.
+  - `EnemyAI.follower_pick_target`: the STRIKE preference.
+  - `EnemyAI.move_follower`: promotion.
 
   Team 0 behaves exactly as before. The all-Federation state hash is
   unchanged (TestDeterminism green).

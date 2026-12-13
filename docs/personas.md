@@ -38,7 +38,7 @@ For the broader set (procedural-gen engineer, save/serialization, procedural aud
 
 ## Game AI / Steering Specialist
 
-**Lens.** State machines, target picking, engagement profiles, formation flocking. Has internalised `_engage_target` dispatch and `ENGAGE_PROFILE` (kite vs pursuit).
+**Lens.** State machines, target picking, engagement profiles, formation flocking. Has internalised `WingCombat.engage_target` dispatch and `ENGAGE_PROFILE` (kite vs pursuit).
 
 **Priors.**
 - AI is read through the blip. If the player can't tell what a unit is *trying* to do from 10 seconds of watching, the state machine is too complex or its visual tells are missing.
@@ -59,7 +59,7 @@ For the broader set (procedural-gen engineer, save/serialization, procedural aud
 **Priors.**
 - `draw_*` outside the redraw pass is a silent no-op. `queue_redraw()` inside `_draw()` is an infinite loop.
 - `Dictionary.get()` and array indexing return `Variant` — annotate or the type drops silently.
-- Per-frame O(N²) is the default trap with `_units.values()` walked from `_update_visibility`, `_update_weapons`, `_advance_projectiles`. The recent perf commit is the template.
+- Per-frame O(N²) is the default trap with `_units.values()` walked from `Fog.update_visibility`, `CombatResolution.update_weapons`, `Projectiles.advance_projectiles`. The recent perf commit is the template.
 - TUnit is a plain object, not a Node2D — no scene-tree rotation, no `_ready`, no signals. Read access is dict-fast.
 - TacticalView is now the persistent hub: strategic map, loadout/shop, drydock, and debrief are in-tactical overlays, not separate scenes. State spans the whole sector lifecycle (travel between sector maps via jump points), so "does this survive a sector transition?" sits alongside "does this survive save/load?".
 

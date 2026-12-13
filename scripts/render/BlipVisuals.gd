@@ -31,8 +31,9 @@ extends RefCounted
 #
 # RENDER ONLY, with ONE exception that matters:
 #
-#   SVG_S and svg_pt() are ALSO a sim input. TacticalView._hardpoint_world
-#   maps a hardpoint's hull-local offset through svg_pt to get a projectile's
+#   SVG_S and svg_pt() are ALSO a sim input. Projectiles.hardpoint_world
+#   (reached as TacticalView._hardpoint_world, which is now a forwarder) maps
+#   a hardpoint's hull-local offset through svg_pt to get a projectile's
 #   spawn position, and that position is hashed (lockstep). They live here as
 #   the single definition; TacticalView aliases the constant and forwards the
 #   function rather than keeping a second copy — two copies that drift would

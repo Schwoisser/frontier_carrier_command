@@ -166,11 +166,11 @@ Floats near the cursor / inspected unit when `_inspect_id >= 0`. Toggled by righ
 
 ## Minimap
 
-Bottom-right of HUD (`MM_X = 1110, MM_Y = 590, MM_W = 162, MM_H = 122`). Drawn after the world view in `_draw_minimap()`.
+Bottom-right of HUD (`MM_X = 1110, MM_Y = 590, MM_W = 162, MM_H = 122`). Drawn after the world view by `MinimapVisuals.draw_minimap()` (`scripts/render/MinimapVisuals.gd`), which is handed a pre-resolved blip list — the view's `_minimap_blips` / `_minimap_jp_rings` settle fog and side colour to a plain position + colour + radius first, so the render module never reads `_local_team`. `minimap_rect()` / `minimap_to_world()` live there too, next to the forward mapping they invert; the view keeps one-line forwarders for `_input`.
 
 - **Hazards** drawn first (under units): nebulas as soft blue discs (alpha 0.18), asteroid fields as warm-tan discs with a rim arc.
 - **Travel jump points** drawn next: a small ring per JP tinted by the destination sector's control color.
-- **Units** drawn next, only if not docked and (for enemies) `_visible_enemy_ids` includes them — fog of war respected on the minimap. Carrier dot 3 px, capital 2.5 px, small craft 1.8 px. Primary target uses the primary-target color.
+- **Units** drawn next, only if not docked and (for enemies) the looking side's visible set includes them — fog of war respected on the minimap, resolved in `_minimap_blips` before the list crosses into the render module. Carrier dot 3 px, capital 2.5 px, small craft 1.8 px. Primary target uses the primary-target color.
 - **Viewport rect** shows the world-space rectangle currently visible in the main view at the current `cam_zoom`, drawn in white at 18% alpha.
 - Left-click on the minimap recenters the main view at the clicked world position; drag continues to follow the cursor.
 - "MAP" label in the top-left of the minimap area in dim text.

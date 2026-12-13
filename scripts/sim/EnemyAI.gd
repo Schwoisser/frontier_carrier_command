@@ -25,9 +25,13 @@ extends RefCounted
 # plan sequenced this after steps 6-12. Those 35 are no longer a tangle of
 # TacticalView internals: `_update_weapons` and `_apply_damage` are
 # CombatResolution's, `_carrier_standoff_drift` is CarrierAuto's,
-# `_try_passive_split_s` and `_move_wing` are WingCombat's, `_svg_pt` is
-# BlipVisuals'. They are reached through the view's forwarders, so this module
-# does not preload its siblings; the view stays the one hub.
+# `_try_passive_split_s` is WingCombat's, `_svg_pt` is BlipVisuals'. They are
+# reached through the view's forwarders, so this module does not preload its
+# siblings; the view stays the one hub.
+# NOT yet moved, despite sitting next to that list: `_move_wing` is still a
+# 194-line TacticalView method (the PLAYER wing steering loop), called from
+# `move_follower`. It is the player-side mirror of `move_enemy_wing` and a
+# candidate for WingCombat later; do not assume it has moved.
 #
 # Moved out of TacticalView BYTE-FOR-BYTE — the only edits are the mechanical
 # ones listed under TRANSFORMS. No behaviour change is intended, and the
