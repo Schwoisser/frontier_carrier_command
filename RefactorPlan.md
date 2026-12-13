@@ -361,7 +361,7 @@ These share one shape: a render function writes state the sim reads, and hidden 
 
 ---
 
-## Phase 4 — Splitting `TacticalView.gd` (16,130 lines)
+## Phase 4 — Splitting `TacticalView.gd` (16,130 lines → **11,959** today)
 
 > **Step 1 DONE, 2026-12-12** (`e769fc0`): `TUnit` → `scripts/sim/TUnit.gd`.
 > **16,327 → 15,971.** Proven inert by extract → dedent → re-indent → diff
@@ -433,10 +433,144 @@ duplicate the constant silently. Add a guard test asserting the two agree.
 | 12 | `sim/Projectiles.gd`, then `sim/CombatResolution.gd` | 336 + 481 | 7 / 14 | **DONE** (`6e6b5ab`, `fc3fc87`, `4ffffd8`). The `_apply_damage` pre-split landed as `_on_unit_killed` and did drop that one function's seam to 5 members. **Correction:** `_wcand*` did NOT move with the module — static mutable state on a `RefCounted` module is shared across TacticalView instances, so the scratch buffers stayed view members and are read as `view._wcand*`. Line estimates were high (400+616 → 336+481) because the death half left `_apply_damage` first. Three purity traps cost a cycle each: a top-level `const` sitting *between* two moved functions is swept into the extraction range; `_UPPER_CASE` consts don't match the `_lower_case` member rule; and a function whose only view use is a bare `view` argument to a trait hook scans as pure. |
 | 13 | `sim/Fog.gd` | 196 | 10 | **DONE** (`38e5165`). Gate 0.2 was already satisfied — `TestFogOfWar` drives the real `_update_visibility` on a mounted view. The three order hazards (erase-during-`keys()`-walk, `ei`/`fi` write order, bucket-ring tie-breaks) are preserved verbatim and written up in the module header. **The suggested `view.`-deref hoist was NOT done**: it is a performance change and cannot ride along in a move whose correctness proof is byte-identity. It belongs in `PerfPlan.md` against a profile. |
 | 14 | `sim/EnemyAI.gd` | 716 | **5** but 35 calls out | **DONE** (`5d2e086`). The 244-assertion `TestEnemyAI` suite (`baa9742`) was the gate; its `_test_function_surface` pins all 18 names as view-reachable, which the forwarders satisfy. Not one function qualified as a leaf — steering reads the world. Carried over four direct `_visible_*_ids` reads verbatim rather than routing them through `_vis_set_for`: `visible_to` is a correct hand-rolled side selector, `move_follower`'s is team-guarded, and `move_enemy_wing`'s two are a latent team-1 assumption, not a live bug. See the module header. |
-| 15 | `_layout_hud()` split, then peel `ui/TacticalHud.gd` | ~1,185 | ~45 | `_draw_hud` computes every hit rect `_input` consumes — the layout/draw split is the prerequisite. Peel in order: MP panel → rosette → tooltip → perf HUD → wing panels. |
-| 16 | `MissionState` bundle → `sim/MissionSpawner.gd` | 1,351 | 34 → ~6 | **Biggest win, highest risk, gated.** The 34 vars are deceptive: 28 are write-once-at-spawn mission bookkeeping read back only by `_check_mission`/`_resolve_*`/HUD. The real move is a `MissionState` RefCounted bundle first — only `_base_pos`, `_encounter_timer`, `_travel_jps` are referenced externally (3 forwarding properties). Then the spawner, `_check_mission` (24 vars → ~8) and `_resolve_mission_consequences` (11 → ~4) all collapse. **Zero tests on all ten `_spawn_<type>` builders** — the single biggest coverage gap in the sim. Needs a ~120-line characterisation test (unit count, type histogram, first-20 positions, ids) per mission type before anything moves. |
+| 15 | `ui/TacticalHud.gd` | **1,328** (not 1,185) | **95** (not ~45) | **IN PROGRESS — 4 of 6 pieces landed** (`4c04278`, `6df2c5a`, `ffca4c1`, `9b7ca79`): perf overlay, rosette, MP panel, inspect tooltip. Remaining: wing panels, top bar — see § *Step 15, what is left* below. **Correction:** `_layout_hud()` does not exist; it is a function to WRITE, and it needs to be three. The plan's five-group ordering covers only 61 % of the HUD — it omits `_draw_hud`'s own 344-line body, which owns 6 of the 9 hit rects. |
+| 16 | `MissionState` bundle → `sim/MissionSpawner.gd` | **1,380** | 36 → ~12 | **GATED, prerequisites partly landed.** `TestMissionResolve` (333 assertions) and the 16.1 reset collapse are done (`0592d2c`, `4bd9146`). **Corrections:** only **9** vars are write-once (not 28) — 21 are mutated mid-mission; the external surface is **~30** forwarding properties (not 3), and `_mission_time` / `_mission` cannot move at all; `_base_pos` is not mission state. **The golden fixture is BLIND to this step.** See § *Step 16, what is left* below. |
 
-Steps 1-14 take the file to roughly **9-10k lines**; with 15 and 16, roughly **8k**.
+**Where it actually stands (2026-12-13).** Steps 1-14 are done and step 15 is
+four pieces in: `TacticalView.gd` is **11,959 lines**, down from 16,130. The
+original estimate of "9-10k after 1-14" was optimistic — the real figure after
+14 was 12,294, because several steps moved fewer lines than projected once the
+death half of `_apply_damage`, the dead blips and the swept-in constants came
+out of the counts. Finishing 15 (~740 lines left) and 16 (~1,380) lands it near
+**10k**, not 8k. The remaining gap to 8k is the four clusters under
+*Explicitly not worth cutting* below, and cutting them is not recommended.
+
+### Step 15, what is left
+
+Four of six pieces are in `scripts/ui/TacticalHud.gd` (581 lines). The two that
+remain are the only ones that touch the hit-rect contract, and they are
+**gated** — `tests/unit/TestTacticalHud.gd` (177 assertions) pins all nine
+rects for geometry *and* round trip (click the rect the draw pass produced,
+assert the command or overlay). That inverts the usual risk shape: the hard
+pieces are the well-covered ones.
+
+**Entry shape is fixed and not negotiable.**
+`static func draw_x(canvas: CanvasItem, …plain data…)`, never `(view, …)`.
+`TestStaticDraw._discover_entry_points` finds an entry by `": CanvasItem"` in
+the signature and then FAILS until a hand-written case covers it. A `(view, …)`
+signature — the `scripts/sim` convention — is invisible to that scan, so taking
+the view silently forfeits the only free gate this step has. It also keeps
+`_local_team` from crossing into a render module (the step 11 invariant).
+
+**15e — wing panels (~392 lines). MEDIUM-HIGH.**
+`_draw_wing_panel`, `_draw_ordnance_row`, `_ability_readout`,
+`_draw_hangar_panel`, `_draw_wing_cell_frame`, `_bay_code`, `_mk_suffix`,
+`_order_code`, `_order_code_col`, `_draw_docked_wing_panel`.
+Owns 3 of 9 rects. **Move all three panel functions in ONE commit**: the rect
+*clears* live in `_draw_hud` (`_order_btn_rects` cleared there, appended in
+`_draw_wing_panel`; `_btn_launch_wing` reset there, set in
+`_draw_docked_wing_panel`) while the *fills* live in the panels. Splitting them
+across commits severs that pairing and leaves a half-live rect.
+`_hangar_row_rects` is the hard one: row *n* sits at a cursor advanced by the
+previous row, so a layout pass must reproduce the whole roster prologue
+byte-for-byte — the `_units.values()` insertion-order walk, the `seen_wing_idx`
+dedupe, `_wing_leader_peek` (**not** `_wing_leader` — no `craft_idx`
+promotion), and the `sort_custom` on `wing_idx`. Preserve the `row_count == 0`
+early return: it leaves the dict **cleared and empty**, not stale.
+`_draw_hangar_panel` builds the carrier row with **no hull check** while wing
+rows filter on `hull > 0.0` — pinned as SUSPECT, preserve it, do not "fix" it
+inside the move.
+
+**15f — top bar, `_draw_hud`'s own body (~344 lines). HIGHEST.**
+6 of 9 rects, 12 view predicates, the minimap call and the overlay scrim. Two
+rects are genuine draw side effects and are why `_layout_hud()` must be three
+functions, not one:
+  * `_btn_insysjump` — width is `font.get_string_size(label).x + 16.0` where
+    the label comes from a four-way carrier-state ladder (channeling / armed /
+    cooldown / ready). **The clickable width changes with the digit count of a
+    second counter.** Reordering those four branches silently moves the hit
+    box; reproduce the ladder verbatim.
+  * `_hangar_row_rects` — the cursor case above. `_layout_hangar_rows()` must
+    *return* the ordered roster for the draw pass to consume, so the walk
+    happens once; it is not a side-effect-free precompute.
+The other five rects are literal constants and could be `const`.
+Keep `MinimapVisuals.draw_minimap` fed by the view-side `_minimap_blips` /
+`_minimap_jp_rings` builders — inlining them into the module would push
+`_local_team` across the boundary step 11 drew.
+
+**Do NOT extract, confirmed:** `_pct_col`, `_draw_hull_bar`,
+`_draw_resbar_track` (all three are called from `_draw_world`); `_hull_label`
+(reached from `_notif` on a sim path); `_input` / `_handle_left_click`; the 9
+geometry + 9 hover members (per-view state — `SectorSimDriver` runs several
+views at once, so module statics would be shared, the `_wcand*` trap again);
+`_perf_begin/_end/_mean_us/_dump` (sim instrumentation).
+
+**Pending behaviour change, its own commit:** `TacticalView._pct_col` is
+EXCLUSIVE (`> 0.6` / `> 0.3`), `UIChrome.pct_col` is inclusive. Adopting the
+shared one changes the top bar at exactly 60 % and 30 % hull. Never fold it
+into a move whose proof is byte-identity.
+
+### Step 16, what is left
+
+**Landed:** `tests/unit/TestMissionResolve.gd` (333 assertions — the tickers,
+escape/delivery callbacks, `_check_mission`'s outcome ladder, reset parity, and
+container ALIASING) and 16.1, the collapse of the duplicated 22-assignment
+reset into `_reset_mission_props()`. The three `SUSPECT` bugs are fixed
+(`0592d2c`).
+
+**Why this one cannot lean on the usual gate.** `TestDeterminism._pin_env` sets
+`GameManager.current_mission = null`, so `_spawn_sector_contents` returns before
+the mission dispatch and **not one of the ten builders runs in any golden
+scenario**. `compute_state_hash` folds exactly one var from the cluster
+(`_mission_time`); 13 others are invisible to both the determinism harness and
+`mp_match_test.sh` until they eventually move a spawn — at which point the
+divergence no longer points at the cause. `TestMissionSpawn` (440) and
+`TestMissionResolve` (333) are the real gate.
+
+**16.3 — the `MissionState` bundle.** Move ~24 mission-scoped fields.
+**Keep on the view, with the reason in the module header:**
+  * `_mission_time` — read per candidate inside per-unit target-selection loops
+    in `CombatResolution`; a GDScript `get:` accessor is a real call, so routing
+    it through the bundle is a profile-visible hot-path regression.
+  * `_mission` — 107 reads, 69 outside the cluster. It is the mission *input*,
+    not bookkeeping.
+  * `_primary_id` (sim-wide, read from `WingCombat`), `_mission_state` / `_end_*`
+    (lifecycle, read by three suites), `_base_pos` / `_base_side` (**not mission
+    state** — friendly-base furniture), `_travel_jps` / `_jump_points` /
+    `_encounter_timer` (sector furniture), `_retreated` (`_load_sector`-scoped).
+  * **Return references, never `.duplicate()`**, for the five container fields.
+    `_scan_nodes` is the trap: a shallow Array copy still works while a deep one
+    silently breaks scanning, because `_tick_scan_nodes` and
+    `_update_scan_node_reveals` write into the element Dictionaries.
+    `TestMissionResolve._test_container_aliasing` is the guard.
+  * Provide forwarding properties for every field `tests/` touches (~24) so
+    `TestMissionSpawn._blank()` and `TestEnemyAI` keep working **unchanged** —
+    rewriting the gate in the same commit as the move destroys the proof.
+
+**16.4 — `sim/MissionSpawner.gd`, two commits**, so a hash divergence localises:
+(a) the six self-contained builders (`_spawn_intercept`, `_spawn_sweep`,
+`_spawn_recon`, `_spawn_logistic_strike`, `_spawn_escort` /
+`_spawn_escort_resupply`) plus private helpers; (b) `_spawn_defend` + its wave
+ladder, `_spawn_battle`, `_spawn_relieve`, `_spawn_enemy_fleet` /
+`_apply_strike_posture`.
+Three traps, all live: **`SECTOR_FLEET_CAP` is a top-level `const` sitting
+between two moved functions** and will be swept into the range (the step 12
+trap); `_clamp_world` and `_closest_point_on_segment` scan as pure but are
+called from a fixed sequence; `_force_launch_enemy_hangar` looks like a leaf and
+is not. Leave `_maybe_stealth_encounter`, `_setup_jump_points`,
+`_setup_travel_jps`, `_spawn_sector_base` behind — sector furniture.
+
+**16.5 — stop there.** A mission module cannot own mission logic: mission type
+is read from `CombatResolution` (RELIEVE, STRIKE), `_on_unit_killed`
+(INTERCEPT), `_move_friendly`, `_sector_seed` (every builder's RNG seed),
+`_flip_suppressed_for_mission`, and three render sites. Take the var-count
+reduction in `_check_mission` (22 → ~10) and `_resolve_mission_consequences`
+(11 → ~5) as the win; do **not** move those functions.
+
+**Do not do in this effort:** route `_mission_time` through the bundle; "unify"
+RELIEVE onto `_lay_fleet_line`; tidy the `maxi(total / N, 1)` floors in
+`_build_defend_waves` (pinned); re-record the golden fixture for any reason.
+
 
 ### Explicitly not worth cutting
 
@@ -505,16 +639,28 @@ five string lookups, on the save path *and* the lockstep mirror — and it is **
 
 ## Coverage gaps, ordered by what they unblock
 
-| Gap | Unblocks |
-|---|---|
-| Golden per-tick hash fixture | **every** Phase 4 sim step |
-| `TestFogOfWar` calling real code | step 13 |
-| Spawn-builder characterisation (10 mission types) | step 16 |
-| `UnitFactory` characterisation (~60L) | step 6 |
-| Enemy AI (18 functions, zero coverage) | step 14 |
-| Static-draw smoke test | steps 4, 7, 9 |
-| Armory tests | 5.1 |
-| `save_game()` → `load_game()` round trip | the field-list unification |
+| Gap | Unblocks | State |
+|---|---|---|
+| Golden per-tick hash fixture | **every** Phase 4 sim step | **DONE** — but see the caveat below |
+| `TestFogOfWar` calling real code | step 13 | **DONE** (0.2) |
+| Spawn-builder characterisation (10 mission types) | step 16 | **DONE** — `TestMissionSpawn`, 440 |
+| Mission-resolve / reset / aliasing | step 16 | **DONE** — `TestMissionResolve`, 333 |
+| HUD hit-rect contract | step 15 | **DONE** — `TestTacticalHud`, 177 |
+| `UnitFactory` characterisation (~60L) | step 6 | **DONE** |
+| Enemy AI (18 functions, zero coverage) | step 14 | **DONE** — `TestEnemyAI`, 244 |
+| Static-draw smoke test | steps 4, 7, 9, **15** | **DONE** — `TestStaticDraw`, 46 |
+| Armory tests | 5.1 | **DONE** — `TestArmory`, 187 |
+| `save_game()` → `load_game()` round trip | the field-list unification | **still open** |
+| `mp_match_test.sh` actually run | `MatchBoot` / seats (5.4, 5.5) | **still open** — needs N live processes |
+
+> **Caveat on the golden fixture, found 2026-12-13.** It is NOT a universal
+> gate. `TestDeterminism._pin_env` sets `GameManager.current_mission = null`, so
+> no mission runs in any of the three recorded scenarios and **none of the ten
+> spawn builders executes**. `compute_state_hash` also folds only one var from
+> the mission cluster. Step 16 is therefore the one Phase 4 step the fixture
+> cannot verify — `TestMissionSpawn` + `TestMissionResolve` carry it instead.
+> Anything that only shows up with a designated mission is outside the golden
+> fixture's reach; do not treat a green fixture as coverage there.
 
 **Zero test files at all:** `StrategicOverlay`, `WarMapDisplay`, `MainMenu`, `LobbyScreen`.
 **Mirror suites that test a copy instead of the code** (and have already drifted):
