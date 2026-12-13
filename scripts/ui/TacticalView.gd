@@ -50,6 +50,7 @@ const InsysJump = preload("res://scripts/sim/InsysJump.gd")
 # keep reaching it as `TacticalView.TUnit`.
 const TUnit = preload("res://scripts/sim/TUnit.gd")
 const Projectiles = preload("res://scripts/sim/Projectiles.gd")
+const CombatResolution = preload("res://scripts/sim/CombatResolution.gd")
 
 # Emitted once per BattleResult this sector hands to the strategic layer
 # (_write_battle_result) — battle end, or settlement when the last human leaves.
@@ -7153,100 +7154,17 @@ func _apply_hazard_pushback(delta: float) -> void:
 # Combat
 # ---------------------------------------------------------------------------
 
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _update_weapons(delta: float) -> void:
-	# Per-tick weapon pass: decrement cooldowns, then fire whatever is eligible.
-	#
-	# Shape matters here — this is the single most expensive phase in the sim
-	# (~57% of a contested 168-hull tick before this was restructured). The old
-	# version called _find_target_for_weapon per HARDPOINT, and each call walked
-	# the spatial-hash buckets from scratch and re-applied the hull / dock / fog
-	# / cloak filters to every candidate. A unit with 5 hardpoints therefore paid
-	# 5 grid walks and 5x the candidate filtering per tick, for 5 answers drawn
-	# from almost the same candidate set.
-	#
-	# Now the expensive, WEAPON-INDEPENDENT work happens once per attacker:
-	# gather the opposing units within its longest effective weapon range,
-	# filtered for hull / dock / fog / cloak, with distances precomputed. Each
-	# hardpoint then only applies what is genuinely per-weapon — its own range,
-	# its arc, and the torpedo capital-only rule — against that small list.
-	for attacker: TUnit in _units.values():
-		if attacker.hull <= 0.0 or attacker.docked:
-			continue
-		if attacker.weapons.is_empty():
-			continue
-
-		# With no live, undocked opposing unit in the sector the gather below
-		# returns nothing (it bails on an empty grid, and the fog list is a
-		# subset of the grid's members), so nothing can fire: tick cooldowns
-		# only. The grid is not rebuilt inside this pass. Quiet sectors and the
-		# hub skip every can_fire / range call this way.
-		var opp_empty: bool = (_grid_t1 if attacker.team == 0 else _grid_t0).is_empty()
-
-		# Pass 1 — tick cooldowns and work out whether anything can fire at all,
-		# plus the widest effective reach on the unit (siege / broadside stretch
-		# individual weapons, so this is computed per tick). Each ready
-		# hardpoint's reach is kept in _wrng for pass 3: siege_until and
-		# broadside_until are only written in the command / movement phases and
-		# _mission_time does not move during this pass, so it cannot change.
-		var ws: Array = attacker.weapons
-		var nw: int = ws.size()
-		if _wrng.size() < nw:
-			_wrng.resize(nw)
-		var any_ready := false
-		var max_rng := 0.0
-		for wi: int in nw:
-			var w: Dictionary = ws[wi]
-			_wrng[wi] = -1.0
-			var cd: float = float(w["cd"])
-			if cd > 0.0:
-				cd = maxf(0.0, cd - delta)
-				w["cd"] = cd
-				if cd > 0.0:
-					continue
-			if opp_empty:
-				continue
-			if not _weapon_can_fire(attacker, w):
-				continue
-			any_ready = true
-			var r: float = _effective_weapon_range(attacker, w)
-			_wrng[wi] = r
-			max_rng = maxf(max_rng, r)
-		if not any_ready:
-			continue
-
-		# Pass 2 — one broad-phase gather for the whole unit.
-		_gather_weapon_candidates(attacker, max_rng)
-		if _wcand_n == 0:
-			continue
-
-		# Pass 3 — per-hardpoint narrow phase over the gathered set. can_fire
-		# stays LIVE: an earlier hardpoint's shot this pass can drain the shared
-		# ammo / missile / torpedo counter.
-		for wi: int in nw:
-			var w: Dictionary = ws[wi]
-			if float(w["cd"]) > 0.0:
-				continue
-			if not _weapon_can_fire(attacker, w):
-				continue
-			var r: float = _wrng[wi]
-			if r < 0.0:
-				r = _effective_weapon_range(attacker, w)
-			var tgt := _pick_target_from_candidates(attacker, w, r)
-			if tgt == null:
-				continue
-			_fire_weapon(attacker, w, tgt)
+	CombatResolution.update_weapons(self, delta)
 
 
 # A weapon's reach this tick, including the two posture multipliers that stretch
 # it. Shared by the broad-phase sizing and the narrow-phase range test so the
 # two can never disagree about how far a hardpoint actually reaches.
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _effective_weapon_range(attacker: TUnit, w: Dictionary) -> float:
-	var rng: float = float(w["range"])
-	if attacker.siege_until > _mission_time:
-		rng *= CAP_SIEGE_RANGE_MUL
-	if _broadside_buff_active(attacker, w):
-		rng *= BROADSIDE_RANGE_MUL
-	return rng
+	return CombatResolution.effective_weapon_range(self, attacker, w)
 
 
 # ── Weapon broad-phase scratch buffers ──────────────────────────────────────
@@ -7267,436 +7185,83 @@ var _NO_UNITS: Array = []
 # Fill the scratch buffers with every opposing unit within `max_rng` of
 # `attacker` that passes the weapon-independent filters. Distances are kept so
 # the narrow phase doesn't recompute them per hardpoint.
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _gather_weapon_candidates(attacker: TUnit, max_rng: float) -> void:
-	_wcand_n = 0
-	if max_rng <= 0.0:
-		return
-	var att_team: int = attacker.team
-	var grid: Dictionary = _grid_t1 if att_team == 0 else _grid_t0
-	if grid.is_empty():
-		return
-	# Human-commanded units fight through fog of war; AI units (enemies and NPC
-	# allies) see everything. Gated on CONTROL, not side: in PvP a human fleet
-	# sits on team 1 and must still be fog-limited, or that player shoots
-	# through the dark. The set consulted is the ATTACKER's side's.
-	var fog_filter: bool = not attacker.ai_controlled and not attacker.is_npc_capital
-	var ap := attacker.position
-	var max_r2 := max_rng * max_rng
-
-	if fog_filter:
-		# A fog-limited attacker can only ever shoot what its SIDE can see, and
-		# _update_visibility already built exactly that list — hull/dock
-		# filtered, ids resolved. Walking it is strictly less work than walking
-		# the spatial hash and then re-testing fog membership per candidate
-		# (one Dictionary lookup per candidate, ~14k a tick at match scale).
-		for cand: TUnit in _vis_units_for(att_team):
-			# Cloak is rechecked rather than inherited: a Stealth Fighter can
-			# pop cloak during the AI pass, after visibility was computed.
-			if cand.cloak_until > _mission_time \
-					and cand.cloak_decloak_until <= _mission_time:
-				continue
-			var d2v: float = ap.distance_squared_to(cand.position)
-			if d2v > max_r2:
-				continue
-			_push_weapon_candidate(cand, d2v)
-		return
-
-	# AI attackers (enemies, NPC allies) see through fog, so there is no
-	# prebuilt list to reuse — fall back to the spatial hash, which bounds the
-	# scan by weapon reach instead of by what anyone can see.
-	var radius_buckets: int = int(ceil(max_rng / float(_GRID_BUCKET))) + 1
-	var cx: int = floori(ap.x / float(_GRID_BUCKET))
-	var cy: int = floori(ap.y / float(_GRID_BUCKET))
-	for dy in range(-radius_buckets, radius_buckets + 1):
-		for dx in range(-radius_buckets, radius_buckets + 1):
-			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), _NO_UNITS)
-			for cand: TUnit in bucket:
-				# hull/dock pre-filtered by _rebuild_unit_grid; recheck guards
-				# against same-tick deaths/docks between rebuild and query.
-				if cand.hull <= 0.0 or cand.docked:
-					continue
-				if cand.cloak_until > _mission_time \
-						and cand.cloak_decloak_until <= _mission_time:
-					continue
-				var d2: float = ap.distance_squared_to(cand.position)
-				if d2 > max_r2:
-					continue
-				_push_weapon_candidate(cand, d2)
+	CombatResolution.gather_weapon_candidates(self, attacker, max_rng)
 
 
 # Append to the scratch buffers, growing them only on first use.
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _push_weapon_candidate(cand: TUnit, d2: float) -> void:
-	if _wcand_n < _wcand.size():
-		_wcand[_wcand_n] = cand
-		_wcand_d2[_wcand_n] = d2
-	else:
-		_wcand.append(cand)
-		_wcand_d2.append(d2)
-	_wcand_n += 1
+	CombatResolution.push_weapon_candidate(self, cand, d2)
 
 
 # Narrow phase: nearest candidate inside THIS hardpoint's range and arc.
 # Tie-breaking (strictly-nearest wins) matches the pre-restructure behaviour,
 # and candidates are visited in gather order, so the pick is unchanged — which
 # matters: this runs inside the lockstep sim.
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _pick_target_from_candidates(attacker: TUnit, w: Dictionary, rng: float) -> TUnit:
-	var rng2 := rng * rng
-	var arc_c: float = float(w["arc_center"])
-	var arc_h: float = float(w["arc_half"])
-	var ap := attacker.position
-	var af := attacker.facing
-	# Torpedoes are anti-capital ordnance — never spend one on a small-craft
-	# target (frigate or larger only).
-	var capital_only: bool = w.get("kind", "") == "torpedo"
-	var best: TUnit = null
-	var best_d2: float = rng2
-	for i in _wcand_n:
-		var d2: float = _wcand_d2[i]
-		if d2 > rng2 or d2 >= best_d2:
-			continue
-		var cand: TUnit = _wcand[i]
-		# The gather ran before ANY of this unit's hardpoints fired, and cannons
-		# resolve instantly — so an earlier hardpoint may already have killed
-		# this candidate. The old per-hardpoint search re-walked the grid and
-		# picked that up for free; the shared candidate list has to recheck.
-		if cand.hull <= 0.0 or cand.docked:
-			continue
-		if capital_only and not _is_capital_target(cand):
-			continue
-		if not _in_arc(af, ap, cand.position, arc_c, arc_h):
-			continue
-		best_d2 = d2
-		best = cand
-	return best
+	return CombatResolution.pick_target_from_candidates(self, attacker, w, rng)
 
 
 # In-arc test. arc_center is offset from forward (0=fore, PI=aft, ±PI/2=side).
 # arc_half is half the cone width; >= PI is treated as omni (always true).
-func _in_arc(facing: float, from_pos: Vector2, target_pos: Vector2,
-		arc_center: float, arc_half: float) -> bool:
-	if arc_half >= PI:
-		return true
-	var diff := target_pos - from_pos
-	if diff.length_squared() < 0.001:
-		return true
-	var rel := wrapf(diff.angle() - facing - arc_center, -PI, PI)
-	return absf(rel) <= arc_half
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
+func _in_arc(facing: float, from_pos: Vector2, target_pos: Vector2, arc_center: float, arc_half: float) -> bool:
+	return CombatResolution.in_arc(facing, from_pos, target_pos, arc_center, arc_half)
 
 
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _weapon_can_fire(unit: TUnit, w: Dictionary) -> bool:
-	var ord_kind: String = String(w.get("ordnance", "none"))
-	if unit.traits != null:   # HOOK shot_ordnance
-		ord_kind = unit.traits.shot_ordnance(self, unit, w, ord_kind)
-	match ord_kind:
-		"ammo":     return unit.ammo > 0
-		"missile":  return unit.missiles > 0
-		"torpedo":  return unit.torpedoes > 0
-		"none":     return true
-	return false
+	return CombatResolution.weapon_can_fire(self, unit, w)
 
 
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
-	var rng: float   = float(w["range"])
-	# Cruiser Siege Mode extends every weapon's effective reach.
-	if attacker.siege_until > _mission_time:
-		rng *= CAP_SIEGE_RANGE_MUL
-	# Player Carrier Auto-Broadside — beam cannons reach further while the
-	# posture is active and a beam threat is locked.
-	if _broadside_buff_active(attacker, w):
-		rng *= BROADSIDE_RANGE_MUL
-	var rng2: float  = rng * rng
-	var arc_c: float = float(w["arc_center"])
-	var arc_h: float = float(w["arc_half"])
-	var ap := attacker.position
-	var af := attacker.facing
-	var att_team := attacker.team
-	var att_npc  := attacker.is_npc_capital
-	# Human-commanded units fight through fog of war; AI units (enemies and NPC
-	# allies) see everything. Gated on CONTROL, not side: in PvP a human fleet
-	# sits on team 1 and must still be fog-limited, or that player shoots
-	# through the dark (Agent #5).
-	var fog_filter := not attacker.ai_controlled and not att_npc
-	# ...and it must consult the ATTACKER's side's visibility set, not team 0's.
-	var fog_set: Dictionary = _vis_set_for(att_team)
-	# Torpedoes are anti-capital ordnance — never spend one on a small-craft
-	# target (frigate or larger only).
-	var capital_only: bool = String(w.get("kind", "")) == "torpedo"
-	# Query the opposite-team bucket grid (rebuilt per-frame in _update_visibility,
-	# pre-filtered to live + undocked). Replaces the prior _units.values() walk;
-	# at 90+ units × 6 weapons/unit this was the dominant per-frame cost.
-	var target_team: int = 1 if att_team == 0 else 0
-	var grid: Dictionary = _grid_t1 if target_team == 1 else _grid_t0
-	if grid.is_empty():
-		return null
-	var radius_buckets: int = int(ceil(rng / float(_GRID_BUCKET))) + 1
-	var cx: int = floori(ap.x / float(_GRID_BUCKET))
-	var cy: int = floori(ap.y / float(_GRID_BUCKET))
-	var best: TUnit = null
-	var best_d2: float = rng2
-	for dy in range(-radius_buckets, radius_buckets + 1):
-		for dx in range(-radius_buckets, radius_buckets + 1):
-			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
-			for cand: TUnit in bucket:
-				# hull/dock pre-filtered by _rebuild_unit_grid; recheck guards
-				# against same-frame deaths/docks between rebuild and query.
-				if cand.hull <= 0.0 or cand.docked:
-					continue
-				# Friendly attackers (carrier + wings) are restricted to fog-
-				# visible enemies; NPC capitals and enemies always "see" all
-				# opponents.
-				if fog_filter and not fog_set.has(cand.id):
-					continue
-				# Cloaked targets (player Stealth Fighter, enemy Phantom-Veil
-				# frigate) drop off opposing target acquisition entirely.
-				# Firing decloaks for CLOAK_DECLOAK_DURATION; during that
-				# window the unit is targetable again.
-				if cand.cloak_until > _mission_time \
-						and cand.cloak_decloak_until <= _mission_time:
-					continue
-				if capital_only and not _is_capital_target(cand):
-					continue
-				var d2: float = ap.distance_squared_to(cand.position)
-				if d2 > rng2:
-					continue
-				if d2 >= best_d2:
-					continue
-				if not _in_arc(af, ap, cand.position, arc_c, arc_h):
-					continue
-				best_d2 = d2
-				best = cand
-	return best
+	return CombatResolution.find_target_for_weapon(self, attacker, w)
 
 
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
-	# Frigate Point-Defense Surge: shorter cooldown for the duration of the
-	# active window — applied at fire time so subsequent shots cycle faster.
-	var cd_next: float = float(w["cd_max"])
-	if attacker.surge_until > _mission_time:
-		cd_next *= CAP_SURGE_CD_MUL
-	if attacker.siege_until > _mission_time:
-		cd_next *= CAP_SIEGE_CD_MUL
-	# Player Carrier Auto-Broadside — beam cannons reload faster.
-	if _broadside_buff_active(attacker, w):
-		cd_next *= BROADSIDE_CD_MUL
-	w["cd"] = cd_next
-	# Cloak decloak-on-fire — firing any weapon while cloaked stamps a brief
-	# decloak window. After CLOAK_DECLOAK_DURATION the unit re-cloaks (provided
-	# cloak_until hasn't already expired). Only stamp if the unit was actually
-	# cloaked at the moment of fire — don't expose a unit that wasn't hidden.
-	# Applies to player Stealth Fighter (unit_type == "RECON") and to enemy
-	# frigates with Phantom Veil active (unit_type == "frigate", team == 1).
-	if attacker.cloak_until > _mission_time \
-			and (attacker.unit_type == "RECON" \
-				or (attacker.unit_type == "frigate" and attacker.team == 1)):
-		attacker.cloak_decloak_until = _mission_time + CLOAK_DECLOAK_DURATION
-	# Drain ordnance counter (cannons declare "none" when uncapped, e.g. capitals)
-	var ord_kind: String = String(w.get("ordnance", "none"))
-	if attacker.traits != null:   # HOOK shot_ordnance
-		ord_kind = attacker.traits.shot_ordnance(self, attacker, w, ord_kind)
-	match ord_kind:
-		"ammo":    attacker.ammo = maxi(0, attacker.ammo - 1)
-		"missile": attacker.missiles = maxi(0, attacker.missiles - 1)
-		"torpedo": attacker.torpedoes = maxi(0, attacker.torpedoes - 1)
-	# WINCHESTER trigger (player wings only — enemy wings handle dry/RTB in
-	# _move_enemy_wing using ai_state, not WingOrder). Aggregated at the wing
-	# level: only fires when every live craft of the wing is dry, then RECALL
-	# is routed through the leader so followers fall back into formation.
-	if attacker.is_wing and not attacker.ai_controlled \
-			and _wing_all_dry(attacker.wing_idx, attacker.team):
-		var lead: TUnit = _wing_leader(attacker.wing_idx, attacker.team)
-		if lead != null and lead.order != WingOrder.RECALL:
-			_assign_order(lead, WingOrder.RECALL)
-			_notif("%s — WINCHESTER, RTB" % _hull_label(attacker), 3.0)
-	# Branch on weapon kind
-	var shot: String = String(w["kind"])
-	if attacker.traits != null:   # HOOK shot_kind ("" = the faction resolved it)
-		shot = attacker.traits.shot_kind(self, attacker, w, target, shot)
-	match shot:
-		"cannon":
-			_apply_cannon_damage(attacker, w, target)
-		"missile":
-			_spawn_projectile(attacker, w, target, "missile", Weapons.MISSILE_SPEED, Weapons.MISSILE_TTL)
-		"torpedo":
-			_spawn_projectile(attacker, w, target, "torpedo", Weapons.TORPEDO_SPEED, Weapons.TORPEDO_TTL)
+	CombatResolution.fire_weapon(self, attacker, w, target)
 
 
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _is_capital_target(target: TUnit) -> bool:
-	return target.is_carrier or target.is_station or target.is_npc_capital \
-		or target.unit_type == "carrier" \
-		or target.unit_type == "support_carrier" \
-		or target.unit_type == "cruiser" \
-		or target.unit_type == "destroyer" \
-		or target.unit_type == "frigate" \
-		or target.unit_type == "CRUISER" \
-		or target.unit_type == "DESTROYER" \
-		or target.unit_type == "FRIGATE"
+	return CombatResolution.is_capital_target(target)
 
 
 # Returns the damage-bias multiplier appropriate to the target's class.
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _bias_for_target(w: Dictionary, target: TUnit) -> float:
-	if _is_capital_target(target):
-		return float(w.get("bias_capital", 1.0))
-	# Wing-class (small craft) target
-	if target.is_wing:
-		return float(w.get("bias_fighter", 1.0))
-	return 1.0
+	return CombatResolution.bias_for_target(w, target)
 
 
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _skill_mult(attacker: TUnit) -> float:
-	var wd: WingData = _wing_data_for(attacker)
-	if wd != null and wd.pilot and wd.pilot.is_available():
-		return wd.pilot.skill_level / 3.0
-	return 1.0
+	return CombatResolution.skill_mult(self, attacker)
 
 
 # Roll damage given attacker stats, weapon multipliers, and a defender.
 # Defense is *not* a damage subtractor — it gates hit chance only (cannons miss
 # more, missiles/torpedoes "dodge" at impact). Once a hit is registered, the
 # damage rolled here lands in full.
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _roll_damage(attacker: TUnit, w: Dictionary, defender: TUnit, roll_key: int) -> float:
-	var dmul: float = float(w.get("damage_mul", 1.0))
-	# Cruiser Siege Mode boosts every damage roll while anchored.
-	if attacker.siege_until > _mission_time:
-		dmul *= CAP_SIEGE_DAMAGE_MUL
-	# Player Carrier Auto-Broadside — beam cannons hit harder while anchored.
-	if _broadside_buff_active(attacker, w):
-		dmul *= BROADSIDE_DAMAGE_MUL
-	var bias: float = _bias_for_target(w, defender)
-	# Deterministic roll (multiplayer Phase 1, Agent #3) — replaces global randf().
-	# roll_key is built by the caller from already-synchronized state (tick + ids)
-	# so every lockstep peer rolls the same value; preserves the variable-damage feel.
-	var roll: float = SimRand.randf_key(roll_key)
-	var att_roll: float = roll * attacker.attack_power * _skill_mult(attacker) * dmul * bias
-	if attacker.traits != null:   # HOOK outgoing_damage
-		return attacker.traits.outgoing_damage(self, attacker, w, defender,
-			att_roll * DAMAGE_SCALE)
-	return att_roll * DAMAGE_SCALE
+	return CombatResolution.roll_damage(self, attacker, w, defender, roll_key)
 
 
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
 func _apply_cannon_damage(attacker: TUnit, w: Dictionary, defender: TUnit) -> void:
-	var muzzle := _hardpoint_world(attacker, w)
-	# Per-variant FX overlay — heavier mounts and role tints. Stock / unmapped
-	# variants fall through to side-coloured 1.0 px tracers. The tracer stores
-	# the shooter's team and variant; its colour is picked at draw time
-	# (_tracer_color), never here in the sim.
-	var variant_id: String = String(w.get("variant_id", ""))
-	var fx: Dictionary = _variant_fx(variant_id)
-	var slot_class: String = String(w.get("slot_class", ""))
-	var base_w: float = float(_CANNON_BASE_WIDTH.get(slot_class, 1.0))
-	var width: float = base_w * float(fx.get("width_mul", 1.0))
-	# Per-shot accuracy roll. Cannons only — missiles/torpedoes do their own
-	# proximity + evasion roll in _advance_projectiles. The defender's defense
-	# stat (= evasion) subtracts from base hit chance scaled by EVASION_SCALE,
-	# so small / agile targets are harder to hit and capitals are easy. VETERAN
-	# pilot perk lifts the base. Floor + ceiling preserve residual randomness.
-	var evasion: float = defender.defense
-	if attacker.traits != null:   # HOOK target_evasion
-		evasion = attacker.traits.target_evasion(self, attacker, w, defender, evasion)
-	var hit_chance: float = clampf(
-		CANNON_HIT_BASE + attacker.cannon_hit_bonus - evasion * EVASION_SCALE,
-		CANNON_HIT_MIN, CANNON_HIT_MAX
-	)
-	# Deterministic per-shot rolls (multiplayer Phase 1, Agent #3). Key on already-
-	# synchronized state: sim tick, attacker id, hardpoint index, defender id. The
-	# hardpoint index disambiguates simultaneous shots from one attacker the same
-	# tick; per-purpose salts keep hit / miss-jitter / crit on independent streams.
-	# _hp_index matches the dict by IDENTITY. (Array.find compares Dictionaries
-	# by content, so two identical twin mounts used to share one index and roll
-	# identical hits and damage.)
-	var hp_index: int = _hp_index(attacker, w)
-	var base_key: int = SimRand.mix([_sim_tick, attacker.id, hp_index, defender.id])
-	if not SimRand.chance(SimRand.mix([base_key, _SALT_CANNON_HIT]), hit_chance):
-		# Miss — tracer flies past the target along the muzzle→target vector,
-		# overshooting by CANNON_MISS_OVERSHOOT with a small lateral jitter so
-		# the near-miss reads visually. No damage, no flash, no hit sound.
-		var dir: Vector2 = defender.position - muzzle
-		var dist: float = dir.length()
-		var fwd: Vector2 = (dir / dist) if dist > 0.001 else Vector2.RIGHT
-		var perp: Vector2 = Vector2(-fwd.y, fwd.x)
-		var lateral: float = SimRand.randf_range_key(
-			SimRand.mix([base_key, _SALT_CANNON_MISS]),
-			-CANNON_MISS_LATERAL, CANNON_MISS_LATERAL)
-		var miss_to: Vector2 = muzzle + fwd * (dist * CANNON_MISS_OVERSHOOT) + perp * lateral
-		_tracers.append({
-			"from": muzzle, "to": miss_to,
-			"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
-			"team": attacker.team, "variant_id": variant_id, "width": width,
-			"faction": attacker.faction,   # render look only
-			# Render only (muzzle flash on the painted gun); never read by the sim.
-			"src": attacker.id, "hp": _hp_local(attacker, muzzle),
-		})
-		return
-	# Hit — roll damage, draw tracer to target, apply.
-	var dmg := _roll_damage(attacker, w, defender, SimRand.mix([base_key, _SALT_CANNON_DMG]))
-	# ACE_PILOT perk — flat crit chance on cannon hits.
-	if attacker.perk_ace_pilot and dmg > 0.001 \
-			and SimRand.chance(SimRand.mix([base_key, _SALT_ACE_CRIT]), Weapons.ACE_CRIT_CHANCE):
-		dmg *= Weapons.ACE_CRIT_BONUS
-	_tracers.append({
-		"from": muzzle, "to": defender.position,
-		"ttl": Weapons.TRACER_LIFE, "life": Weapons.TRACER_LIFE,
-		"team": attacker.team, "variant_id": variant_id, "width": width,
-		"faction": attacker.faction,   # render look only
-		# Render only (muzzle flash on the painted gun); never read by the sim.
-		"src": attacker.id, "hp": _hp_local(attacker, muzzle),
-	})
-	if dmg > 0.001:
-		_apply_damage(attacker, defender, dmg)
+	CombatResolution.apply_cannon_damage(self, attacker, w, defender)
 
 
 # `kind` is the weapon kind that landed the hit ("cannon" / "missile" /
 # "torpedo") — read only by the incoming_damage faction hook.
-func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float,
-		kind: String = "cannon") -> void:
-	# HUNTER perk — +30% damage when the target is a capital ship.
-	if attacker.perk_hunter and _is_capital_target(defender):
-		dmg *= 1.30
-	# VETERAN_CREW (capital captain perk) — first hit each mission deals 0.
-	if defender.perk_veteran_crew and not defender.perk_veteran_crew_used:
-		defender.perk_veteran_crew_used = true
-		dmg = 0.0
-	# Per-defender incoming damage scalar (e.g. fortified DEFEND station).
-	dmg *= defender.hull_damage_mul
-	# RELIEVE pre-arrival shield (Mechanism A): allied NPC capitals take reduced
-	# damage until the carrier reaches the relief, so the wounded line (esp. the
-	# 25%-hull critical ally) survives the short approach instead of evaporating
-	# on the first frame. Lifts the instant relief is reached.
-	if defender.is_npc_capital and not _relieve_relief_reached \
-			and _mission and _mission.mission_type == MissionData.MissionType.RELIEVE:
-		dmg *= RELIEVE_PRE_ARRIVAL_DR
-	if defender.traits != null:   # HOOK incoming_damage
-		dmg = defender.traits.incoming_damage(self, attacker, defender, dmg, kind)
-	defender.hull -= dmg
-	# Any hit counts as being under fire, also one a shield or VETERAN_CREW
-	# absorbed in full: CARRIER_JUMP_FIRE_GRACE must not let a shielded carrier
-	# jump out while it is being shot.
-	defender.last_damaged_mission_time = _mission_time
-	_flashes.append({"pos": defender.position, "ttl": 0.28})
-	if defender.is_carrier and defender.team == 0:
-		_carrier_hit_flash = maxf(_carrier_hit_flash, 0.45)
-		SoundManager.combat_hit()
-	# Enemy Frigate Phantom Veil — passive hull trigger. When a live enemy
-	# frigate's hull first crosses below PHANTOM_VEIL_THRESHOLD, cloak it for
-	# a survival reflex / re-engage window. Once per life — phantom_veil_used
-	# latches forever after.
-	if defender.team == 1 and defender.unit_type == "frigate" \
-			and not defender.phantom_veil_used \
-			and defender.hull > 0.0 and defender.hull < PHANTOM_VEIL_THRESHOLD:
-		_trigger_phantom_veil(defender)
-	# STRIKE primary escape threshold — when the primary's hull first crosses
-	# below STRIKE_ESCAPE_HULL, it breaks contact and sprints for the far edge.
-	# Latched on strike_runner so it only triggers once per mission; the
-	# WITHDRAWING posture sets strike_runner at spawn so this is a no-op for
-	# that case (the WITHDRAW fail boundary in _check_mission handles a clean
-	# escape from full hull). REPAIRING resets speed to its class default since
-	# the posture had pinned it to 0.
-	if defender.team == 1 and defender.is_primary_target \
-			and not defender.strike_runner \
-			and _mission and _mission.mission_type == MissionData.MissionType.STRIKE \
-			and defender.hull > 0.0 and defender.hull < STRIKE_ESCAPE_HULL:
-		_trigger_strike_escape(defender)
-	if defender.hull <= 0.0:
-		_on_unit_killed(attacker, defender)
+# DEFINED in scripts/sim/CombatResolution.gd (RefactorPlan Phase 4 step 12b).
+func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float, kind: String = "cannon") -> void:
+	CombatResolution.apply_damage(self, attacker, defender, dmg, kind)
 
 
 # Death half of _apply_damage, split out ahead of the CombatResolution
