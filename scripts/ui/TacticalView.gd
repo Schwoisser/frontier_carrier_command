@@ -7695,45 +7695,56 @@ func _apply_damage(attacker: TUnit, defender: TUnit, dmg: float,
 			and defender.hull > 0.0 and defender.hull < STRIKE_ESCAPE_HULL:
 		_trigger_strike_escape(defender)
 	if defender.hull <= 0.0:
-		defender.hull = 0.0
-		attacker.kills += 1
-		_spawn_explosion(defender)
-		if attacker.traits != null:   # HOOK on_kill
-			attacker.traits.on_kill(self, attacker, defender)
-		if defender.traits != null:   # HOOK on_death
-			defender.traits.on_death(self, defender, attacker)
-		# INTERCEPT: count probes killed forward (deep half of the map) — gates
-		# the tier-3 reinforcement bonus toward forward-deploying, not camping.
-		if defender.team == 1 and _mission \
-				and _mission.mission_type == MissionData.MissionType.INTERCEPT \
-				and defender.position.x > WORLD_W * 0.5:
-			_intercept_forward_kills += 1
-		if defender.team == 1 and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
-			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
-			_enemy_killed_by_class[k] = int(_enemy_killed_by_class[k]) + 1
-			# Stream the same one-class delta to the current sector (Part 4).
-			_pending_war_kills[k] = int(_pending_war_kills.get(k, 0)) + 1
-		elif defender.is_npc_capital and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
-			# Same lowercase keys (frigate / destroyer / cruiser / carrier)
-			# regardless of team — sector friendly_fleet uses the same schema.
-			var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
-			_friendly_killed_by_class[k] = int(_friendly_killed_by_class[k]) + 1
-			# Stream the same one-class delta to the current sector (Part 4).
-			_pending_war_losses[k] = int(_pending_war_losses.get(k, 0)) + 1
-		# Carrier-class enemy down: any wings still in its hangar burn with it.
-		if defender.team == 1 and ENEMY_HANGAR_COMPOSITION.has(defender.unit_type):
-			for child: TUnit in _units.values():
-				if child.team == 1 and child.is_wing \
-						and child.parent_id == defender.id and child.docked \
-						and child.hull > 0.0:
-					child.hull = 0.0
-					_spawn_explosion(child)
-					if child.traits != null:   # HOOK on_death
-						child.traits.on_death(self, child, attacker)
-		print("[Tactical] %s destroyed (team %d, primary=%s)" % [
-			defender.unit_type, defender.team,
-			str(defender.is_primary_target)
-		])
+		_on_unit_killed(attacker, defender)
+
+
+# Death half of _apply_damage, split out ahead of the CombatResolution
+# extraction (RefactorPlan Phase 4 step 12). Everything here is war-ledger,
+# mission-bookkeeping and FX — i.e. the half that must STAY on the view when
+# the hull arithmetic moves into the module. The combat module calls this back
+# through `view._on_unit_killed(...)`; it is never a module static.
+# Preconditions (held by the single caller): defender.hull <= 0.0, and this
+# runs exactly once per death.
+func _on_unit_killed(attacker: TUnit, defender: TUnit) -> void:
+	defender.hull = 0.0
+	attacker.kills += 1
+	_spawn_explosion(defender)
+	if attacker.traits != null:   # HOOK on_kill
+		attacker.traits.on_kill(self, attacker, defender)
+	if defender.traits != null:   # HOOK on_death
+		defender.traits.on_death(self, defender, attacker)
+	# INTERCEPT: count probes killed forward (deep half of the map) — gates
+	# the tier-3 reinforcement bonus toward forward-deploying, not camping.
+	if defender.team == 1 and _mission \
+			and _mission.mission_type == MissionData.MissionType.INTERCEPT \
+			and defender.position.x > WORLD_W * 0.5:
+		_intercept_forward_kills += 1
+	if defender.team == 1 and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
+		var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
+		_enemy_killed_by_class[k] = int(_enemy_killed_by_class[k]) + 1
+		# Stream the same one-class delta to the current sector (Part 4).
+		_pending_war_kills[k] = int(_pending_war_kills.get(k, 0)) + 1
+	elif defender.is_npc_capital and _ENEMY_TYPE_TO_CLASS.has(defender.unit_type):
+		# Same lowercase keys (frigate / destroyer / cruiser / carrier)
+		# regardless of team — sector friendly_fleet uses the same schema.
+		var k: String = _ENEMY_TYPE_TO_CLASS[defender.unit_type]
+		_friendly_killed_by_class[k] = int(_friendly_killed_by_class[k]) + 1
+		# Stream the same one-class delta to the current sector (Part 4).
+		_pending_war_losses[k] = int(_pending_war_losses.get(k, 0)) + 1
+	# Carrier-class enemy down: any wings still in its hangar burn with it.
+	if defender.team == 1 and ENEMY_HANGAR_COMPOSITION.has(defender.unit_type):
+		for child: TUnit in _units.values():
+			if child.team == 1 and child.is_wing \
+					and child.parent_id == defender.id and child.docked \
+					and child.hull > 0.0:
+				child.hull = 0.0
+				_spawn_explosion(child)
+				if child.traits != null:   # HOOK on_death
+					child.traits.on_death(self, child, attacker)
+	print("[Tactical] %s destroyed (team %d, primary=%s)" % [
+		defender.unit_type, defender.team,
+		str(defender.is_primary_target)
+	])
 
 
 # Enemy Frigate Phantom Veil — passive once-per-life cloak triggered when the
