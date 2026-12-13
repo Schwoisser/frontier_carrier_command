@@ -153,6 +153,7 @@ func _init() -> void:
 func run() -> void:
 	_fallback_if_not_drawn()
 	_test_draw_ran()
+	_test_rosette_geometry()
 	_test_ship_sprite_path()
 	_test_fallback_path()
 	_test_fx_returns()
@@ -644,6 +645,36 @@ func _draw_everything(c: ScratchCanvas, full: bool) -> void:
 		TacticalHud.draw_perf_hud(c, font, func(_ph: String) -> float: return 0.0,
 			0, 0, 1.0)
 
+	# Rosette. Every slice index is drawn (hover on one, idle on the rest) so
+	# both colour arms and all six glyphs are exercised; -1 is the no-hover
+	# case the first frame actually uses.
+	c.mark("TacticalHud.draw_rosette")
+	TacticalHud.draw_rosette(c, font, Vector2(640, 360), -1, 0, "FTR")
+	if full:
+		for sl: int in range(TacticalHud.ROSETTE_SLICES):
+			TacticalHud.draw_rosette(c, font, Vector2(640, 360), sl, sl, "HVY")
+	c.mark("TacticalHud.rosette_glyph")
+	for gi: int in range(TacticalHud.ROSETTE_SLICES):
+		TacticalHud.rosette_glyph(c, Vector2(200 + gi * 30, 500), gi)
+
+	# rosette_slice_at is the INVERSE of rosette_slice_angle and is called
+	# straight out of TacticalView._input. A drift between the two is a
+	# "clicked ATTACK, got PATROL" bug, so pin the round trip: the point at a
+	# slice's own mid-angle must hit that slice. Same shape as the
+	# minimap_rect / minimap_to_world pinning below.
+	var ros_c := Vector2(640.0, 360.0)
+	var ros_rt: Array = []
+	var ros_mid: float = (TacticalHud.ROSETTE_R_IN + TacticalHud.ROSETTE_R_OUT) * 0.5
+	for si: int in range(TacticalHud.ROSETTE_SLICES):
+		var a: float = TacticalHud.rosette_slice_angle(si)
+		ros_rt.append(TacticalHud.rosette_slice_at(
+			ros_c + Vector2(cos(a), sin(a)) * ros_mid, ros_c))
+	c.obs["rosette_round_trip"] = ros_rt
+	# Inside the hub and outside the rim are both "no slice".
+	c.obs["rosette_miss_in"] = TacticalHud.rosette_slice_at(ros_c, ros_c)
+	c.obs["rosette_miss_out"] = TacticalHud.rosette_slice_at(
+		ros_c + Vector2(TacticalHud.ROSETTE_R_OUT + 40.0, 0.0), ros_c)
+
 	# The rect and its inverse are not draw entry points (no CanvasItem), so
 	# the coverage scan does not see them — but they are the mapping the blip
 	# loop above inverts, and a drift between the two is a click-to-pan bug.
@@ -808,6 +839,22 @@ func _test_draw_ran() -> void:
 	else:
 		ok("the entry points ran inside a live _draw() (passes=%d)" % _canvas.passes,
 			_canvas.passes > 0)
+
+
+# Rosette geometry — the inverse pair TacticalView._input depends on. A drift
+# between rosette_slice_angle and rosette_slice_at is a "clicked ATTACK, got
+# PATROL" bug, and nothing else in the suite would see it.
+func _test_rosette_geometry() -> void:
+	if _canvas == null or not _canvas.done:
+		return
+	var obs: Dictionary = _canvas.obs
+	var rrt: Array = obs.get("rosette_round_trip", [])
+	eq("every rosette slice round-trips through its own mid-angle",
+		rrt, [0, 1, 2, 3, 4, 5])
+	eq("a click in the rosette hub selects no slice",
+		int(obs.get("rosette_miss_in", 0)), -1)
+	eq("a click outside the rosette rim selects no slice",
+		int(obs.get("rosette_miss_out", 0)), -1)
 
 
 func _test_ship_sprite_path() -> void:

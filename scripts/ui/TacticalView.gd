@@ -8796,147 +8796,29 @@ func _draw_resbar(font: Font, x: float, y: float, label: String,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_TEXT)
 
 
-# Order rosette geometry (§16)
-const ROSETTE_R_OUT := 92.0
-const ROSETTE_R_IN  := 32.0
-const ROSETTE_SLICES := 6
-const ROSETTE_LABELS := ["ESCORT", "ATTACK", "STRIKE",
-	"PATROL", "RECALL", "RECON"]
+# Order rosette geometry (§16) — MOVED to scripts/ui/TacticalHud.gd with the
+# rosette itself. Nothing outside that module reads them any more.
 
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _rosette_slice_angle(i: int) -> float:
-	# Slice 0 sits at top (-π/2). Increases CW.
-	return -PI * 0.5 + (float(i) / float(ROSETTE_SLICES)) * TAU
+	return TacticalHud.rosette_slice_angle(i)
 
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _rosette_slice_at(screen_pos: Vector2) -> int:
-	var d: Vector2 = screen_pos - _rosette_center
-	var dist: float = d.length()
-	if dist < ROSETTE_R_IN or dist > ROSETTE_R_OUT + 22.0:
-		return -1
-	var ang: float = atan2(d.y, d.x)
-	# Snap angle into [-π/2, 3π/2] so slice 0 (top) is the first range
-	var rel: float = fposmod(ang - (-PI * 0.5 - PI / float(ROSETTE_SLICES)), TAU)
-	return int(rel / (TAU / float(ROSETTE_SLICES))) % ROSETTE_SLICES
+	return TacticalHud.rosette_slice_at(screen_pos, _rosette_center)
 
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _draw_rosette(font: Font, wing: TUnit) -> void:
-	var c := _rosette_center
-	# Backdrop dim ring + crosshairs (mirrors §16 grid)
-	draw_arc(c, ROSETTE_R_OUT + 18.0, 0.0, TAU, 64,
-		Color(0.14, 0.26, 0.20, 0.55), 0.6)
-	draw_line(c + Vector2(-ROSETTE_R_OUT - 28.0, 0),
-		c + Vector2(ROSETTE_R_OUT + 28.0, 0),
-		Color(0.14, 0.26, 0.20, 0.5), 0.5)
-	draw_line(c + Vector2(0, -ROSETTE_R_OUT - 28.0),
-		c + Vector2(0,  ROSETTE_R_OUT + 28.0),
-		Color(0.14, 0.26, 0.20, 0.5), 0.5)
-
-	var step: float = TAU / float(ROSETTE_SLICES)
-
-	# Slice donut wedges
-	for i in ROSETTE_SLICES:
-		var a0: float = _rosette_slice_angle(i) - step * 0.5
-		var a1: float = _rosette_slice_angle(i) + step * 0.5
-		var pts := PackedVector2Array()
-		# Outer arc forward
-		var n_arc := 10
-		for k in range(n_arc + 1):
-			var t: float = float(k) / float(n_arc)
-			var ang: float = lerp(a0, a1, t)
-			pts.append(c + Vector2(cos(ang), sin(ang)) * ROSETTE_R_OUT)
-		# Inner arc back
-		for k in range(n_arc + 1):
-			var t: float = float(k) / float(n_arc)
-			var ang: float = lerp(a1, a0, t)
-			pts.append(c + Vector2(cos(ang), sin(ang)) * ROSETTE_R_IN)
-		var hi: bool = (i == _rosette_hover)
-		# Hover slice lifts toward C_SELECT (UI.html board 2); idle stays a
-		# faint panel-green wedge.
-		var fill: Color = Color(C_SELECT.r, C_SELECT.g, C_SELECT.b, 0.28) if hi \
-			else Color(0.06, 0.22, 0.12, 0.55)
-		draw_colored_polygon(pts, fill)
-		pts.append(pts[0])
-		draw_polyline(pts, C_SELECT if hi else C_ACCENT, 1.4 if hi else 1.0)
-
-		# Glyph at radial midpoint
-		var mid_a: float = _rosette_slice_angle(i)
-		var mid_r: float = (ROSETTE_R_OUT + ROSETTE_R_IN) * 0.5
-		var gp: Vector2 = c + Vector2(cos(mid_a), sin(mid_a)) * mid_r
-		_rosette_glyph(gp, i)
-
-		# Outer label
-		var lp: Vector2 = c + Vector2(cos(mid_a), sin(mid_a)) * (ROSETTE_R_OUT + 14.0)
-		var lab: String = ROSETTE_LABELS[i]
-		var l_size := font.get_string_size(lab,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
-		var l_col: Color = C_SELECT if hi else C_FRIENDLY
-		draw_string(font, lp - Vector2(l_size.x * 0.5, -3.5),
-			lab, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, l_col)
-
-		# Inner key digit
-		var kp: Vector2 = c + Vector2(cos(mid_a), sin(mid_a)) * (ROSETTE_R_IN + 12.0)
-		draw_string(font, kp + Vector2(-3, 4),
-			"%d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_DIM)
-
-	# Center hub: bay tag + class
-	draw_circle(c, ROSETTE_R_IN, Color(0.04, 0.06, 0.10, 0.95))
-	draw_arc(c, ROSETTE_R_IN, 0.0, TAU, 48, C_ACCENT, 1.4)
-	var bay_lbl := "B%d" % (wing.wing_idx + 1)
-	var bay_size := font.get_string_size(bay_lbl,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-	draw_string(font, c + Vector2(-bay_size.x * 0.5, -2),
-		bay_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, C_ACCENT)
-	var cls_lbl: String = _hull_label(wing)
-	var cls_size := font.get_string_size(cls_lbl,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
-	draw_string(font, c + Vector2(-cls_size.x * 0.5, 12),
-		cls_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, C_FRIENDLY)
+	TacticalHud.draw_rosette(self, font, _rosette_center, _rosette_hover,
+		wing.wing_idx, _hull_label(wing))
 
 
+# DEFINED in scripts/ui/TacticalHud.gd (RefactorPlan Phase 4 step 15).
 func _rosette_glyph(p: Vector2, slice_idx: int) -> void:
-	# Compact silhouettes per §16 — drawn relative to point p.
-	match slice_idx:
-		0:   # ESCORT — shield
-			var pts := PackedVector2Array([
-				p + Vector2( 0, -7),
-				p + Vector2( 6, -3),
-				p + Vector2( 6,  4),
-				p + Vector2( 0,  8),
-				p + Vector2(-6,  4),
-				p + Vector2(-6, -3),
-			])
-			pts.append(pts[0])
-			draw_polyline(pts, C_ACCENT, 1.2)
-		1:   # ATTACK — solid triangle
-			var pts := PackedVector2Array([
-				p + Vector2( 0, -7),
-				p + Vector2( 6,  5),
-				p + Vector2(-6,  5),
-			])
-			draw_colored_polygon(pts, C_ACCENT)
-		2:   # STRIKE — circle + crosshair line
-			draw_arc(p, 6.0, 0.0, TAU, 24, C_ACCENT, 1.2)
-			draw_line(p + Vector2(0, -9), p + Vector2(0, 6), C_ACCENT, 1.2)
-		3:   # PATROL — dashed circle + center dot
-			var seg := 12
-			for k in seg:
-				if k % 2 == 0:
-					var a0: float = float(k) / float(seg) * TAU
-					var a1: float = float(k + 1) / float(seg) * TAU
-					draw_line(
-						p + Vector2(cos(a0), sin(a0)) * 6.0,
-						p + Vector2(cos(a1), sin(a1)) * 6.0,
-						C_ACCENT, 1.0)
-			draw_circle(p, 1.4, C_ACCENT)
-		4:   # RECALL — chevron + downstroke
-			draw_line(p + Vector2(-6, -4), p + Vector2(0, 2), C_ACCENT, 1.4)
-			draw_line(p + Vector2(0, 2), p + Vector2(6, -4), C_ACCENT, 1.4)
-			draw_line(p + Vector2(0, 2), p + Vector2(0, 9), C_ACCENT, 1.4)
-		5:   # RECON — cross + center dot
-			draw_line(p + Vector2(0, -7), p + Vector2(0, 7), C_ACCENT, 1.2)
-			draw_line(p + Vector2(-7, 0), p + Vector2(7, 0), C_ACCENT, 1.2)
-			draw_circle(p, 1.4, C_ACCENT)
+	TacticalHud.rosette_glyph(self, p, slice_idx)
 
 
 func _draw_engagement_readouts(font: Font) -> void:
