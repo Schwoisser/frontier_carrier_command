@@ -12,7 +12,7 @@ Roster, ordnance, loadout, armory, and orders. For per-airframe role / lineage /
 
 ## Wing Roster
 
-Stats below are read from `WING_STATS` in `TacticalView.gd`. **Def is evasion** — a 0–1 hit-chance penalty stat. Smaller / more agile airframes have higher values; capitals have low values because they're easy to hit. See `combat.md` § Damage Formula for how the evasion stat folds into cannon hit chance and missile/torpedo dodge rolls.
+Stats below are read from `WING_STATS` in `TacticalBalance.gd`. **Def is evasion** — a 0–1 hit-chance penalty stat. Smaller / more agile airframes have higher values; capitals have low values because they're easy to hit. See `combat.md` § Damage Formula for how the evasion stat folds into cannon hit chance and missile/torpedo dodge rolls.
 
 | Type | Slots | Speed | Atk | Def | Turn | Detect | Role | Unlock |
 |---|---|---|---|---|---|---|---|---|

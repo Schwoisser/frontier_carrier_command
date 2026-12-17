@@ -6,6 +6,8 @@ extends RefCounted
 #
 # Helper owned by TacticalView; all state lives on the view (`tv`).
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
+const Style = preload("res://scripts/ui/tactical/TacticalStyle.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 
 var tv: TV
@@ -23,26 +25,26 @@ func _draw_world() -> void:
 	var local_team: int = tv._local_team
 	# Background: the painted region backdrop (a child node drawn behind this
 	# one) or, where its art is missing, the flat fill + procedural galaxies.
-	tv._perf_begin("draw_starfield")
+	tv._profiler.begin("draw_starfield")
 	var painted: bool = tv._backdrop_view()
 	if not painted:
-		tv.draw_rect(Rect2(0, 0, 1280, 720), TV.C_BG)
+		tv.draw_rect(Rect2(0, 0, 1280, 720), Style.C_BG)
 	_draw_starfield(painted)
-	tv._perf_end("draw_starfield")
-	tv._perf_begin("draw_grid")
+	tv._profiler.finish("draw_starfield")
+	tv._profiler.begin("draw_grid")
 	_draw_grid()
-	tv._perf_end("draw_grid")
+	tv._profiler.finish("draw_grid")
 
 	# Map hazards (drawn early so units render on top)
-	tv._perf_begin("draw_hazards")
+	tv._profiler.begin("draw_hazards")
 	_draw_hazards()
-	tv._perf_end("draw_hazards")
+	tv._profiler.finish("draw_hazards")
 
 	# Mixed world overlays — pings, jump-out ring, scan zones, escort marker,
 	# jump points, retreat JP, station hull bar, waypoints, range rings. Wrapped
 	# as a single section to flush out the ~15 ms previously unattributed inside
 	# draw_world; sub-split if any single overlay dominates.
-	tv._perf_begin("draw_overlays")
+	tv._profiler.begin("draw_overlays")
 
 	# Active sensor pings — expanding ring + faint reveal disk. Drawn early so
 	# blips sit on top.
@@ -50,20 +52,20 @@ func _draw_world() -> void:
 		for ping: Dictionary in tv._pings:
 			var pp: Vector2 = ping.get("pos", Vector2.ZERO)
 			var pttl: float = ping.get("ttl", 0.0)
-			var plife: float = ping.get("life", TV.PING_DURATION)
+			var plife: float = ping.get("life", Balance.PING_DURATION)
 			if plife <= 0.0:
 				continue
 			var t: float = clamp(1.0 - pttl / plife, 0.0, 1.0)   # 0 → 1 over life
-			var r_ring: float = TV.PING_RADIUS * t * cam_zoom
+			var r_ring: float = Balance.PING_RADIUS * t * cam_zoom
 			var sp: Vector2 = tv.w2s(pp)
 			# Expanding wavefront — bright ring fading as it widens
 			var ring_a: float = (1.0 - t) * 0.85
 			tv.draw_arc(sp, r_ring, 0.0, TAU, 48,
-				Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, ring_a), 1.4)
+				Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, ring_a), 1.4)
 			# Faint reveal disk — full radius, gentle fade
-			var disk_r: float = TV.PING_RADIUS * cam_zoom
+			var disk_r: float = Balance.PING_RADIUS * cam_zoom
 			tv.draw_arc(sp, disk_r, 0.0, TAU, 56,
-				Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.10 * (1.0 - t)), 1.0)
+				Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.10 * (1.0 - t)), 1.0)
 
 	# CARRIER_STRIKE — jump-out charge ring around the primary enemy carrier
 	# while its hyperspace drive is spooling. Pulsing accent ring scales with
@@ -75,17 +77,17 @@ func _draw_world() -> void:
 		var pcar: TV.TUnit = all_units[tv._primary_id] as TV.TUnit
 		if pcar.jump_out_threshold_triggered and pcar.jump_out_until > 0.0:
 			var remaining: float = maxf(0.0, pcar.jump_out_until - mission_time)
-			var frac: float = clampf(remaining / TV.CARRIER_JUMP_DURATION, 0.0, 1.0)
+			var frac: float = clampf(remaining / Balance.CARRIER_JUMP_DURATION, 0.0, 1.0)
 			var sp_c: Vector2 = tv.w2s(pcar.position)
 			# Outer ring contracts from ~180 px world space → ~60 px as the
 			# timer expires; alpha pulses with _pulse for a "charging" feel.
 			var r_outer: float = (60.0 + 120.0 * frac) * cam_zoom
 			var pulse_a: float = 0.55 + absf(sin(pulse_t * 1.6)) * 0.35
 			tv.draw_arc(sp_c, r_outer, 0.0, TAU, 48,
-				Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, pulse_a), 1.6)
+				Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, pulse_a), 1.6)
 			# Inner ring at half radius — steady but slightly dimmer.
 			tv.draw_arc(sp_c, r_outer * 0.55, 0.0, TAU, 36,
-				Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.35), 1.0)
+				Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.35), 1.0)
 
 	# Carrier In-System Jump — charge ring + destination marker for EVERY
 	# channeling carrier, friend or foe (Agent #6). The telegraph is deliberate:
@@ -99,12 +101,12 @@ func _draw_world() -> void:
 		if tv._fog_hidden(ijc):
 			continue
 		var ij_frac: float = clampf(
-			ijc.insys_jump_remaining / TV.CARRIER_INSYS_JUMP_CHANNEL, 0.0, 1.0)
+			ijc.insys_jump_remaining / Balance.CARRIER_INSYS_JUMP_CHANNEL, 0.0, 1.0)
 		var ij_sp: Vector2 = tv.w2s(ijc.position)
 		# Side-relative, like every other blip: cyan for a carrier on YOUR side
 		# (C_ACCENT rather than _side_color's green — the charge ring is an
 		# ability tell, not a hull), danger red for the opposition.
-		var ij_col: Color = TV.C_ACCENT if tv._is_friendly_view(ijc) else TV.C_ENEMY
+		var ij_col: Color = Style.C_ACCENT if tv._is_friendly_view(ijc) else Style.C_ENEMY
 		# Ring CONTRACTS as the jump nears — a filling gauge read inward.
 		var ij_r: float = (70.0 + 150.0 * ij_frac) * cam_zoom
 		var ij_a: float = 0.55 + absf(sin(pulse_t * 2.2)) * 0.35
@@ -120,17 +122,17 @@ func _draw_world() -> void:
 
 	# Armed in-system jump — preview ring at the cursor-clamped destination plus
 	# the ability's reach, so the player sees the envelope before committing.
-	if tv._insysjump_armed and tv._carrier_id in all_units:
+	if tv.ui.insysjump_armed and tv._carrier_id in all_units:
 		var ij_src: TV.TUnit = all_units[tv._carrier_id]
 		var ij_ssp: Vector2 = tv.w2s(ij_src.position)
-		tv.draw_arc(ij_ssp, TV.CARRIER_INSYS_JUMP_RANGE * cam_zoom, 0.0, TAU, 72,
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.22), 1.0)
+		tv.draw_arc(ij_ssp, Balance.CARRIER_INSYS_JUMP_RANGE * cam_zoom, 0.0, TAU, 72,
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.22), 1.0)
 		var ij_prev: Vector2 = tv.w2s(tv._clamp_insys_jump_dest(
 			ij_src.position, tv.s2w(tv.get_local_mouse_position())))
 		tv.draw_arc(ij_prev, 26.0 * cam_zoom, 0.0, TAU, 28,
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.75), 1.6)
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.75), 1.6)
 		_draw_dashed_line(ij_ssp, ij_prev,
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.4), 1.0, 10.0, 8.0)
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.4), 1.0, 10.0, 8.0)
 
 	# Scan zone(s)
 	if not tv._scan_nodes.is_empty():
@@ -140,10 +142,10 @@ func _draw_world() -> void:
 	if tv._escort_dest != Vector2.ZERO:
 		var dsp := tv.w2s(tv._escort_dest)
 		if tv._on_screen(dsp, 40.0):
-			tv.draw_arc(dsp, 18.0, 0.0, TAU, 24, Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.55), 1.2)
-			tv.draw_arc(dsp, 6.0,  0.0, TAU, 12, TV.C_ACCENT, 1.5)
+			tv.draw_arc(dsp, 18.0, 0.0, TAU, 24, Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.55), 1.2)
+			tv.draw_arc(dsp, 6.0,  0.0, TAU, 12, Style.C_ACCENT, 1.5)
 			tv.draw_string(ThemeDB.fallback_font, dsp + Vector2(10, 4),
-				"EXIT", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, TV.C_DIM)
+				"EXIT", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Style.C_DIM)
 
 	# NOTE: the old red "JP" rings (drawn from _jump_points) were removed — those
 	# were legacy enemy-wave / stealth spawn origins from the pre-persistent-hub
@@ -163,13 +165,13 @@ func _draw_world() -> void:
 	if tv._base_pos != Vector2.ZERO:
 		var bsp := tv.w2s(tv._base_pos)
 		if tv._on_screen(bsp, 80.0):
-			var docked: bool = tv._carrier_at_friendly_base()
+			var docked: bool = tv._logistics._carrier_at_friendly_base()
 			var bpulse: float = 0.45 + abs(sin(pulse_t * 1.2)) * 0.35
-			var bcol: Color = TV.C_ACCENT if docked else TV.C_DIM
+			var bcol: Color = Style.C_ACCENT if docked else Style.C_DIM
 			var bring := Color(bcol.r, bcol.g, bcol.b, bpulse)
 			var bfaint := Color(bcol.r, bcol.g, bcol.b, bpulse * 0.45)
 			# Dock-zone activation radius (matches DOCK_RADIUS, scales with zoom).
-			var dr: float = TV.DOCK_RADIUS * cam_zoom
+			var dr: float = Balance.DOCK_RADIUS * cam_zoom
 			tv.draw_arc(bsp, dr, 0.0, TAU, 36, bfaint, 1.0)
 			# Station glyph — hexagon ring + inner hub (radar-station read).
 			var hex := PackedVector2Array()
@@ -190,7 +192,7 @@ func _draw_world() -> void:
 				"FRIENDLY BASE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bcol)
 			if docked:
 				tv.draw_string(ThemeDB.fallback_font, bsp + Vector2(-30, 30),
-					"[ DOCKED — SHOP / DRYDOCK ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, TV.C_ACCENT)
+					"[ DOCKED — SHOP / DRYDOCK ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Style.C_ACCENT)
 
 	# Travel jump points (Part 2) — one per adjacent sector. Ring tinted by the
 	# DESTINATION sector's control color (friendly green / contested amber /
@@ -203,7 +205,7 @@ func _draw_world() -> void:
 	# the mission. -1 when no designation / unreachable.
 	var objective_hop := -1
 	if GameManager.designated_target_idx >= 0:
-		objective_hop = tv._next_hop_toward(GameManager.designated_target_idx)
+		objective_hop = tv._missions._next_hop_toward(GameManager.designated_target_idx)
 		if objective_hop < 0:
 			# Fall back to direct adjacency to the designated target.
 			objective_hop = GameManager.designated_target_idx
@@ -220,7 +222,7 @@ func _draw_world() -> void:
 		var ring_col := Color(dest_col.r, dest_col.g, dest_col.b, pulse if here else pulse * 0.7)
 		var faint_col := Color(dest_col.r, dest_col.g, dest_col.b, pulse * 0.40)
 		# Activation radius (matches TRAVEL_JP_RADIUS, scales with zoom).
-		var tr: float = TV.TRAVEL_JP_RADIUS * cam_zoom
+		var tr: float = Balance.TRAVEL_JP_RADIUS * cam_zoom
 		tv.draw_arc(jsp, tr, 0.0, TAU, 36, faint_col, 1.0)
 		# Dashed outer ring (8 dashes), brighter when the carrier is parked here.
 		var outer_r: float = 18.0
@@ -250,12 +252,12 @@ func _draw_world() -> void:
 			dest_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, dest_col)
 		if here:
 			tv.draw_string(ThemeDB.fallback_font, jsp + Vector2(-22, 32),
-				"[ JUMP READY ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, TV.C_ACCENT)
+				"[ JUMP READY ]", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Style.C_ACCENT)
 		# Objective highlight — extra orange ring + "OBJECTIVE" tag on the JP that
 		# advances the designated mission, drawn on top of the destination ring.
 		if is_objective:
 			var obj_pulse: float = 0.55 + abs(sin(pulse_t * 1.4)) * 0.4
-			var obj_col := Color(TV.C_PRIMARY.r, TV.C_PRIMARY.g, TV.C_PRIMARY.b, obj_pulse)
+			var obj_col := Color(Style.C_PRIMARY.r, Style.C_PRIMARY.g, Style.C_PRIMARY.b, obj_pulse)
 			tv.draw_arc(jsp, 23.0, 0.0, TAU, 36, obj_col, 2.0)
 			var obj_lbl := "OBJECTIVE"
 			var obj_w := ThemeDB.fallback_font.get_string_size(
@@ -268,25 +270,25 @@ func _draw_world() -> void:
 		var st: TV.TUnit = all_units[tv._station_id]
 		if st.hull > 0.0:
 			var ssp := tv.w2s(st.position)
-			tv._hud._draw_hull_bar(ssp.x - 24, ssp.y - 30, 48, 5, st.hull, tv._pct_col(st.hull))
+			tv._hud._draw_hull_bar(ssp.x - 24, ssp.y - 30, 48, 5, st.hull, Style.percentage_color(st.hull))
 
 	# Carrier waypoints
 	if tv._carrier_id in all_units:
 		_draw_waypoints(all_units[tv._carrier_id])
 
 	# Wing waypoints (selected wing only)
-	if tv._selected_id in all_units:
-		var sw: TV.TUnit = all_units[tv._selected_id]
+	if tv.ui.selected_id in all_units:
+		var sw: TV.TUnit = all_units[tv.ui.selected_id]
 		if sw.is_wing and not sw.waypoints.is_empty():
 			_draw_wing_waypoints(sw)
 
 	# Unit range rings for selected wing
-	if tv._selected_id in all_units:
-		var su: TV.TUnit = all_units[tv._selected_id]
+	if tv.ui.selected_id in all_units:
+		var su: TV.TUnit = all_units[tv.ui.selected_id]
 		if su.is_wing and not su.docked:
 			var rsp := tv.w2s(su.position)
 			tv.draw_arc(rsp, su.attack_range * cam_zoom, 0.0, TAU, 48,
-				Color(TV.C_FRIENDLY.r, TV.C_FRIENDLY.g, TV.C_FRIENDLY.b, 0.18), 1.0)
+				Color(Style.C_FRIENDLY.r, Style.C_FRIENDLY.g, Style.C_FRIENDLY.b, 0.18), 1.0)
 
 	# Primary target range ring (always visible)
 	if tv._primary_id in all_units:
@@ -294,15 +296,15 @@ func _draw_world() -> void:
 		if pt.hull > 0.0:
 			var psp := tv.w2s(pt.position)
 			tv.draw_arc(psp, pt.attack_range * cam_zoom, 0.0, TAU, 48,
-				Color(TV.C_PRIMARY.r, TV.C_PRIMARY.g, TV.C_PRIMARY.b, 0.15), 1.0)
+				Color(Style.C_PRIMARY.r, Style.C_PRIMARY.g, Style.C_PRIMARY.b, 0.15), 1.0)
 
-	tv._perf_end("draw_overlays")
+	tv._profiler.finish("draw_overlays")
 
 	# Detection radius rings for friendly units (§06 F6: outer disk + ring,
 	# inner ring at ~55% radius, all at low alpha). Skipped at strategic zoom —
 	# rings collapse to noise and the loop is the heaviest per-unit draw.
-	tv._perf_begin("draw_detect_arcs")
-	if cam_zoom >= TV.LOW_ZOOM_GATE:
+	tv._profiler.begin("draw_detect_arcs")
+	if cam_zoom >= Style.LOW_ZOOM_GATE:
 		for unit: TV.TUnit in all_units.values():
 			if unit.team != local_team or unit.hull <= 0.0 or unit.docked \
 					or unit.detect_range <= 0.0:
@@ -321,20 +323,20 @@ func _draw_world() -> void:
 				continue
 			var r_in:  float = r_out * 0.556       # 20/36 from F6 spec
 			# Faint disk fill (8% accent): one native filled circle.
-			tv.draw_circle(dsp, r_out, Color(TV.C_FRIENDLY.r, TV.C_FRIENDLY.g, TV.C_FRIENDLY.b, 0.05))
+			tv.draw_circle(dsp, r_out, Color(Style.C_FRIENDLY.r, Style.C_FRIENDLY.g, Style.C_FRIENDLY.b, 0.05))
 			# Outer rim (40% alpha)
 			tv.draw_arc(dsp, r_out, 0.0, TAU, 48,
-				Color(TV.C_FRIENDLY.r, TV.C_FRIENDLY.g, TV.C_FRIENDLY.b, 0.18), 0.8)
+				Color(Style.C_FRIENDLY.r, Style.C_FRIENDLY.g, Style.C_FRIENDLY.b, 0.18), 0.8)
 			# Inner ring (40% alpha, thin)
 			tv.draw_arc(dsp, r_in, 0.0, TAU, 36,
-				Color(TV.C_FRIENDLY.r, TV.C_FRIENDLY.g, TV.C_FRIENDLY.b, 0.14), 0.6)
-	tv._perf_end("draw_detect_arcs")
+				Color(Style.C_FRIENDLY.r, Style.C_FRIENDLY.g, Style.C_FRIENDLY.b, 0.14), 0.6)
+	tv._profiler.finish("draw_detect_arcs")
 
 	# Trails — F1 6-dot fade: nose-anchored dots sized 1.0→0.4, opacity 1→0.16,
 	# first 3 in unit colour and last 3 dimmed. Skipped at strategic zoom —
 	# six 1 px dots per unit per frame become a single pixel cluster.
-	tv._perf_begin("draw_trails")
-	if cam_zoom >= TV.LOW_ZOOM_GATE:
+	tv._profiler.begin("draw_trails")
+	if cam_zoom >= Style.LOW_ZOOM_GATE:
 		for unit: TV.TUnit in all_units.values():
 			if unit.hull <= 0.0 or unit.docked:
 				continue
@@ -386,10 +388,10 @@ func _draw_world() -> void:
 					cols.append(Color(c.r, c.g, c.b, op))
 				if pts.size() >= 2:
 					tv.draw_polyline_colors(pts, cols, trail_scale)
-	tv._perf_end("draw_trails")
+	tv._profiler.finish("draw_trails")
 
 	# Jump-in flashes — F8: white core line + accent flanks, ≈92 px tall
-	for j in tv._jump_flashes:
+	for j in tv._effects.jump_flashes:
 		var jp := tv.w2s(j.pos)
 		var t: float = clampf(j.ttl / j.life, 0.0, 1.0)        # 1 → 0
 		var half: float = 46.0
@@ -397,27 +399,27 @@ func _draw_world() -> void:
 		tv.draw_line(jp + Vector2(0, -half), jp + Vector2(0,  half),
 			Color(1, 1, 1, t), 2.0)
 		tv.draw_line(jp + Vector2(0, -half), jp + Vector2(0,  half),
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.6 * t), 1.0)
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.6 * t), 1.0)
 		tv.draw_line(jp + Vector2(-2, -half), jp + Vector2(-2,  half),
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.3 * t), 0.4)
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.3 * t), 0.4)
 		tv.draw_line(jp + Vector2( 2, -half), jp + Vector2( 2,  half),
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.3 * t), 0.4)
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.3 * t), 0.4)
 
 	# Jump FX — world-anchored hyperspace burst (arrival / departure)
-	tv._draw_jump_fx()
+	tv._effects._draw_jump_fx()
 
 	# Units
-	tv._perf_begin("draw_units")
+	tv._profiler.begin("draw_units")
 	for unit: TV.TUnit in all_units.values():
 		if unit.docked:
 			continue
 		if tv._fog_hidden(unit):
 			continue
 		_draw_unit(unit)
-	tv._perf_end("draw_units")
+	tv._profiler.finish("draw_units")
 
 	# Ghost blips for enemies last seen but currently out of fog-of-war detection
-	tv._perf_begin("draw_ghosts")
+	tv._profiler.begin("draw_ghosts")
 	var ghost_mem: Dictionary = tv._last_known_for(local_team)
 	var ghost_vis: Dictionary = tv._vis_set_for(local_team)
 	for id: int in ghost_mem:
@@ -427,11 +429,11 @@ func _draw_world() -> void:
 		var ghost_sp := tv.w2s(lk["pos"] as Vector2)
 		if not tv._on_screen(ghost_sp, 24.0):
 			continue
-		var ghost_col := Color(TV.C_DIM.r, TV.C_DIM.g, TV.C_DIM.b, 0.45)
+		var ghost_col := Color(Style.C_DIM.r, Style.C_DIM.g, Style.C_DIM.b, 0.45)
 		var ghost_facing: float = float(lk.get("facing", -PI * 0.5))
 		var lk_type: String = lk["type"] as String
 		# A contact that is not one of the known ghost shapes reads as a cruiser.
-		var ghost_type: String = lk_type if TV._GHOST_HULL_TYPES.has(lk_type) else "cruiser"
+		var ghost_type: String = lk_type if Style._GHOST_HULL_TYPES.has(lk_type) else "cruiser"
 		var ghost_len: float = TV.ShipVisuals.zoomed_length(ghost_type, 1, cam_zoom)
 		TV.ShipVisuals.draw_ship(tv, int(lk.get("faction", 0)), ghost_type, 1,
 			ghost_sp, ghost_facing, ghost_col, 1.0, "ghost", ghost_len)
@@ -446,20 +448,20 @@ func _draw_world() -> void:
 		]
 		var small_br: bool = br_px < 11.0
 		var dash: float = 2.0 if small_br else 3.0
-		_svg_dashed_poly(ghost_sp, TV._CAP_FWD, TV._CAP_PERP, bracket,
-			Color(TV.C_DIM.r, TV.C_DIM.g, TV.C_DIM.b, 0.5), 1.0 if small_br else 1.2, dash, dash)
+		_svg_dashed_poly(ghost_sp, Style._CAP_FWD, Style._CAP_PERP, bracket,
+			Color(Style.C_DIM.r, Style.C_DIM.g, Style.C_DIM.b, 0.5), 1.0 if small_br else 1.2, dash, dash)
 		# "?" marker beside ghost + "LAST KNOWN T-MM:SS" sublabel (§11). The
 		# sublabel only reads close in; zoomed out the "?" alone marks it.
-		var dim_col := Color(TV.C_DIM.r, TV.C_DIM.g, TV.C_DIM.b, 0.65)
+		var dim_col := Color(Style.C_DIM.r, Style.C_DIM.g, Style.C_DIM.b, 0.65)
 		tv.draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(br_px * 0.9, -br_px * 0.6),
 			"?", HORIZONTAL_ALIGNMENT_LEFT, -1, 9 if small_br else 12, dim_col)
-		if cam_zoom >= TV.GHOST_LABEL_ZOOM:
+		if cam_zoom >= Style.GHOST_LABEL_ZOOM:
 			var since: float = mission_time - float(lk.get("last_seen", mission_time))
 			var lk_lbl := "LAST KNOWN T-%02d:%02d" % [int(since / 60.0), int(since) % 60]
 			tv.draw_string(ThemeDB.fallback_font, ghost_sp + Vector2(-32, br_px + 10.0),
 				lk_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-				Color(TV.C_DIM.r, TV.C_DIM.g, TV.C_DIM.b, 0.55))
-	tv._perf_end("draw_ghosts")
+				Color(Style.C_DIM.r, Style.C_DIM.g, Style.C_DIM.b, 0.55))
+	tv._profiler.finish("draw_ghosts")
 
 	# Projectiles — missiles (dot + fading trail) and torpedoes (wave-line).
 	# Variant role overlays (heavy/long/rapid) scale head size, trail length,
@@ -467,17 +469,17 @@ func _draw_world() -> void:
 	# fall through to the default geometry.
 	# At strategic zoom we still draw the head dot / line so the player can read
 	# in-flight ordnance, but skip the per-projectile trail flourish.
-	var draw_proj_flourish: bool = cam_zoom >= TV.LOW_ZOOM_GATE
-	tv._perf_begin("draw_projectiles")
+	var draw_proj_flourish: bool = cam_zoom >= Style.LOW_ZOOM_GATE
+	tv._profiler.begin("draw_projectiles")
 	for p: Dictionary in tv._projectiles:
 		var psp := tv.w2s(p["pos"] as Vector2)
 		# Off-screen cull before any per-shot work. The margin covers the
 		# head sprite, the trail / tail and the launch flash near the shooter.
-		if not tv._on_screen(psp, TV.PROJ_CULL_MARGIN):
+		if not tv._on_screen(psp, Style.PROJ_CULL_MARGIN):
 			continue
 		var base_pcol: Color = tv._team_color(int(p["team"]))
-		var pfx: Dictionary = tv._variant_fx(String(p.get("variant_id", "")))
-		var pcol: Color = tv._variant_tint(base_pcol, pfx)
+		var pfx: Dictionary = Style._variant_fx(String(p.get("variant_id", "")))
+		var pcol: Color = Style._variant_tint(base_pcol, pfx)
 		var pdim := Color(pcol.r * 0.55, pcol.g * 0.55, pcol.b * 0.55)
 		var head_mul: float = float(pfx.get("head_mul", 1.0))
 		var trail_mul: float = float(pfx.get("trail_mul", 1.0))
@@ -531,24 +533,24 @@ func _draw_world() -> void:
 		# Launch flash at the muzzle for the first moments of flight.
 		if draw_proj_flourish:
 			var age: float = float(p["life"]) - float(p["ttl"])
-			if age < TV.PROJ_MUZZLE_TIME:
+			if age < Style.PROJ_MUZZLE_TIME:
 				# On the shooter's painted gun (render only).
 				TV.FxVisuals.draw_muzzle(tv, _muzzle_screen(int(p.get("attacker_id", -1)),
 						p.get("hp"), (p["pos"] as Vector2) - vel * age),
 					int(p.get("faction", 0)), 7.0 * head_mul * _fx_zoom_mul(),
-					1.0 - age / TV.PROJ_MUZZLE_TIME)
-	tv._perf_end("draw_projectiles")
+					1.0 - age / Style.PROJ_MUZZLE_TIME)
+	tv._profiler.finish("draw_projectiles")
 
 	# Cannon tracers — short fading line shooter→target. Width is per-shot
 	# (cannon class × variant role); legacy tracers without a width key fall
 	# back to 1 px. Skip the entire pass at strategic zoom.
-	tv._perf_begin("draw_effects")
-	if cam_zoom >= TV.LOW_ZOOM_GATE:
-		for tr: Dictionary in tv._tracers:
+	tv._profiler.begin("draw_effects")
+	if cam_zoom >= Style.LOW_ZOOM_GATE:
+		for tr: Dictionary in tv._effects.tracers:
 			# Cull only when both ends sit off the same side of the screen: a
 			# beam whose ends are both off-screen can still cross it.
 			var tb := tv.w2s(tr["to"] as Vector2)
-			if tv._segment_off_screen(tv.w2s(tr["from"] as Vector2), tb, TV.PROJ_CULL_MARGIN):
+			if _segment_off_screen(tv.w2s(tr["from"] as Vector2), tb, Style.PROJ_CULL_MARGIN):
 				continue
 			var t_alpha: float = clampf(float(tr["ttl"]) / float(tr["life"]), 0.0, 1.0)
 			var tc: Color = tv._tracer_color(tr)
@@ -576,14 +578,14 @@ func _draw_world() -> void:
 
 	# Hit flashes — F3 burst: cross + diagonals + bright center. 6 px crosses
 	# collapse to a single pixel at low zoom; skip.
-	if cam_zoom >= TV.LOW_ZOOM_GATE:
-		for f in tv._flashes:
+	if cam_zoom >= Style.LOW_ZOOM_GATE:
+		for f in tv._effects.flashes:
 			var sp := tv.w2s(f.pos)
 			if not tv._on_screen(sp, 10.0):
 				continue
 			var alpha := clampf(f.ttl / 0.28, 0.0, 1.0)
-			var col := Color(TV.C_FLASH.r, TV.C_FLASH.g, TV.C_FLASH.b, alpha)
-			var diag := Color(TV.C_FLASH.r, TV.C_FLASH.g, TV.C_FLASH.b, alpha * 0.5)
+			var col := Color(Style.C_FLASH.r, Style.C_FLASH.g, Style.C_FLASH.b, alpha)
+			var diag := Color(Style.C_FLASH.r, Style.C_FLASH.g, Style.C_FLASH.b, alpha * 0.5)
 			tv.draw_line(sp + Vector2(0, -6), sp + Vector2(0,  6), col, 1.4)
 			tv.draw_line(sp + Vector2(-6, 0), sp + Vector2( 6, 0), col, 1.4)
 			tv.draw_line(sp + Vector2(-4, -4), sp + Vector2( 4, 4), diag, 1.4)
@@ -597,7 +599,7 @@ func _draw_world() -> void:
 	#             sw=1.0 / amber r=12 @0.85 sw=1.4 / cream r=6 fill + 6 debris
 	var C_F_AMBER := Color(1.0, 0.70, 0.23)          # #FFB23A inner ring
 	var C_F_CREAM := Color(1.0, 0.92, 0.63)          # #FFEAA0 core
-	for e in tv._explosions:
+	for e in tv._effects.explosions:
 		var sp := tv.w2s(e.pos)
 		# Largest burst: a capital's sprite (~90 px) or its 36 px * scale ring.
 		if not tv._on_screen(sp, maxf(100.0, 40.0 * float(e.scale))):
@@ -606,7 +608,7 @@ func _draw_world() -> void:
 		var fade: float = 1.0 - t
 		var s: float = e.scale                                  # ring radius factor
 		var ekind: String = String(e.get("kind", "death"))
-		if tv._draw_explosion_sprite(e, sp, t, ekind):
+		if tv._effects._draw_explosion_sprite(e, sp, t, ekind):
 			continue
 		match ekind:
 			"torpedo":
@@ -658,17 +660,17 @@ func _draw_world() -> void:
 						Color(C_F_CREAM.r, C_F_CREAM.g, C_F_CREAM.b, fade))
 
 	# Carrier hit vignette (full-screen red tint)
-	if tv._carrier_hit_flash > 0.0:
-		var fa := clampf(tv._carrier_hit_flash * 0.55, 0.0, 0.38)
+	if tv._effects.carrier_hit_flash > 0.0:
+		var fa := clampf(tv._effects.carrier_hit_flash * 0.55, 0.0, 0.38)
 		tv.draw_rect(Rect2(0, 0, 1280, 720), Color(0.85, 0.04, 0.04, fa))
-	tv._perf_end("draw_effects")
+	tv._profiler.finish("draw_effects")
 
 
 func _draw_grid() -> void:
 	const GRID_STEP := 200.0
 	# At strategic zoom the grid collapses to single-pixel noise — skip the whole
 	# pass; hazards and unit blips already convey scale.
-	if tv.cam_zoom < TV.LOW_ZOOM_GATE:
+	if tv.cam_zoom < Style.LOW_ZOOM_GATE:
 		return
 	var start := tv.s2w(Vector2.ZERO)
 	var end   := tv.s2w(Vector2(1280, 720))
@@ -686,7 +688,7 @@ func _draw_grid() -> void:
 			y += GRID_STEP
 		x += GRID_STEP
 	if not pts.is_empty():
-		tv.draw_multiline(pts, TV.C_GRID, 1.2)
+		tv.draw_multiline(pts, Style.C_GRID, 1.2)
 
 
 func _draw_hazards() -> void:
@@ -754,7 +756,7 @@ func _draw_asteroid_field(h: Dictionary) -> void:
 	# Individual asteroid blips — flat ochre dots. Each field can carry dozens
 	# of rocks; at strategic zoom they collapse to a single-pixel cluster, so
 	# skip the per-rock pass and rely on the rim arc above to read the field.
-	if tv.cam_zoom >= TV.LOW_ZOOM_GATE:
+	if tv.cam_zoom >= Style.LOW_ZOOM_GATE:
 		var rock_col      := Color(0.70, 0.58, 0.38, 0.95)
 		var rock_dim      := Color(0.50, 0.42, 0.28, 0.85)
 		for r in h["rocks"]:
@@ -798,14 +800,14 @@ func _draw_waypoints(carrier: TV.TUnit) -> void:
 	var prev := tv.w2s(carrier.position)
 	for wp in carrier.waypoints:
 		var sp := tv.w2s(wp)
-		tv.draw_line(prev, sp, Color(TV.C_WP.r, TV.C_WP.g, TV.C_WP.b, 0.45), 1.0)
-		tv.draw_arc(sp, 5.0, 0.0, TAU, 12, TV.C_WP, 1.0)
-		tv.draw_arc(sp, 2.0, 0.0, TAU, 8, TV.C_WP, 1.2)
+		tv.draw_line(prev, sp, Color(Style.C_WP.r, Style.C_WP.g, Style.C_WP.b, 0.45), 1.0)
+		tv.draw_arc(sp, 5.0, 0.0, TAU, 12, Style.C_WP, 1.0)
+		tv.draw_arc(sp, 2.0, 0.0, TAU, 8, Style.C_WP, 1.2)
 		prev = sp
 
 
 func _draw_wing_waypoints(wing: TV.TUnit) -> void:
-	var c_wing_wp := Color(TV.C_FRIENDLY.r, TV.C_FRIENDLY.g, TV.C_FRIENDLY.b, 0.65)
+	var c_wing_wp := Color(Style.C_FRIENDLY.r, Style.C_FRIENDLY.g, Style.C_FRIENDLY.b, 0.65)
 	var prev := tv.w2s(wing.position)
 	for wp in wing.waypoints:
 		var sp := tv.w2s(wp)
@@ -824,7 +826,7 @@ func _draw_unit(unit: TV.TUnit) -> void:
 		return
 	var col := tv._side_color(unit)
 	if unit.is_primary_target:
-		col = TV.C_PRIMARY
+		col = Style.C_PRIMARY
 
 	# Cloaked units (Stealth Fighter, Phantom-Veil frigate) render at low
 	# alpha with a soft pulse — readable to the player but visually marked as
@@ -857,33 +859,33 @@ func _draw_unit(unit: TV.TUnit) -> void:
 		var bar_h: float = 4.0 if bar_w >= 20.0 else 3.0
 		var bar_y: float = sp.y - (20.0 if dl <= 0.0 else dl * 0.42 + 5.0)
 		tv._hud._draw_hull_bar(sp.x - bar_w * 0.5, bar_y, bar_w, bar_h, unit.hull,
-			tv._pct_col(unit.hull) if unit.team == 0 else col.darkened(0.2))
+			Style.percentage_color(unit.hull) if unit.team == 0 else col.darkened(0.2))
 	if unit.traits != null:   # HOOK draw_status (render only)
 		unit.traits.draw_status(tv, unit, sp)
 
 	# Selection ring
-	if unit.id == tv._selected_id:
+	if unit.id == tv.ui.selected_id:
 		tv.draw_arc(sp, maxf(18.0, ring0 + 4.0) + abs(sin(pulse_t)) * 2.0, 0.0, TAU, 32,
-			TV.C_SELECT, 1.5)
+			Style.C_SELECT, 1.5)
 
 	# Primary target pulse ring
 	if unit.is_primary_target and unit.hull > 0.0:
 		var pr: float = maxf(22.0, ring0 + 8.0) + float(abs(sin(pulse_t * 1.5))) * 4.0
-		tv.draw_arc(sp, pr, 0.0, TAU, 32, Color(TV.C_PRIMARY.r, TV.C_PRIMARY.g, TV.C_PRIMARY.b, 0.55), 1.2)
+		tv.draw_arc(sp, pr, 0.0, TAU, 32, Color(Style.C_PRIMARY.r, Style.C_PRIMARY.g, Style.C_PRIMARY.b, 0.55), 1.2)
 
 	# Focus broker pulse — a short-lived ring on the friendly wing the enemy
 	# focus broker has just flipped to. The single highest-leverage tell that
 	# enemy AI coordination is happening; without it the broker is invisible.
 	if unit.team == 0 and unit.hull > 0.0 and unit.focus_pulse_until > mission_time:
-		var t: float = (unit.focus_pulse_until - mission_time) / TV.FOCUS_PULSE_DURATION
+		var t: float = (unit.focus_pulse_until - mission_time) / Balance.FOCUS_PULSE_DURATION
 		t = clampf(t, 0.0, 1.0)
 		var fr: float = maxf(18.0, ring0 + 4.0) + (1.0 - t) * 16.0
-		tv.draw_arc(sp, fr, 0.0, TAU, 32, Color(TV.C_DANGER.r, TV.C_DANGER.g, TV.C_DANGER.b, t * 0.85), 1.6)
+		tv.draw_arc(sp, fr, 0.0, TAU, 32, Color(Style.C_DANGER.r, Style.C_DANGER.g, Style.C_DANGER.b, t * 0.85), 1.6)
 
 	# Dead unit mark
 	if unit.hull <= 0.0:
-		tv.draw_line(sp + Vector2(-7, -7), sp + Vector2(7,  7), TV.C_DIM, 1.5)
-		tv.draw_line(sp + Vector2( 7, -7), sp + Vector2(-7, 7), TV.C_DIM, 1.5)
+		tv.draw_line(sp + Vector2(-7, -7), sp + Vector2(7,  7), Style.C_DIM, 1.5)
+		tv.draw_line(sp + Vector2( 7, -7), sp + Vector2(-7, 7), Style.C_DIM, 1.5)
 
 
 # The hull itself through ShipVisuals (sprite, placeholder or blip), plus the
@@ -894,7 +896,7 @@ func _draw_unit_hull(unit: TV.TUnit, sp: Vector2, col: Color, dl: float) -> void
 		return
 	if unit.fstate.has("sh"):
 		_draw_shield_hit(unit, sp)
-	if unit.hull <= 0.0 or tv.cam_zoom < TV.LOW_ZOOM_GATE:
+	if unit.hull <= 0.0 or tv.cam_zoom < Style.LOW_ZOOM_GATE:
 		return
 	var vt: Array = _unit_visual_type(unit)
 	var thrust: float = clampf(unit.velocity.length() / maxf(unit.speed, 1.0), 0.0, 1.0)
@@ -904,24 +906,24 @@ func _draw_unit_hull(unit: TV.TUnit, sp: Vector2, col: Color, dl: float) -> void
 		and unit.cloak_decloak_until <= tv._mission_time
 	TV.ShipVisuals.draw_engines(tv, unit.faction, String(vt[0]), int(vt[1]), sp,
 		unit.facing, thrust, col.a * (0.35 if cloaked else 1.0),
-		float(unit.id % 97) * 0.61, tv.cam_zoom >= TV.LOW_ZOOM_GATE * 1.2, dl)
+		float(unit.id % 97) * 0.61, tv.cam_zoom >= Style.LOW_ZOOM_GATE * 1.2, dl)
 
 
 func _draw_shield_hit(unit: TV.TUnit, sp: Vector2) -> void:
 	var sh: float = float(unit.fstate.get("sh", 0.0))
-	var last: float = float(tv._shield_seen.get(unit.id, sh))
-	tv._shield_seen[unit.id] = sh
+	var last: float = float(tv._effects.shield_seen.get(unit.id, sh))
+	tv._effects.shield_seen[unit.id] = sh
 	var now: float = TV.FxVisuals.now()
 	if sh < last - 0.0001:
-		tv._shield_hit_at[unit.id] = now
-	if not tv._shield_hit_at.has(unit.id):
+		tv._effects.shield_hit_at[unit.id] = now
+	if not tv._effects.shield_hit_at.has(unit.id):
 		return
-	var age: float = now - float(tv._shield_hit_at[unit.id])
-	if age > TV.SHIELD_HIT_FX or age < 0.0:
-		tv._shield_hit_at.erase(unit.id)
+	var age: float = now - float(tv._effects.shield_hit_at[unit.id])
+	if age > tv._effects.SHIELD_HIT_FX or age < 0.0:
+		tv._effects.shield_hit_at.erase(unit.id)
 		return
 	var r: float = maxf(14.0, _unit_draw_len(unit) * 0.62)
-	TV.FxVisuals.draw_shield_hit(tv, sp, r, 1.0 - age / TV.SHIELD_HIT_FX)
+	TV.FxVisuals.draw_shield_hit(tv, sp, r, 1.0 - age / tv._effects.SHIELD_HIT_FX)
 
 
 # (unit_type, carrier_class) the hull is drawn as — the same keys
@@ -934,7 +936,7 @@ func _unit_visual_type(unit: TV.TUnit) -> Array:
 	if unit.is_carrier:
 		return ["CARRIER", int(GameManager.carrier_class)]
 	if (unit.team == 1 or unit.is_npc_capital) and not unit.is_wing \
-			and not TV._NPC_HULL_TYPES.has(unit.unit_type):
+			and not Style._NPC_HULL_TYPES.has(unit.unit_type):
 		return ["cruiser", 1]
 	return [unit.unit_type, 1]
 
@@ -951,11 +953,11 @@ func _unit_draw_len(unit: TV.TUnit) -> float:
 
 
 func _hull_bar_shown(unit: TV.TUnit) -> bool:
-	if unit.id == tv._selected_id or tv.cam_zoom >= TV.HULL_BAR_FOLLOWER_ZOOM:
+	if unit.id == tv.ui.selected_id or tv.cam_zoom >= Style.HULL_BAR_FOLLOWER_ZOOM:
 		return true
 	if unit.is_wing and unit.craft_idx != 0:
 		return false
-	return tv.cam_zoom >= TV.HULL_BAR_DAMAGED_ZOOM or unit.hull < 0.999
+	return tv.cam_zoom >= Style.HULL_BAR_DAMAGED_ZOOM or unit.hull < 0.999
 
 
 # The hull's sim length in world units: FactionHulls.hull_length (hardpoint
@@ -970,7 +972,7 @@ func _sim_hull_len(unit: TV.TUnit) -> float:
 
 
 # Screen point of a shot's muzzle on the drawn sprite: the shooter's hardpoint
-# (`local`, from _hp_local) mapped onto its painted gun. Falls back to the sim
+# (`local`, from hardpoint_offset) mapped onto its painted gun. Falls back to the sim
 # muzzle point `world` when the shooter is gone or has no sprite.
 func _muzzle_screen(shooter_id: int, local: Variant, world: Vector2) -> Vector2:
 	var sh: TV.TUnit = tv._units.get(shooter_id)
@@ -997,7 +999,7 @@ func _draw_unit_shape(unit: TV.TUnit, sp: Vector2, col: Color, dl: float) -> boo
 		# DECOY convoy transports read with a faint/hollow "wrong signature" so a
 		# player can deprioritise them at range instead of wasting a torpedo run.
 		TV.ShipVisuals.draw_ship(tv, unit.faction, "transport", 1, sp, unit.facing,
-			TV.C_TRANSPORT if unit.team == 0 else TV.C_ENEMY, unit.hull,
+			Style.C_TRANSPORT if unit.team == 0 else Style.C_ENEMY, unit.hull,
 			"decoy" if unit.is_decoy else "", dl)
 		return false
 	if unit.is_station:
@@ -1007,7 +1009,7 @@ func _draw_unit_shape(unit: TV.TUnit, sp: Vector2, col: Color, dl: float) -> boo
 	if unit.is_escort_target:
 		# same visual, friendly colour already correct
 		TV.ShipVisuals.draw_ship(tv, unit.faction, "transport", 1, sp, unit.facing,
-			TV.C_TRANSPORT, unit.hull, "", dl)
+			Style.C_TRANSPORT, unit.hull, "", dl)
 		return false
 	if unit.is_carrier:
 		TV.ShipVisuals.draw_ship(tv, unit.faction, "CARRIER", GameManager.carrier_class,
@@ -1018,7 +1020,7 @@ func _draw_unit_shape(unit: TV.TUnit, sp: Vector2, col: Color, dl: float) -> boo
 		var lbl_y: float = -maxf(30.0, dl * 0.42 + 14.0)
 		tv.draw_string(ThemeDB.fallback_font, sp + Vector2(-44, lbl_y),
 			lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9,
-			Color(TV.C_FRIENDLY.r, TV.C_FRIENDLY.g, TV.C_FRIENDLY.b, 0.85))
+			Color(Style.C_FRIENDLY.r, Style.C_FRIENDLY.g, Style.C_FRIENDLY.b, 0.85))
 	elif unit.team == 1 or unit.is_npc_capital:
 		if unit.is_wing:
 			# Enemy small craft fly the same airframes as player wings — same
@@ -1028,7 +1030,7 @@ func _draw_unit_shape(unit: TV.TUnit, sp: Vector2, col: Color, dl: float) -> boo
 		else:
 			# An NPC hull with no shape of its own reads as a cruiser.
 			TV.ShipVisuals.draw_ship(tv, unit.faction,
-				unit.unit_type if TV._NPC_HULL_TYPES.has(unit.unit_type) else "cruiser",
+				unit.unit_type if Style._NPC_HULL_TYPES.has(unit.unit_type) else "cruiser",
 				1, sp, unit.facing, col, unit.hull,
 				"stealth" if unit.is_stealth else "", dl)
 	else:
@@ -1061,7 +1063,7 @@ func _draw_federation_ship(unit_type: String, carrier_class: int, pos: Vector2,
 # SVG-to-pixel ratio AND the capital scale. The literal `* 2.0` mirrors the
 # 2× capital-render convention shared with the basis pre-scale.
 func _cap_radius(r: float) -> float:
-	return r * TV._SVG_S * 2.0 * TV._CAP_SPRITE_SCALE
+	return r * TV._SVG_S * 2.0 * Style._CAP_SPRITE_SCALE
 
 
 # Stroke a closed polygon defined by SVG points. Optional translucent fill.
@@ -1094,8 +1096,8 @@ func _blip_wing(sp: Vector2, facing: float, wtype: String, col: Color) -> void:
 	# capital sprite scale — pre-scale the basis so every routed _svg_pt point
 	# doubles in world space (matches the enemy capital silhouette size).
 	if wtype == "FRIGATE" or wtype == "DESTROYER" or wtype == "CRUISER":
-		fwd *= TV._CAP_SPRITE_SCALE
-		perp *= TV._CAP_SPRITE_SCALE
+		fwd *= Style._CAP_SPRITE_SCALE
+		perp *= Style._CAP_SPRITE_SCALE
 	var fill_30 := Color(col.r, col.g, col.b, 0.30)
 	var fill_10 := Color(col.r, col.g, col.b, 0.10)
 
@@ -1258,8 +1260,8 @@ func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, 
 	# basis so SVG +x aligns with `facing` and SVG -y is 90° left of nose.
 	var c := cos(facing)
 	var s := sin(facing)
-	var perp := Vector2(c, s) * TV._CAP_SPRITE_SCALE
-	var fwd  := Vector2(s, -c) * TV._CAP_SPRITE_SCALE
+	var perp := Vector2(c, s) * Style._CAP_SPRITE_SCALE
+	var fwd  := Vector2(s, -c) * Style._CAP_SPRITE_SCALE
 
 	# Class config: width × height in SVG units, deck line count, notch count
 	var cfg: Array
@@ -1314,7 +1316,7 @@ func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, 
 
 	# Hull-damage cracks (red zigzags, hull < 0.6)
 	if hull < 0.6:
-		var crack_col := TV.C_ENEMY
+		var crack_col := Style.C_ENEMY
 		var p0 := tv._svg_pt(sp, fwd, perp, -w * 0.5 +  6.0,  0.0)
 		var p1 := tv._svg_pt(sp, fwd, perp, -w * 0.5 + 10.0, -3.0)
 		var p2 := tv._svg_pt(sp, fwd, perp, -w * 0.5 + 14.0,  2.0)
@@ -1328,7 +1330,7 @@ func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, 
 	# Venting flicker dots (hull < 0.3)
 	if hull < 0.3:
 		var flick: float = 0.4 + 0.6 * float(abs(sin(tv._pulse * 3.5 + sp.x * 0.01)))
-		var dot := Color(TV.C_ENEMY.r, TV.C_ENEMY.g, TV.C_ENEMY.b, flick)
+		var dot := Color(Style.C_ENEMY.r, Style.C_ENEMY.g, Style.C_ENEMY.b, flick)
 		tv.draw_circle(tv._svg_pt(sp, fwd, perp,  w * 0.5 - 4.0, -3.0), _cap_radius(1.0), dot)
 		tv.draw_circle(tv._svg_pt(sp, fwd, perp, -w * 0.5 + 4.0,  6.0), _cap_radius(1.0), dot)
 		tv.draw_circle(tv._svg_pt(sp, fwd, perp,  0.0, h * 0.5 - 2.0),  _cap_radius(1.0), dot)
@@ -1339,8 +1341,8 @@ func _blip_player_carrier(sp: Vector2, col: Color, hull: float, class_idx: int, 
 # `_CAP_SPRITE_SCALE` so every _svg_pt call routed through this basis renders
 # capitals 2× larger than small craft (which use unit basis vectors).
 func _cap_basis(facing: float) -> Array:
-	var fwd  := Vector2(cos(facing),  sin(facing)) * TV._CAP_SPRITE_SCALE
-	var perp := Vector2(-sin(facing), cos(facing)) * TV._CAP_SPRITE_SCALE
+	var fwd  := Vector2(cos(facing),  sin(facing)) * Style._CAP_SPRITE_SCALE
+	var perp := Vector2(-sin(facing), cos(facing)) * Style._CAP_SPRITE_SCALE
 	return [fwd, perp]
 
 
@@ -1543,13 +1545,13 @@ func _blip_frigate(sp: Vector2, col: Color, facing: float, stealth: bool = false
 			* (0.5 + stealth_phase * 0.5)
 		var fc := Color(col.r, col.g, col.b, 0.20 + flicker * 0.55)
 		_svg_dashed_poly(sp, fwd, perp, dart, fc, 1.2,
-			3.0 * TV._CAP_SPRITE_SCALE, 3.0 * TV._CAP_SPRITE_SCALE)
+			3.0 * Style._CAP_SPRITE_SCALE, 3.0 * Style._CAP_SPRITE_SCALE)
 		_svg_line(sp, fwd, perp, 0, -22, 0, 20, fc, 0.9)
 		_svg_line(sp, fwd, perp, -3, -2, 3, -2, fc, 0.9)
 		_svg_line(sp, fwd, perp, 0, -25, 0, -30, fc, 0.9)
 		return
 	_svg_dashed_poly(sp, fwd, perp, dart, col, 1.4,
-		3.0 * TV._CAP_SPRITE_SCALE, 3.0 * TV._CAP_SPRITE_SCALE)
+		3.0 * Style._CAP_SPRITE_SCALE, 3.0 * Style._CAP_SPRITE_SCALE)
 	_svg_line(sp, fwd, perp, 0, -22, 0, 20, col, 1.0)
 	_svg_line(sp, fwd, perp, -3, -2, 3, -2, col, 0.9)
 	# Twin stern engine pips
@@ -1559,14 +1561,14 @@ func _blip_frigate(sp: Vector2, col: Color, facing: float, stealth: bool = false
 	_svg_line(sp, fwd, perp, 0, -25, 0, -30, col, 1.0)
 
 
-func _blip_transport(sp: Vector2, col: Color = TV.C_TRANSPORT, decoy: bool = false) -> void:
+func _blip_transport(sp: Vector2, col: Color = Style.C_TRANSPORT, decoy: bool = false) -> void:
 	var sz := 9.0
 	# DECOY tell: desaturate the hull toward C_DIM and drop the solid centre dot
 	# (hollow signature) — a faint "this one reads wrong" cue that's learnable at
 	# blip range without a blaring label. Real transports keep the bright fill+dot.
 	var blip_col := col
 	if decoy:
-		blip_col = Color(col.r, col.g, col.b).lerp(TV.C_DIM, 0.55)
+		blip_col = Color(col.r, col.g, col.b).lerp(Style.C_DIM, 0.55)
 	# Hollow square (shuttle-style)
 	tv.draw_rect(Rect2(sp - Vector2(sz, sz) * 0.5, Vector2(sz, sz)),
 		Color(blip_col.r, blip_col.g, blip_col.b, 0.12 if decoy else 0.25))
@@ -1587,14 +1589,14 @@ func _generate_starfield() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(tv._mission.target_sector_idx if tv._mission else 31))
 
-	for i in TV._STARFIELD_PARALLAX.size():
-		var p: float = TV._STARFIELD_PARALLAX[i]
-		var n: int = TV._STARFIELD_COUNTS[i]
+	for i in Style._STARFIELD_PARALLAX.size():
+		var p: float = Style._STARFIELD_PARALLAX[i]
+		var n: int = Style._STARFIELD_COUNTS[i]
 		var span_w := TV.WORLD_W * p
 		var span_h := TV.WORLD_H * p
 		var stars: Array = []
 		stars.resize(n)
-		var is_near := (i == TV._STARFIELD_PARALLAX.size() - 1)
+		var is_near := (i == Style._STARFIELD_PARALLAX.size() - 1)
 		var is_deep := (i == 0)
 		for k in n:
 			var pos := Vector2(rng.randf() * span_w, rng.randf() * span_h)
@@ -1602,13 +1604,13 @@ func _generate_starfield() -> void:
 			var col: Color
 			if is_deep:
 				r = 1.0
-				col = Color(TV.C_GRID.r, TV.C_GRID.g, TV.C_GRID.b, 0.22)
+				col = Color(Style.C_GRID.r, Style.C_GRID.g, Style.C_GRID.b, 0.22)
 			elif is_near:
 				r = rng.randf_range(1.4, 2.0)
-				col = Color(TV.C_TEXT.r, TV.C_TEXT.g, TV.C_TEXT.b, rng.randf_range(0.45, 0.75))
+				col = Color(Style.C_TEXT.r, Style.C_TEXT.g, Style.C_TEXT.b, rng.randf_range(0.45, 0.75))
 			else:
 				r = 1.0 if rng.randf() < 0.7 else 1.4
-				col = Color(TV.C_DIM.r, TV.C_DIM.g, TV.C_DIM.b, 0.36)
+				col = Color(Style.C_DIM.r, Style.C_DIM.g, Style.C_DIM.b, 0.36)
 			stars[k] = {
 				"pos": pos,
 				"r": r,
@@ -1618,18 +1620,18 @@ func _generate_starfield() -> void:
 		tv._starfield.append({"p": p, "stars": stars, "near": is_near})
 
 	var galaxy_count := rng.randi_range(4, 8)
-	var gp := TV._GALAXY_PARALLAX
+	var gp := Style._GALAXY_PARALLAX
 	var g_span_w := TV.WORLD_W * gp
 	var g_span_h := TV.WORLD_H * gp
 	for _gi in galaxy_count:
 		var roll := rng.randf()
 		var tint: Color
 		if roll < 0.125:
-			tint = TV.C_GALAXY_WARM
+			tint = Style.C_GALAXY_WARM
 		elif roll < 0.25:
-			tint = TV.C_GALAXY_COOL
+			tint = Style.C_GALAXY_COOL
 		else:
-			tint = Color(TV.C_DIM.r, TV.C_DIM.g, TV.C_DIM.b, 0.18)
+			tint = Color(Style.C_DIM.r, Style.C_DIM.g, Style.C_DIM.b, 0.18)
 		tv._galaxies.append({
 			"pos": Vector2(rng.randf() * g_span_w, rng.randf() * g_span_h),
 			"rx":  rng.randf_range(620.0, 1180.0),
@@ -1646,10 +1648,10 @@ func _draw_starfield(painted: bool = false) -> void:
 	# turn to noise at full-map view. Drawn UNDER stars so the bright cores +
 	# near-layer stars sit on top of any galaxy they overlap. The painted
 	# backdrop replaces them.
-	if not painted and cam_zoom >= TV.LOW_ZOOM_GATE and not tv._galaxies.is_empty():
-		var gp := TV._GALAXY_PARALLAX
+	if not painted and cam_zoom >= Style.LOW_ZOOM_GATE and not tv._galaxies.is_empty():
+		var gp := Style._GALAXY_PARALLAX
 		var off := cam_pos * gp
-		var center := Vector2(TV.HALF_W, TV.HALF_H)
+		var center := Vector2(Style.HALF_W, Style.HALF_H)
 		for g: Dictionary in tv._galaxies:
 			var sp: Vector2 = (g.pos - off) * cam_zoom + center
 			# Cull if galaxy bbox is fully offscreen (use rx as conservative radius).
@@ -1666,14 +1668,14 @@ func _draw_starfield(painted: bool = false) -> void:
 			_draw_galaxy_ellipse(sp, rx,        ry,        rot, Color(tint.r, tint.g, tint.b, tint.a * 0.3))
 			_draw_galaxy_ellipse(sp, rx * 0.74, ry * 0.72, rot, Color(tint.r, tint.g, tint.b, tint.a * 0.55))
 			_draw_galaxy_ellipse(sp, rx * 0.48, ry * 0.50, rot, Color(tint.r, tint.g, tint.b, tint.a * 0.85))
-			_draw_galaxy_ellipse(sp, rx * 0.24, ry * 0.27, rot, Color(TV.C_TEXT.r, TV.C_TEXT.g, TV.C_TEXT.b, 0.28))
+			_draw_galaxy_ellipse(sp, rx * 0.24, ry * 0.27, rot, Color(Style.C_TEXT.r, Style.C_TEXT.g, Style.C_TEXT.b, 0.28))
 			# Bright core (only at moderate+ zoom — disappears into a smear otherwise).
 			if cam_zoom > 0.20:
 				tv.draw_circle(sp, 2.4, Color(1, 1, 1, 0.32))
 
 	# Star layers (deep → mid → near). Per-layer parallax: deep barely moves
 	# under camera pan; near tracks ~75% of cam motion.
-	var center2 := Vector2(TV.HALF_W, TV.HALF_H)
+	var center2 := Vector2(Style.HALF_W, Style.HALF_H)
 	for layer: Dictionary in tv._starfield:
 		var p: float = layer.p
 		var is_near: bool = layer.near
@@ -1734,21 +1736,29 @@ func _draw_scan_zone() -> void:
 		var amb: float = 0.06 if done else 0.12
 		# Ambient ring
 		tv.draw_arc(ssp, sr, 0.0, TAU, 48,
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, amb), 1.0)
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, amb), 1.0)
 		# Progress arc — full ring when done
 		if done:
 			tv.draw_arc(ssp, sr, 0.0, TAU, 48,
-				Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.30), 1.5)
+				Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.30), 1.5)
 		else:
-			var pct: float = float(node["progress"]) / TV.SCAN_NODE_DURATION
+			var pct: float = float(node["progress"]) / Balance.SCAN_NODE_DURATION
 			if pct > 0.0:
 				tv.draw_arc(ssp, sr, -PI * 0.5, -PI * 0.5 + pct * TAU, 48,
-					Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.55 + abs(sin(tv._pulse)) * 0.2), 2.0)
+					Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.55 + abs(sin(tv._pulse)) * 0.2), 2.0)
 		# Center dot
 		tv.draw_arc(ssp, 5.0, 0.0, TAU, 12,
-			Color(TV.C_ACCENT.r, TV.C_ACCENT.g, TV.C_ACCENT.b, 0.5 if done else 1.0), 1.5)
+			Color(Style.C_ACCENT.r, Style.C_ACCENT.g, Style.C_ACCENT.b, 0.5 if done else 1.0), 1.5)
 		# Label
 		if tv._on_screen(ssp, sr + 20.0):
 			var label := "NODE %d  DONE" % (i + 1) if done else "NODE %d" % (i + 1)
 			tv.draw_string(ThemeDB.fallback_font, ssp + Vector2(sr + 4, 4),
-				label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, TV.C_DIM)
+				label, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Style.C_DIM)
+
+
+# True when the screen segment a-b cannot touch the (margin-grown) viewport:
+# both ends lie past the same edge. Conservative — never drops a crossing beam.
+func _segment_off_screen(a: Vector2, b: Vector2, margin: float) -> bool:
+	return (a.x < -margin and b.x < -margin) or (a.y < -margin and b.y < -margin) \
+		or (a.x > 1280.0 + margin and b.x > 1280.0 + margin) \
+		or (a.y > 720.0 + margin and b.y > 720.0 + margin)

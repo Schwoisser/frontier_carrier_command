@@ -1,5 +1,10 @@
 extends Node2D
 
+## One tactical sector. Coordinates the fixed simulation step, input and rendering.
+
+const StateHash = preload("res://scripts/ui/tactical/TacticalStateHash.gd")
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
+const Style = preload("res://scripts/ui/tactical/TacticalStyle.gd")
 const MissionBadge = preload("res://scripts/ui/MissionBadge.gd")
 const PilotPortrait = preload("res://scripts/ui/PilotPortrait.gd")
 const Weapons = preload("res://scripts/data/Weapons.gd")
@@ -11,9 +16,6 @@ const FactionHulls = preload("res://scripts/data/FactionHulls.gd")
 const ShipVisuals = preload("res://scripts/render/ShipVisuals.gd")
 const FxVisuals = preload("res://scripts/render/FxVisuals.gd")
 const SpaceBackdrop = preload("res://scripts/render/SpaceBackdrop.gd")
-# Seconds a missile / torpedo / bolt shows a launch flash at its muzzle.
-const PROJ_MUZZLE_TIME: float = 0.08
-const BattleResultScript = preload("res://scripts/net/BattleResult.gd")
 const TacticalBotControllerScript = preload("res://scripts/sim/TacticalBotController.gd")
 const SectorSimDriverScript = preload("res://scripts/sim/SectorSimDriver.gd")
 
@@ -21,723 +23,47 @@ const SectorSimDriverScript = preload("res://scripts/sim/SectorSimDriver.gd")
 # (_write_battle_result) — battle end, or settlement when the last human leaves.
 signal battle_result_written(result)
 
-# =============================================================================
-#  TacticalView — real-time RTS combat layer
-#  Zoomable / free-pan camera. All drawing via _draw() primitives.
-# =============================================================================
+# Constants also read by the faction hooks and standalone simulation harnesses.
+const ENEMY_STATS = Balance.ENEMY_STATS
+const WING_STATS = Balance.WING_STATS
+const ENGAGE_PROFILE = Balance.ENGAGE_PROFILE
+const EVASION_SCALE = Balance.EVASION_SCALE
+const CANNON_HIT_BASE = Balance.CANNON_HIT_BASE
+const REARM_TIME = Balance.REARM_TIME
+const REPAIR_TIME_SCALE = Balance.REPAIR_TIME_SCALE
+const ENEMY_HANGAR_COMPOSITION = Balance.ENEMY_HANGAR_COMPOSITION
+const PD_BUBBLE_INTERCEPT_PCT = Balance.PD_BUBBLE_INTERCEPT_PCT
+const ARRIVAL_CLEARANCE = Balance.ARRIVAL_CLEARANCE
+const CARRIER_INSYS_JUMP_CHANNEL = Balance.CARRIER_INSYS_JUMP_CHANNEL
+const CARRIER_INSYS_JUMP_COOLDOWN = Balance.CARRIER_INSYS_JUMP_COOLDOWN
+const CARRIER_INSYS_JUMP_RANGE = Balance.CARRIER_INSYS_JUMP_RANGE
+const CARRIER_INSYS_JUMP_GATHER = Balance.CARRIER_INSYS_JUMP_GATHER
+const GHOST_LINGER = Balance.GHOST_LINGER
+const CARRIER_JUMP_FIRE_GRACE = Balance.CARRIER_JUMP_FIRE_GRACE
+const NEBULA_SENSOR_MULT = Balance.NEBULA_SENSOR_MULT
+const C_FRIENDLY = Style.C_FRIENDLY
+const C_ENEMY = Style.C_ENEMY
+const C_DANGER = Style.C_DANGER
+const C_DIM = Style.C_DIM
 
-# ---------------------------------------------------------------------------
-# World
-# ---------------------------------------------------------------------------
 const WORLD_W := 19800.0
 const WORLD_H := 14140.0
 
-# ---------------------------------------------------------------------------
-# Camera
-# ---------------------------------------------------------------------------
-const ZOOM_MIN  := 0.045
-const ZOOM_MAX  := 2.8
-# Below this zoom, per-unit ornamental draws (detection rings, trails, tracers,
-# hit flashes, missile trails, asteroid rocks) are skipped — they collapse to
-# pixel noise at strategic zoom and dominate the draw cost on big BATTLE maps.
-const LOW_ZOOM_GATE := 0.10
-const PAN_SPEED := 480.0
-const HALF_W    := 640.0
-const HALF_H    := 360.0
 
 var cam_pos  := Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
 var cam_zoom := 0.16
-var _drag_active       := false
-var _drag_screen_start := Vector2.ZERO
-var _drag_cam_start    := Vector2.ZERO
-var _minimap_dragging  := false
-var _held_keys: Dictionary = {}
 
-# ---------------------------------------------------------------------------
-# Palette
-# ---------------------------------------------------------------------------
-const C_BG       := Color(0.03, 0.05, 0.08)
-const C_GRID     := Color(0.07, 0.11, 0.09, 0.30)
-const C_FRIENDLY := Color(0.20, 0.90, 0.45)
-const C_ENEMY    := Color(0.90, 0.22, 0.22)
-# Teammate hulls in a co-op / 2v2 / 4v4 match — same SIDE as you, but owned by
-# another peer, so not yours to order. A cooler green than C_FRIENDLY: close
-# enough to read as "with me", separate enough to read as "not mine". Only ever
-# appears in multiplayer. (Agent #5 — see docs/rendering.md § Colors.)
-const C_ALLY     := Color(0.28, 0.76, 0.72)
-const C_TEXT     := Color(0.65, 0.88, 0.75)
-const C_DIM      := Color(0.32, 0.50, 0.40)
-const C_ACCENT   := Color(0.22, 0.92, 0.48)
-const C_WARN     := Color(0.92, 0.82, 0.12)
-const C_DANGER   := Color(0.92, 0.22, 0.22)
-const C_SELECT   := Color(1.00, 1.00, 0.50)
-const C_WP       := Color(0.20, 0.55, 0.35, 0.75)
-const C_HUD_BG   := Color(0.03, 0.06, 0.05, 0.90)
-const C_HUD_BDR  := Color(0.14, 0.26, 0.20)
-const C_PRIMARY  := Color(1.00, 0.70, 0.10)    # primary target accent
-const C_FLASH     := Color(1.00, 0.55, 0.10, 0.75)
-const C_TRANSPORT := Color(0.38, 0.72, 1.00)
-# UI elevation + intel tokens (UI pass). Two neutral fill tiers so panel
-# hierarchy reads from fill steps (not 3–6% brightness deltas), plus an intel
-# cyan that formalises the ad-hoc scan/info colour. See `Frontier Carrier
-# Command UI.html` § Palette.
-const C_PANEL    := Color(0.039, 0.086, 0.125)  # panel fill, elevation tier 1
-const C_PANEL_HI := Color(0.071, 0.133, 0.184)  # raised / selected fill, tier 2
-const C_INTEL    := Color(0.310, 0.769, 0.878)  # scan / intel / info cyan
-# Galactic background — rare colour accents on the procedural starfield. Heavily
-# desaturated so they read as "hint of colour against the radar dark", not vivid
-# space art. See `Frontier Carrier Command Background.html` for the mockup.
-const C_GALAXY_WARM := Color(0.55, 0.36, 0.16, 0.22)
-const C_GALAXY_COOL := Color(0.28, 0.22, 0.46, 0.22)
 
-# ---------------------------------------------------------------------------
-# Weapon FX (variant differentiation)
-# Visual data lives here, NOT in Weapons.gd — combat designer's source of truth
-# stays free of color/width concerns. Three roles cluster the 30 variants:
-#   HEAVY — slow, hard-hitting. Warm tint (blend toward C_FLASH), bigger head,
-#           shorter brighter trail, thicker tracer.
-#   LONG  — long-range / precision. Same team hue brighter, longer thinner
-#           trail, thinner sharper tracer.
-#   RAPID — high RPM / agile. Lifted toward white, smaller head, shorter trail,
-#           wider tracer (spread-burst feel).
-# Stock variants get no entry — fall through to team-coloured defaults.
-# ---------------------------------------------------------------------------
-const _VARIANT_ROLE: Dictionary = {
-	# Small-craft cannons / ordnance
-	"AP_LASER":    "heavy",
-	"GATLING":     "rapid",
-	"RAILGUN":     "long",
-	"PLASMA":      "heavy",
-	"MASS_DRIVER": "long",
-	"FUSION":      "heavy",
-	"LR_MISSILE":  "long",
-	"CLUSTER":     "heavy",
-	"PLASMA_TORP": "heavy",
-	"RAPID_TORP":  "rapid",
-	# Capital classes
-	"LB_DUAL":      "long",
-	"FLAK_BURST":   "rapid",
-	"LR_RAILGUN":   "long",
-	"PLASMA_BAT":   "heavy",
-	"SPINAL_MOUNT": "long",
-	"HVY_PLASMA":   "heavy",
-	"CAP_LR":       "long",
-	"CAP_CLUSTER":  "heavy",
-	"CAP_TORP_LR":  "long",
-	"CAP_PLASMA_T": "rapid",
-}
-
-# Role overlays — applied on top of team color + base sizes.
-const _FX_HEAVY: Dictionary = {
-	"head_mul": 1.45, "trail_mul": 0.65, "trail_alpha_mul": 1.35,
-	"width_mul": 1.45, "tint_blend": 0.40,   # blend toward C_FLASH
-}
-const _FX_LONG: Dictionary = {
-	"head_mul": 0.90, "trail_mul": 1.50, "trail_alpha_mul": 0.80,
-	"width_mul": 0.80, "tint_blend": 0.00,   # team hue, just brighter (handled in helper)
-}
-const _FX_RAPID: Dictionary = {
-	"head_mul": 0.85, "trail_mul": 0.70, "trail_alpha_mul": 1.10,
-	"width_mul": 1.30, "tint_blend": 0.30,   # blend toward white
-}
-
-# Cannon base tracer width by slot class. Heavier mounts read thicker without
-# needing a variant lookup; the variant role overlay layers on top.
-const _CANNON_BASE_WIDTH: Dictionary = {
-	"L_CANNON":          1.0,
-	"M_CANNON":          1.3,
-	"H_CANNON":          1.6,
-	"CAP_CANNON_LIGHT":  1.4,
-	"CAP_CANNON_MEDIUM": 1.8,
-	"CAP_CANNON_HEAVY":  2.2,
-}
-
-const DOCK_RANGE := 45.0
-
-# ---------------------------------------------------------------------------
-# Unit stat tables
-#   ENEMY_STATS [speed, attack_power, defense, attack_range,
-#                detect_range, patrol_radius, accel, turn_rate]
-#   WING_STATS  [speed, attack_power_base, defense, attack_range,
-#                accel, turn_rate, detect_range]
-# accel  — units/s² that velocity ramps toward facing*speed
-# turn_rate — radians/s cap on |Δfacing| per second
-# detect_range — fog-of-war reveal radius (also drives ESCORT/ATTACK spotting)
-# ---------------------------------------------------------------------------
-const ENEMY_STATS := {
-	# defense = evasion (0–1). Bigger silhouette → lower value (easier to hit).
-	# Capital classes mirror player WING_STATS for the matching airframe — see
-	# docs/combat-units.md § Enemy Capitals (parity by class; asymmetry comes from
-	# captain perks / lack of player-only abilities, not stat tiers).
-	"carrier":         [ 14.0, 0.90, 0.05, 180.0,   0.0,  10.0,   8.0, 0.15 ],
-	"support_carrier": [ 17.6, 0.65, 0.10, 200.0,   0.0,  60.0,  14.0, 0.20 ],
-	"cruiser":         [ 32.0, 1.10, 0.08, 220.0, 500.0, 100.0,  22.0, 0.35 ],
-	"destroyer":       [ 72.0, 0.72, 0.15, 175.0, 500.0, 220.0,  55.0, 0.55 ],
-	"frigate":         [ 92.0, 0.55, 0.25, 155.0, 620.0, 350.0,  80.0, 0.90 ],
-}
-const WING_STATS := {
-	# defense = evasion (0–1). Smaller / more agile → higher value (harder to hit).
-	"SCOUT":         [260.0, 0.25, 0.65,  90.0, 800.0, 4.00, 1000.0 ],
-	"FIGHTER":       [175.0, 0.55, 0.50, 120.0, 500.0, 3.70,  500.0 ],
-	"HEAVY_FIGHTER": [145.0, 0.72, 0.40, 140.0, 380.0, 3.00,  500.0 ],
-	"BOMBER":        [120.0, 1.30, 0.30, 105.0, 300.0, 2.00,  500.0 ],
-	"GUNSHIP":       [100.0, 0.65, 0.32, 130.0, 220.0, 2.20,  500.0 ],
-	"SHUTTLE":       [135.0, 0.10, 0.40,  60.0, 280.0, 2.50,  500.0 ],
-	"RECON":         [270.0, 0.45, 0.60, 130.0, 720.0, 4.20,  800.0 ],
-	"FRIGATE":       [ 92.0, 0.55, 0.25, 155.0,  80.0, 0.90,  620.0 ],
-	"DESTROYER":     [ 72.0, 0.72, 0.15, 175.0,  55.0, 0.55,  500.0 ],
-	"CRUISER":       [ 32.0, 1.10, 0.08, 220.0,  22.0, 0.35,  500.0 ],
-}
-
-# Carrier-launched enemy small-craft tuning — applied to FIGHTER /
-# HEAVY_FIGHTER / BOMBER spawned via _new_enemy_wing. Enemy fighters
-# share player airframes (same WING_STATS / WEAPONS_TABLE / WING_ORDNANCE),
-# but their attack_power and defense are knocked down at spawn so a player
-# wing of equal craft count + a perked pilot consistently wins parity.
-const ENEMY_WING_ATK_MUL := 0.85
-const ENEMY_WING_DEF_MUL := 0.95
-
-# Per-airframe engagement profile. _engage_target dispatches on this map; any
-# unit_type not listed falls back to the legacy lead-pursuit "fly through"
-# behavior in _engage_pursuit. Per-unit agents populate their entries here.
-#
-# Profile shape:
-#   { "kind": "pursuit" } — fly through with a perpendicular bias (default).
-#   { "kind": "kite", "kite_range": float, "break_dist": float } — orbit at
-#     kite_range; if the attacker is closer than break_dist, break perpendicular
-#     to extend back out before re-engaging.
-const ENGAGE_PROFILE: Dictionary = {
-	# Cruiser standoff posture — kite at 0.95 × longest cannon range (CAP_CANNON_HEAVY
-	# = 880 px → 836 px) instead of charging into brawling distance. Outside this
-	# ring the cruiser closes; inside break_dist (just over half the kite range)
-	# it backs off perpendicular. Held the cruiser inside siege envelope reach
-	# (1.4× = 1232 px) so the auto-siege trigger can find capital density.
-	"CRUISER": {"kind": "kite", "kite_range": 836.0, "break_dist": 460.0},
-	# Destroyer torpedo lane — kite at 1100 px (just inside its 1280 px torpedo
-	# range), break out perpendicular under 600 px so the destroyer doesn't
-	# slip into cannon brawl distance where its long-lance salvo is wasted.
-	"DESTROYER": {"kind": "kite", "kite_range": 1100.0, "break_dist": 600.0},
-	# Scout standoff — orbit at 0.85 × detect_range (1000 → 850 px), well
-	# outside cannon (260) and missile (660) range. Cannon is last-resort
-	# defensive. Break perpendicular under 500 px so a chaser closing inside
-	# the safety bubble pushes the Scout out before it gets caught.
-	"SCOUT": {"kind": "kite", "kite_range": 850.0, "break_dist": 500.0},
-}
-
-# Formation slots for small-craft wings flying as a flight of N. Slot 0 is the
-# leader; followers steer to leader.position + perp*sx - fwd*sy each frame
-# while the wing isn't directly engaging a target. Tunable; tighter is more
-# readable on the radar but more visually crowded at default zoom.
-const _FORMATION_V: Array = [
-	Vector2(  0.0,   0.0),    # leader
-	Vector2(-22.0,  20.0),    # near-left
-	Vector2( 22.0,  20.0),    # near-right
-	Vector2(-44.0,  40.0),    # outer-left trailer
-	Vector2( 44.0,  40.0),    # outer-right trailer
-]
-
-# Safe distance for RECON wings on SCOUT order (just above max enemy detect range)
-const SCOUT_SAFE_DIST := 520.0
-
-# ESCORT order: any visible enemy within this radius of the carrier is engaged
-const ESCORT_THREAT_RANGE := 600.0
-
-# Bomber bombing-run state machine (replaces [T] hotkey). Engaging a capital
-# target with torpedoes loaded, the bomber flies straight in (APPROACH); on
-# entry inside BOMBER_COMMIT_RANGE_FRAC × torpedo range it auto-fires its
-# torpedo salvo and enters EGRESS for BOMBER_EGRESS_DURATION s, banking 120°
-# off the engagement vector to extend before re-entering APPROACH.
-const BOMBER_COMMIT_RANGE_FRAC := 0.85
-const BOMBER_EGRESS_DURATION   := 4.0
-const BOMBER_EGRESS_TURN       := PI * (2.0 / 3.0)   # 120°
-
-const DAMAGE_SCALE       := 0.10
-# Defense → evasion model. `defender.defense` is a 0–1 evasion stat: larger
-# ships have lower values, smaller / more agile craft have higher values. It
-# only affects hit chance — never damage. EVASION_SCALE caps how much defense
-# can subtract from the base hit chance (a defense of 1.0 would knock the hit
-# chance down by EVASION_SCALE points).
-const EVASION_SCALE      := 0.6
-const CANNON_HIT_MIN     := 0.10  # never below 10% — even hopeless shots have a chance
-const CANNON_HIT_MAX     := 0.99
-# Cannon accuracy — every cannon shot rolls to hit, with the defender's defense
-# subtracted as evasion. Misses still draw a tracer that flies past the target.
-# Missiles / torpedoes proximity-impact and roll evasion at the moment of impact;
-# see _advance_projectiles. VETERAN pilot perk adds a flat bonus on top.
-const CANNON_HIT_BASE    := 0.75
-const CANNON_MISS_OVERSHOOT := 1.4   # extend muzzle→target by this factor on a miss
-const CANNON_MISS_LATERAL   := 15.0  # ± px perpendicular jitter at the miss point
-const REARM_TIME         := 12.0  # base dock time (ordnance reload at full health)
-const REPAIR_TIME_SCALE  := 48.0  # extra seconds added per 100 % damage taken
-
-# Enemy carrier-class hangar rosters (Phase 2 — wing-launching).
-# Bay-respecting (Fighter = 1 bay, Heavy Fighter = 2, Bomber = 2). Anchored on
-# the 2:1:1 (Fighter : Heavy Fighter : Bomber) ratio:
-# carrier         → 6 bays  (2 F + 1 HF + 1 B = 2 + 2 + 2)
-# support_carrier → 4 bays  (2 F + 1 HF       = 2 + 2; no bomber room)
-const ENEMY_HANGAR_COMPOSITION: Dictionary = {
-	"carrier": [
-		["FIGHTER", 2], ["HEAVY_FIGHTER", 1], ["BOMBER", 1],
-	],
-	"support_carrier": [
-		["FIGHTER", 2], ["HEAVY_FIGHTER", 1],
-	],
-}
-# Seconds between launches from the same hangar; staggers the wave.
-const ENEMY_LAUNCH_INTERVAL := 3.0
-# Hull threshold below which an enemy wing breaks off and RTBs to its parent.
-const ENEMY_WING_RTB_HULL := 0.30
-# Mean wing hull at or below this triggers an auto-RECALL for player wings —
-# mirrors WINCHESTER as the only other auto-RECALL path. Threshold matches
-# the wings-panel HP bar so the player can predict the trigger from on-screen
-# state. Small-craft only; capitals are gated out at the trigger site.
-const PLAYER_WING_RTB_HULL := 0.25
-# Lost-contact timeout (seconds). When an enemy wing's target falls out of
-# _visible_friendly_ids, stamp lost_contact_until = _mission_time + this. On
-# expiry the wing clears its strike anchor and returns to patrol-around-parent.
-const LOST_CONTACT_TIMEOUT := 5.0
-# Focus broker — the enemy carrier picks one wounded friendly wing every
-# FOCUS_BROKER_INTERVAL seconds and soft-biases its airborne wings toward it
-# via _target_score. FOCUS_BROKER_LOCK is the minimum gap before another flip
-# (hysteresis — without it the broker would thrash on frame-to-frame attacker
-# counts).
-const FOCUS_BROKER_INTERVAL  := 1.5
-const FOCUS_BROKER_LOCK      := 4.0
-# Eligibility gates for focus picks. Need both — too few attackers and the
-# focus is noise; too healthy and there's nothing to finish.
-const FOCUS_BROKER_MIN_ATTACKERS := 2
-const FOCUS_BROKER_HULL_MAX      := 0.7
-# Soft weight applied to candidates whose id matches the parent carrier's
-# focus_target_id. < 1.0 makes the focus target more attractive; > 1.0 less.
-const FOCUS_BROKER_WEIGHT    := 0.7
-# How long the new focus target's blip pulses on a flip — one short frame's
-# worth of "the broker just picked you". Read by the unit-draw path.
-const FOCUS_PULSE_DURATION   := 0.6
-
-# Panic Break — reflex separate from RTB. When missile saturation puts a
-# fighter below half hull and no Split-S charge is available, the wing
-# breaks perpendicular-ish away from the projectile centroid for a short
-# window. Explicit exit by timer; the wing then reacquires normally.
-const PANIC_SCAN_RADIUS       := 220.0
-const PANIC_MISSILE_THRESHOLD := 3
-const PANIC_DURATION          := 2.0
-
-# Fleet Carrier standoff drift — the carrier slides away from the densest
-# (hull-weighted) cluster of player units inside CARRIER_DRIFT_TRIGGER_RANGE,
-# orienting fore toward the cluster centroid. Keeps the diagonal blind spots
-# off the threat axis and pulls the brawl back into the carrier's gun arcs.
-const CARRIER_DRIFT_TRIGGER_RANGE := 1900.0  # ~ attack_range × 1.05 + buffer
-const CARRIER_DRIFT_MIN_DIST      := 1500.0  # below this distance, push harder
-
-# Player Carrier — Auto-Broadside posture. While anchored (no waypoint) the
-# carrier rotates to put a heavy enemy capital on its beam, then buffs the
-# port/starboard cannons. Only port and starboard slots get the buff (arc
-# centred at ±π/2); fore/aft slots are unaffected.
-const BROADSIDE_TRIGGER_RANGE := 720.0   # max broadside cannon range
-const BROADSIDE_RANGE_MUL     := 1.2
-const BROADSIDE_CD_MUL        := 0.7
-const BROADSIDE_DAMAGE_MUL    := 1.3
-# `broadside_until` is renewed every tick the threat persists; the posture
-# auto-cancels this many seconds after the last renewal (target died, slipped
-# arc, or new waypoint issued).
-const BROADSIDE_RENEW_TTL     := 0.5
-
-# Player Carrier — Auto-PD-Curtain. Once-per-mission defensive bubble. Trips
-# when ≥ PD_BUBBLE_TRIGGER_MISSILES enemy missiles or ≥ PD_BUBBLE_TRIGGER_TORPS
-# enemy torpedoes are tracking the carrier within PD_BUBBLE_TRIGGER_RANGE.
-# While the bubble is up every enemy projectile inside PD_BUBBLE_RADIUS rolls
-# PD_BUBBLE_INTERCEPT_PCT per `_advance_projectiles` tick to be neutralised.
-const PD_BUBBLE_RADIUS           := 600.0
-const PD_BUBBLE_DURATION         := 5.0
-const PD_BUBBLE_TRIGGER_RANGE    := 800.0
-const PD_BUBBLE_TRIGGER_MISSILES := 4
-const PD_BUBBLE_TRIGGER_TORPS    := 1
-const PD_BUBBLE_INTERCEPT_PCT    := 0.6
-
-# ---------------------------------------------------------------------------
 # Wing orders
-# ---------------------------------------------------------------------------
 enum WingOrder { ESCORT, ATTACK, STRIKE, PATROL, RECALL, RECON, WAYPOINT }
 const ORDER_LABELS := ["ESCORT", "ATTACK", "STRIKE", "PATROL", "RECALL", "RECON"]
-# The hulls a wing on ATTACK goes for first (before any visible enemy), and the
-# last-known types it hunts when nothing is visible. NPC escort capitals are
-# lowercase; a commander's capital WINGS (PvP / bot enemies, any faction) are
-# the uppercase role keys — both count, so ATTACK no longer skips enemy-player
-# capitals for the nearest fighter.
-const _ATTACK_PREFER_TYPES: Array = [
-	"destroyer", "frigate", "DESTROYER", "FRIGATE", "CRUISER"]
 
-# ---------------------------------------------------------------------------
-# Inner unit class
-# ---------------------------------------------------------------------------
-class TUnit:
-	var id: int = 0
-	var team: int = 0          # team slot. SP: 0 friendly / 1 enemy. MP: 0..3 player
-							   # teams; AI-controlled enemy team uses the highest slot.
-	# Owning network peer for command authority — "may this peer order this unit?".
-	# 0 == local/single-player (no authority check). Set at spawn to the controlling
-	# player's peer_id; AI/NPC/enemy units stay 0 and are driven by deterministic AI,
-	# not player commands. See scripts/net/CommandData.gd.
-	var owner_peer_id: int = 0
-	# Who drives this unit's movement each tick: the player order state machine
-	# (_move_friendly) or the deterministic AI (_move_enemy). In single-player the
-	# split is exactly team 0 vs team 1; in multiplayer a HUMAN carrier can sit on
-	# team 1 (PvP), so the dispatch must key off control, not side. NPC allies and
-	# mission props are AI-controlled on either side. (Agent #5.)
-	var ai_controlled: bool = true
-	# Index into the OWNING player's wings roster. `wing_idx` is the grouping id
-	# and must be unique per side across players (it keys _wing_index), so in a
-	# multiplayer match each peer's wings are offset by PEER_WING_STRIDE —
-	# `roster_idx` is the un-offset index used to look the WingData back up.
-	# Single-player: wing_idx == roster_idx (stride 0). Enemy wings: -1.
-	var roster_idx: int = -1
-	# Carrier In-System Jump (Agent #6). SIM state — ticked in whole SIM_DT steps,
-	# folded into the lockstep state hash, identical on every client. Only the
-	# carrier TUnit uses these.
-	#   insys_jump_remaining > 0 → channel running (uninterruptible; only death
-	#   cancels it). insys_jump_cooldown > 0 → ability recharging.
-	var insys_jump_remaining: float = -1.0
-	var insys_jump_cooldown: float = 0.0
-	var insys_jump_dest: Vector2 = Vector2.ZERO
+# Tactical unit state lives separately; retain this alias for existing callers.
+const TUnit = preload("res://scripts/ui/tactical/TacticalUnit.gd")
 
-	var unit_type: String = "" # "carrier","cruiser","destroyer","frigate" or wing key
-	var is_wing: bool = false
-	var is_carrier: bool = false
-	var is_primary_target: bool = false
-
-	var position: Vector2 = Vector2.ZERO
-	var facing: float = 0.0    # radians
-
-	# Physics
-	var velocity: Vector2 = Vector2.ZERO
-	var accel: float = 600.0   # units/s²
-	var turn_rate: float = 3.0 # rad/s
-
-	var hull: float = 1.0
-	# Per-unit incoming damage multiplier. Set <1.0 to act as effective extra
-	# hull (Critical-DEFEND station fortification: 1.0 / 1.3 ≈ 0.77 → +30%
-	# effective hull). Default 1.0 leaves existing units untouched.
-	var hull_damage_mul: float = 1.0
-	# Faction (specs/factions.md §4). `faction` is synchronized state stamped at
-	# spawn. `traits` is the faction's hook handler — null for the Federation, so
-	# a hook call site costs one null check. `fstate` is per-unit trait state
-	# (String key → int / float / bool) and is folded into compute_state_hash.
-	# `cloak_reveal_range` > 0 lets this hull see cloaked enemies inside it.
-	var faction: int = 0
-	var traits: RefCounted = null
-	var fstate: Dictionary = {}
-	var cloak_reveal_range: float = 0.0
-	var speed: float = 60.0
-	var attack_power: float = 0.5
-	var defense: float = 0.30
-	var attack_range: float = 120.0
-	var detect_range: float = 400.0
-
-	# Wing-specific
-	var wing_idx: int = -1
-	# Craft index within a wing formation. craft_idx == 0 → leader (runs the
-	# wing-order state machine); craft_idx > 0 → follower (flies formation
-	# around leader, engages opportunistically). Single-hull wings (capitals)
-	# default to 0 and behave like leaders. Set at spawn / hangar launch.
-	var craft_idx: int = 0
-	var order: int = 0         # WingOrder value
-	var strike_target_id: int = -1
-	var docked: bool = false      # RTB complete
-	var dock_timer: float = 0.0   # seconds remaining before relaunch allowed
-	# Initial value of dock_timer at the moment the craft docked. Used by the
-	# rearm progress bar so a damaged wing's bar fills proportionally to its
-	# full repair-scaled dock time, not the base REARM_TIME.
-	var dock_total: float = 0.0
-	var repair_rate: float = 0.0  # hull per second restored while docked
-	var kills: int = 0
-	var initial_hull: float = 1.0
-
-	# Enemy carrier-launched wings: id of the parent carrier unit; -1 once feral
-	# (parent died). For enemy carriers themselves: countdown to next launch.
-	var parent_id: int = -1
-	var launch_cooldown: float = 0.0
-	# Fleet Carrier alpha-strike one-shot. Latches true after the first launch
-	# trigger fires every ready wing simultaneously; subsequent launches fall
-	# back to the standard ENEMY_LAUNCH_INTERVAL trickle.
-	var first_wave_fired: bool = false
-
-	# Player Carrier — Auto-Broadside posture. While `broadside_until` is in
-	# the future, port/starboard cannons fire under buffed range/cd/damage so
-	# long as the threat stays in beam arc. Renewed each tick that the carrier
-	# is anchored (no waypoint) and a heavy enemy capital sits in the broadside
-	# envelope. Mission-only.
-	var broadside_until:     float = -1.0
-	var broadside_target_id: int   = -1
-	# Memoization for _carrier_broadside_threat / _player_cluster_centroid —
-	# carriers move slowly (≤14 px/s), so a 0.2 s cache drifts at most ~3 px,
-	# negligible vs 720/1900 px trigger envelopes. Mission-only.
-	var bs_threat_cache_until: float = -1.0
-	var bs_threat_cache_id:    int   = -1
-	var pcc_cache_until:       float = -1.0
-	var pcc_cache_value:       Vector2 = Vector2.INF
-
-	# Player Carrier — Auto-PD-Curtain. One-shot defensive bubble that auto-
-	# deploys when missile/torpedo saturation crosses a threshold. While
-	# `pd_bubble_until` is in the future every enemy projectile inside
-	# PD_BUBBLE_RADIUS rolls a per-tick intercept. Mission-only.
-	var pd_bubble_charges: int   = 0
-	var pd_bubble_until:   float = -1.0
-
-	# Ordnance — depleted per attack; 0 on irrelevant types
-	var missiles:   int = 0   # scout, fighter, heavy_fighter
-	var ammo:       int = 0   # scout, fighter, heavy_fighter, gunship, bomber
-	var torpedoes:  int = 0   # bomber
-	var max_missiles:  int = 0
-	var max_ammo:      int = 0
-	var max_torpedoes: int = 0
-
-	# Carrier-specific
-	var waypoints: Array = []  # Array[Vector2]
-
-	# Enemy AI
-	var ai_state: String = "patrol"
-	var patrol_center: Vector2 = Vector2.ZERO
-	var patrol_radius: float = 100.0
-	var patrol_angle: float = 0.0
-	var target_id: int = -1
-	# Hunter state (RECON missions): committed waypoint plus repath countdown
-	var search_waypoint:    Vector2 = Vector2.ZERO
-	var search_repath_timer: float  = 0.0
-	# BATTLE missions: when true, units fall back to "advance" instead of
-	# "patrol" after losing a target — keeps both fleets pushing forward.
-	var is_aggressive: bool = false
-
-	# Special roles
-	var is_station:      bool    = false
-	var is_escort_target: bool   = false
-	var destination:     Vector2 = Vector2.ZERO
-	var is_stealth:      bool    = false
-	# Friendly (team 0) NPC capital ship from the sector's friendly_fleet —
-	# used by BATTLE missions. Patrol/pursue/attack the same way enemies do
-	# but seeks team-1 targets.
-	var is_npc_capital:  bool    = false
-	# LOGISTIC_STRIKE transport variant tag. "PLAIN" (archetype 0), or one of
-	# "HEAVY" / "FAST" / "ARMED" / "DECOY" for archetypes 1+. Decoys identical
-	# to PLAIN visually but worth nothing — destroying one does NOT count
-	# toward the convoy tally and yields no debit/score contribution.
-	var variant:         String  = ""
-	var is_decoy:        bool    = false
-	# RELIEVE missions designate one ally as the "critical" ship — spawns at
-	# 25% hull as the urgent triage focus.
-	var is_critical_ally: bool   = false
-
-	# Lazy-baked per-unit constants. Both depend purely on flags / unit_type
-	# (set at spawn, never mutated), so we compute once on first read and reuse.
-	# Sentinels: int < 0 means "not computed", float < 0 means same.
-	var capital_cached:    int   = -1   # 0=false, 1=true
-
-	# Hardpoints — populated from Weapons.WEAPONS_TABLE on spawn / relaunch, then
-	# overlaid with WingData.weapon_choices variants in _populate_weapons.
-	var weapons: Array = []   # Array[Dictionary] — see Weapons.WEAPONS_TABLE for shape
-
-	# ── Pilot perks (baked at spawn from WingData.pilot.perks) ───────────
-	# Per-mission flags so combat hooks don't re-read GameManager.wings each
-	# frame. perk_*_used track one-shot perks that have already triggered.
-	var perk_ace_pilot:    bool = false
-	var perk_dead_eye:     bool = false
-	var perk_turn_fighter: bool = false
-	var perk_hunter:       bool = false
-	var perk_iron_gut:     bool = false
-	var perk_veteran:      bool = false
-	# Iron Gut "used" flag lives on WingData.mission_iron_gut_used so it
-	# survives RTB+relaunch (the TUnit persists too, but the WingData anchor
-	# makes the per-mission lifecycle explicit). Reset at mission spawn.
-	# Flat additive cannon hit-chance bonus, on top of CANNON_HIT_BASE. Set by
-	# perks (VETERAN: +0.15). Runtime-only — not persisted; reset on spawn.
-	var cannon_hit_bonus:  float = 0.0
-
-	# Capital captain perks (baked at spawn from wing.pilot.perks when is_captain).
-	var perk_damage_control: bool = false
-	var perk_veteran_crew:   bool = false
-
-	# Scout active sensor ping — one charge per sortie. Spent via KEY_P; spawns
-	# a _pings entry that briefly reveals every enemy inside PING_RADIUS.
-	var ping_charges: int = 0
-
-	# Heavy Fighter Dive Boost — one charge per sortie. Spent via KEY_B; sets
-	# speed_mul = DIVE_MULT until _mission_time exceeds dive_until. speed_mul
-	# is consumed inside _steer_toward to scale desired velocity.
-	var dive_charges: int = 0
-	var dive_until:   float = -1.0
-	var speed_mul:    float = 1.0
-
-	# Heavy Fighter Dive Strike — climb-out extend after the dive expires.
-	# hf_dive_armed latches when a dive starts (per-craft) and is consumed when
-	# the dive ends to spawn an HF_EXTEND_DURATION extend, banking perpendicular
-	# to the engagement vector before re-acquiring. extend_dir is the world-space
-	# unit vector to fly during the climb-out window.
-	var hf_dive_armed: bool    = false
-	var extend_until:  float   = -1.0
-	var extend_dir:    Vector2 = Vector2.ZERO
-
-	# Bomber Torpedo Salvo — one charge per sortie. Spent via KEY_T; force-fires
-	# every torpedo hardpoint at the bomber's current target, bypassing per-hp
-	# cooldowns. Each fired torpedo still consumes one from u.torpedoes.
-	var salvo_charges: int = 0
-
-	# Bomber bombing-run phase machine (replaces [T] hotkey). 0 = APPROACH (fly
-	# straight at capital target); 1 = EGRESS (bank 120° off vector for
-	# BOMBER_EGRESS_DURATION s after salvo). Per-craft so each bomber transitions
-	# independently when *it* commits. Reset on launch and on order change.
-	var bomber_run_phase:    int   = 0
-	var bomber_egress_until: float = -1.0
-	var bomber_egress_dir:   Vector2 = Vector2.ZERO
-
-	# Gunship Flak Cloud — one charge per sortie. Spent via KEY_F; force-fires
-	# every cannon and missile hardpoint at any in-range enemy in any quadrant
-	# (Gunship hardpoints are all omni). Bypasses cooldowns; ordnance still
-	# drains normally.
-	var flak_charges: int = 0
-
-	# Scout RECON-arrival ping latch. Records the patrol_center the Scout has
-	# already pinged on RECON arrival. When the order is reissued to a new
-	# point, the latch flips and the next arrival rearms the trigger (still
-	# gated by ping_charges, so at most one ping per sortie regardless).
-	var scout_recon_pinged_for: Vector2 = Vector2.INF
-
-	# Fighter passive Split-S — one charge per sortie. AI auto-fires when a
-	# missile-lock or sustained tail-chase trips the trigger. While active
-	# (splits_until > _mission_time) turn_rate × FIGHTER_SPLITS_TURN_MUL,
-	# speed_mul × FIGHTER_SPLITS_SPEED_MUL, and any missile homing on the craft
-	# drops its lock (handled in _advance_projectiles via cloak path).
-	var splits_charges: int = 0
-	var splits_until:   float = -1.0
-	# Hysteresis: minimum gap between consecutive Split-S fires on the same
-	# wing. Without this, a fighter under sustained missile fire would strobe
-	# Split-S every frame the missile gate trips after the previous boost
-	# decays.
-	var splits_cooldown_until: float = -1.0
-	# Tail-chase debounce — accumulates seconds an enemy small craft has been
-	# in the rear arc inside FIGHTER_SPLITS_TAIL_RANGE. Ticked in the FIGHTER
-	# AI hook; reset to 0 when the chaser breaks off.
-	var fighter_tail_timer: float = 0.0
-
-	# Stealth Fighter Cloak — one charge per sortie. Spent via KEY_C; sets
-	# cloak_until = _mission_time + CLOAK_DURATION. While cloaked the wing is
-	# skipped by enemy target acquisition and in-flight missiles stop homing
-	# on it (they fly straight). Weapons still fire through cloak — but firing
-	# any weapon decloaks for CLOAK_DECLOAK_DURATION seconds (cloak_decloak_until
-	# stamp) before re-cloaking, so committed alpha-strikes briefly expose the
-	# hull. The composite "currently cloaked" check is:
-	#   cloak_until > _mission_time AND cloak_decloak_until <= _mission_time
-	var cloak_charges:        int   = 0
-	var cloak_until:          float = -1.0
-	var cloak_decloak_until:  float = 0.0
-
-	# Enemy Frigate Phantom Veil — set true the first (and only) time the
-	# frigate's hull crosses below PHANTOM_VEIL_THRESHOLD. Mission-only state.
-	var phantom_veil_used:    bool  = false
-
-	# Enemy wing lost-contact reflex. Stamped the first frame an enemy wing's
-	# target_id (or strike_target_id) falls out of _visible_friendly_ids. On
-	# expiry the wing clears its strike anchor and returns to patrol-around-
-	# parent. Reset on reacquire. Mission-only.
-	var lost_contact_until:     float = -1.0
-	# Formation compression timer. While in the future, follower slot offsets
-	# scale down (tighter wedge) — visual tell that the wing has lost contact
-	# and is consolidating. Mission-only.
-	var formation_compress_until: float = -1.0
-	# Once-per-parent latch so the "Enemy strike lost contact" chip fires at
-	# most once per wave (per parent carrier). Set on the parent TUnit.
-	var lost_contact_chip_seen: bool  = false
-	# Focus broker (set on the parent enemy carrier). The most-shot-at wounded
-	# friendly wing — airborne enemy wings of this carrier soft-prefer this
-	# target in _target_score. Refreshed at FOCUS_BROKER_INTERVAL cadence with
-	# FOCUS_BROKER_LOCK seconds of hysteresis so the broker doesn't thrash.
-	var focus_target_id:    int   = -1
-	var focus_locked_until: float = -1.0
-	var focus_broker_cd:    float = 0.0
-	# Frame-level pulse stamp for the focus target — when the broker flips its
-	# pick this is set on the NEW target so the renderer can pulse-ring it for
-	# one frame as a visual tell of the coordination decision.
-	var focus_pulse_until:  float = -1.0
-	# Panic Break — short reflex when missile saturation pushes a fighter under
-	# half hull with no Split-S to spend. While panic_until > _mission_time the
-	# wing steers along panic_away_dir instead of pursuing.
-	var panic_until:           float   = -1.0
-	var panic_away_dir:        Vector2 = Vector2.ZERO
-	# Once-per-wing latch for the "Enemy wing broken" chip (sole-survivor RTB).
-	var wing_broken_chip_seen: bool    = false
-
-	# CARRIER_STRIKE — primary enemy carrier "jumping out" timer.
-	var jump_out_threshold_triggered: bool  = false
-	var jump_out_until:               float = -1.0
-	# _mission_time of the last damage taken — drives the CARRIER_STRIKE jump-out
-	# freeze (the countdown holds while the carrier is under sustained fire).
-	var last_damaged_mission_time:    float = -100.0
-	# STRIKE posture state — only meaningful on the primary target of a STRIKE
-	# mission. strike_posture mirrors MissionData.archetype (0 ADVANCE,
-	# 1 REPAIRING, 2 WITHDRAWING). strike_jump_out is the world-space exit
-	# point. strike_runner latches once hull crosses STRIKE_ESCAPE_HULL.
-	# strike_crippled latches the first time the primary drops below
-	# STRIKE_ESCAPE_HULL — partial success vs outright fail (WITHDRAWING).
-	var strike_posture:       int   = 0
-	var strike_jump_out:      Vector2 = Vector2.ZERO
-	var strike_runner:        bool  = false
-	var strike_crippled:      bool  = false
-	# WITHDRAWING posture: armed but not yet running — holds station until a
-	# player unit closes within STRIKE_CONTACT_RADIUS, then latches strike_runner.
-	var strike_armed_runner:  bool  = false
-	# REPAIRING posture: self-repair deferred until first contact.
-	var strike_repair_armed:  bool  = false
-
-	# Frigate Point-Defense Surge — capital ability. Spent via KEY_G; sets
-	# surge_until = _mission_time + CAP_SURGE_DURATION. While active every
-	# hardpoint cooldown is multiplied by CAP_SURGE_CD_MUL (faster RPM) and
-	# the omni missile rack force-fires. Charges refresh on mission spawn
-	# only — capitals don't RTB/relaunch.
-	var surge_charges: int = 0
-	var surge_until:   float = -1.0
-
-	# Cruiser Siege Mode — capital ability. Spent via KEY_Y; sets
-	# siege_until = _mission_time + CAP_SIEGE_DURATION. While active the
-	# cruiser is anchored (no movement), every cannon range is multiplied by
-	# CAP_SIEGE_RANGE_MUL, damage by CAP_SIEGE_DAMAGE_MUL, and cooldowns by
-	# CAP_SIEGE_CD_MUL. One charge per mission.
-	var siege_charges: int = 0
-	var siege_until:   float = -1.0
-	# Captain perk runtime flags (capital wings)
-	var perk_veteran_crew_used:   bool = false   # one-time damage absorb consumed
-
-	# Per-wing stance toggles (AUTO-SALVO / AUTO-SIEGE / HOLD-GROUND etc).
-	# Maps a UPPERCASE stance label → bool. Default ON when key missing — code
-	# should read via _stance_on(unit, "AUTO_SALVO"). Agents register their
-	# stances at spawn (e.g. unit.stance["AUTO-SALVO"] = true). Tooltip iterates
-	# the dict; toggle UI is per-airframe (cycle-key, click-line, etc).
-	# Mission-only — not persisted.
-	var stance: Dictionary = {}
-	# Round-robin index for the [V] cycle hotkey across registered stance keys.
-	var stance_cursor: int = 0
-
-	# Trail (scouts + fighters)
-	var trail: Array = []
-	const TRAIL_MAX := 14
-
-	func push_trail() -> void:
-		trail.append(position)
-		if trail.size() > TRAIL_MAX:
-			trail.pop_front()
-
-	# Drop the motion history. Used after a teleport (carrier in-system jump) so
-	# the trail doesn't draw a map-long streak between origin and destination.
-	func clear_trail() -> void:
-		trail.clear()
-
-# ---------------------------------------------------------------------------
 # State
-# ---------------------------------------------------------------------------
 var _units: Dictionary = {}     # id → TUnit
-# Wing index: Vector2i(team, wing_idx) → Array[TUnit]. Replaces O(N) walks of
-# _units.values() in _wing_craft / _wing_leader (called 4–6× per leader per
-# frame by every passive trigger). Populated on craft spawn; mission boundary
-# clears naturally because TacticalView re-instantiates per mission. Read
-# path filters hull > 0.0 (≤5 craft per array, trivial cost). Capitals
-# register too — single-craft array.
+# Group craft by (team, wing_idx) in spawn order. Readers filter destroyed craft.
 var _wing_index: Dictionary = {}
 var _next_id := 0
 # Enemy wings live in a separate wing_idx namespace from player wings. Player
@@ -746,14 +72,8 @@ var _next_id := 0
 # can find them while _finish's `wing_idx >= 0` filter still excludes them.
 var _enemy_next_wing_idx := -2
 var _carrier_id      := -1
-# ── Multiplayer: N carriers, two sides (Agent #5) ──────────────────────────
-# Every match mode NetManager offers is TWO-sided (1v1/2v2/4v4 = two human
-# teams; coop = humans on team 0 vs the AI on team 1), so the sim keeps its
-# binary team axis as the HOSTILITY axis and distinguishes players within a side
-# by owner_peer_id. `_carrier_id` stays the LOCAL player's carrier — every HUD /
-# camera / overlay call site that means "my carrier" is unchanged. `_carrier_ids`
-# is the peer_id → carrier-unit-id registry the sim uses when a unit needs ITS
-# OWN carrier (escort slot, RTB, dock, hangar anchor).
+# Team controls hostility. Each commander on that side owns a separate carrier.
+# _carrier_id tracks the local camera and HUD, while the sim looks up the owner.
 var _carrier_ids: Dictionary = {}   # peer_id (int) -> carrier unit id (int)
 # Factions (other than the Federation) that have spawned a unit in this view,
 # ascending id — the on_tick / on_visibility hook order. Never shrinks: a hook
@@ -766,24 +86,17 @@ var _cloak_revealers: int = 0
 # sim logic (which must evaluate identically on every client). 0 in single-player
 # and for any team-0 peer; 1 for a PvP opponent's client.
 var _local_team: int = 0
-# Team-elimination result (Agent #5). -1 while the match is live.
+# Team-elimination result. -1 while the match is live.
 var _match_winner_team: int = -1
 # Latched once the co-op AI fleet has actually been placed, so the "all AI
-# capitals dead" defeat test can't fire on the frame before the spawn (Agent #7).
+# capitals dead" defeat test can't fire on the frame before the spawn.
 var _coop_ai_deployed: bool = false
 # One-shot latch for the "your carrier is gone but your team fights on" notice
 # in a team match. Local UI feedback only — never read by the sim.
 var _local_carrier_lost: bool = false
 
-# ── Co-located campaign battle (multi-commander campaign — M2/M3) ─────────
-# When the StrategicConductor finds >=2 commanders (>=1 human) in the sector it
-# hands a BattleSpec to begin_battle(). The battle reuses the multiplayer
-# N-carrier machinery above (_spawn_match_carrier / _spawn_match_wings,
-# _carrier_ids, per-peer wing offsets) with the spec's commander list standing in
-# for NetManager's roster. Single-player and a networked CAMPAIGN match use it
-# alike; only a SKIRMISH (_mp_skirmish) spawns from NetManager's roster instead,
-# and only a skirmish drops the campaign furniture (travel JPs, base, strategic map).
-# Null / false in every other flow. Runtime-only; not persisted.
+# Campaign battles use a BattleSpec for the commanders sharing this sector.
+# Skirmishes take their roster from NetManager instead.
 var _battle_roster = null   # BattleSpec — untyped for cold-boot class-cache safety
 var _battle_active := false
 # Roster owners that travelled OUT of this sector mid-battle (§11.4). Their
@@ -791,44 +104,21 @@ var _battle_active := false
 # so the battle's BattleResult must not report them a second time. Their roster
 # slot stays (wing offsets must not move); a rejoin clears the mark.
 var _departed_owners: Dictionary = {}
-# Mid-session arrival placement (_arrival_spawn_pos): minimum gap from any live
-# carrier, and how many edge-corridor slots to probe before falling back.
-const ARRIVAL_CLEARANCE: float = 900.0
-const ARRIVAL_PROBE_STEPS: int = 9
 
-# ── Multiplayer HUD state (Agent #8) ──────────────────────────────────────
-# Consecutive frames the lockstep barrier advanced ZERO ticks. The barrier
-# stalling for a frame or two is normal jitter; a sustained stall means a peer's
-# input hasn't arrived and the player deserves to know why the world froze.
-var _lockstep_stall_frames: int = 0
-const LOCKSTEP_STALL_FRAMES_WARN: int = 12   # ~0.2 s at 60 fps
-# Set when a peer drops or the host vanishes. Sticky — the match cannot recover
-# (v1 has no reconnect, spec §8), so the banner stays up until the player leaves.
-var _net_lost_msg: String = ""
 # Previous-step hull per human commander (pid -> float), used to detect new
 # carrier damage for auto-scramble. Keyed by owner so every commander's carrier
 # scrambles its OWN wings (§11.9 hazard 3), never "whoever is watching".
 var _carrier_prev_hulls: Dictionary = {}
 var _scramble_cooldown := 0.0   # suppresses duplicate scramble notifications (local view only)
 var _primary_id      := -1
-var _selected_id     := -1      # selected wing id
 
 var _pulse        := 0.0
 var _paused       := false
 var _mission_time := 0.0    # sim seconds since sector arrival; always advances in _sim_step (paused with _paused)
-# Mechanism A (contact-gating): _mission_time at which the live mission first
-# "went hot" (a team-0 unit reached the engagement). -1 = not yet engaged.
-# Wave / reinforcement / fail schedules count from here, not from sector-load,
-# so the 8x-map approach cruise doesn't burn the mission's clock. Reset per
-# sector load. Session-only, not persisted.
+# Waves, reinforcements and deadlines start at first contact. -1 during approach.
 var _mission_engaged_time := -1.0
 
-# Fixed-timestep simulation (multiplayer Phase 0 seam). The sim advances only in
-# whole SIM_DT steps; _sim_tick is the canonical tick counter (SimRandom keys,
-# lockstep scheduling). Session-only, not persisted. In single-player the
-# driver's realtime accumulator advances it (dropping time past the
-# spiral-of-death cap, so it is a local free-running clock); under lockstep the
-# barrier does, which makes it the shared clock.
+# Both the realtime driver and lockstep advance whole ticks. SimRandom keys use this clock.
 const SIM_DT: float = 1.0 / 30.0
 var _sim_tick: int = 0
 
@@ -848,18 +138,11 @@ var _hidden: bool = false
 # sector, which is the LOCAL player's). -1 = the host's normal boot.
 var _host_sector_idx: int = -1
 
-# LockstepEngine autoload (multiplayer Phase 1, Agent #2). Null-guarded so SP runs
-# (and any build without the autoload) behave exactly as before. When a match is
-# active (`_lockstep.active`), the engine — not the local accumulator — drives tick
-# advancement via try_advance(); commands route through it for input-delay
-# scheduling + broadcast. See scripts/net/LockstepEngine.gd.
+# An active lockstep engine schedules commands and gates simulation ticks.
 @onready var _lockstep: Node = get_node_or_null("/root/LockstepEngine")
 
-# Determinism salts (multiplayer Phase 1, Agent #3). Distinct per-purpose salts
-# folded into SimRandom keys so two rolls that share the same (tick, ids) tuple
-# (e.g. the cannon hit gate and the damage roll on the same shot) draw from
-# independent streams instead of correlating. Arbitrary fixed integers — only
-# their distinctness and stability across builds matters for lockstep.
+# Keep each salt stable and unique so rolls with the same tick and IDs
+# (e.g. hit and damage) use independent deterministic streams.
 const _SALT_CANNON_HIT: int    = 0x4849_5400      # "HIT"  — cannon hit gate
 const _SALT_CANNON_DMG: int    = 0x444D_4700      # "DMG"  — damage roll (cannon)
 const _SALT_CANNON_MISS: int   = 0x4D49_5353      # "MISS" — cannon miss lateral jitter
@@ -869,8 +152,6 @@ const _SALT_PROJ_EVADE: int    = 0x4556_4144      # "EVAD" — missile/torpedo e
 const _SALT_PD_INTERCEPT: int  = 0x5044_4943      # "PDIC" — PD-bubble intercept
 const _SALT_STEALTH_ENC: int   = 0x5354_4C48      # "STLH" — stealth-encounter frame roll
 const _SALT_PATROL_ANGLE: int  = 0x5054_524C      # "PTRL" — PATROL/RECON patrol_angle
-# Agent #5 / #7 salts for the residual non-deterministic sites the Phase-1
-# sweep handed to the owning packages (see specs/multiplayer-plan.md §3).
 const _SALT_SPAWN_SCATTER: int = 0x5350_574E      # "SPWN" — wing spawn scatter
 const _SALT_RESUPPLY: int      = 0x5253_5550      # "RSUP" — resupply transport + interceptor
 const _SALT_JUMP_POINTS: int   = 0x4A504E54      # "JPNT" — ambient jump-point count
@@ -880,36 +161,9 @@ const _SALT_ENEMY_LAUNCH: int  = 0x454C_4348      # "ELCH" — enemy hangar laun
 const _SALT_STEALTH_PICK: int  = 0x5350_4943      # "SPIC" — stealth-encounter JP pick
 const _SALT_BASE_DOCK: int     = 0x4244_4F4B      # "BDOK" — base-dock replacement pilots
 
-# Monotonic projectile id, advanced once per spawned missile/torpedo. Spawn order
-# is itself a deterministic function of sim state (the _update_weapons walk over
-# _units is identically ordered on every client), so this counter — and any
-# SimRandom key built from it — is reproducible across lockstep peers. Mission-
-# only runtime state; not persisted.
+# Projectile IDs follow spawn order and are part of the lockstep state hash.
 var _proj_next_id: int = 0
 
-# Carrier In-System Jump (multiplayer Phase 1, Agent #6 — REPLACES the movement
-# time-acceleration control, which was removed: it cannot exist under lockstep,
-# where every client must advance the sim at the identical rate).
-#
-# The player designates a destination on the tactical map; the carrier spends a
-# fixed, UNINTERRUPTIBLE windup and then teleports itself AND every unit it owns
-# (wings, escorts — airborne or docked) to the destination, preserving each
-# unit's offset relative to the carrier. Taking fire does not pause or cancel the
-# channel — only the carrier's death does. The channel is visible to enemies
-# (charge ring + countdown chip), so the only counter is to kill the carrier.
-#
-# All of this is SIM state (TUnit.insys_* below), ticked in whole SIM_DT steps and
-# folded into the lockstep state hash — never local UI state. See
-# specs/multiplayer-plan.md §4.
-const CARRIER_INSYS_JUMP_CHANNEL: float  = 10.0   # uninterruptible windup (s)
-const CARRIER_INSYS_JUMP_COOLDOWN: float = 60.0   # per-carrier recharge (s)
-# Max jump reach from the carrier's position. A click past this is clamped onto
-# the ring rather than rejected, so the ability never silently eats an order.
-const CARRIER_INSYS_JUMP_RANGE: float    = 7000.0
-# Formation offsets beyond this are collapsed onto the ring, so a wing that was
-# halfway across the map doesn't rematerialise an equal distance from the
-# destination (which would defeat the point of redeploying as a fleet).
-const CARRIER_INSYS_JUMP_GATHER: float   = 900.0
 
 # Fog of war — last known position of each enemy (id → {pos, facing, type})
 # Per-SIDE last-known memory. _last_known_by_team[t] maps an OPPOSING unit id ->
@@ -924,165 +178,19 @@ var _last_known_by_team: Dictionary = {0: {}, 1: {}}
 # membership test; this is the iteration surface for the per-craft target
 # pickers, which would otherwise each re-resolve every id to a unit.
 var _vis_units_by_team: Dictionary = {0: [], 1: []}
-# Ghost-blip retention: keep last_known entries for this long after the unit
-# dies so the player sees the kill register (gray '?' blip) for a beat before
-# it fades. See docs/combat.md § Last-Known Tracking.
-const GHOST_LINGER := 1.0
 
-# Hit flash records {pos, ttl}
-var _flashes: Array = []
-var _explosions: Array = []   # [{pos, ttl, life, scale, capital, debris[]}]
-var _jump_flashes: Array = [] # [{pos, ttl, life}] — F8 jump-in flash
 
 # Active sensor pings (Scout ability). Each entry:
 #   {pos: Vector2, ttl: float, life: float}
 # While ttl > 0: the visual ring expands and any enemy within PING_RADIUS of
 # pos is force-added to _visible_enemy_ids, regardless of fog/nebula.
 var _pings: Array = []
-const PING_RADIUS   := 1500.0
-const PING_DURATION := 4.0
 
 # Scout passive Ping — mission-only state. _scout_seen_capitals is the
 # first-contact ledger (enemy_id → true) so the Scout pings at most once per
 # capital ever. Cleared on _setup_battle / _setup_mission start.
 var _scout_seen_capitals: Dictionary = {}
-# Distance to RECON patrol_center under which "arrival" fires (the sweep zone
-# entered for the first time on a fresh RECON order).
-const SCOUT_RECON_ARRIVE_DIST := 500.0
 
-# Heavy Fighter Dive Boost — speed multiplier and burn duration.
-const DIVE_MULT     := 1.6
-const DIVE_DURATION := 4.0
-
-# Heavy Fighter passive Dive Strike (replaces [B] hotkey). When the HF is
-# engaged with a visible capital outside HF_DIVE_TRIGGER_RANGE and a dive
-# charge is loaded, the AI auto-fires DIVE_BOOST and commits a straight run.
-# When the dive expires while still engaged, hf_dive_armed flips into a
-# HF_EXTEND_DURATION-second perpendicular extend (climb-out) before
-# reacquiring — separating the alpha-strike from the messy follow-on.
-const HF_DIVE_TRIGGER_RANGE := 700.0
-const HF_EXTEND_DURATION    := 2.0
-
-# Stealth Fighter Cloak — duration in seconds. While active the wing is
-# untargetable by enemy fire and missiles already in flight lose their lock.
-# Firing any weapon while cloaked stamps cloak_decloak_until forward by
-# CLOAK_DECLOAK_DURATION seconds, exposing the wing during that window before
-# it re-cloaks (assuming cloak_until hasn't expired).
-const CLOAK_DURATION         := 4.0
-const CLOAK_DECLOAK_DURATION := 1.0
-
-# Enemy Frigate Phantom Veil — passive, hull-triggered, once per life.
-# When an enemy frigate's hull crosses below PHANTOM_VEIL_THRESHOLD for the
-# first time, it cloaks for PHANTOM_VEIL_DURATION seconds and gains a speed
-# boost (PHANTOM_VEIL_SPEED_MUL) for the duration. Reuses cloak_until /
-# cloak_decloak_until / speed_mul — every existing cloak gate (target
-# acquisition, fog visibility, missile homing, drawing) just works.
-# Decloak-on-fire applies the same way as the player Stealth Fighter.
-const PHANTOM_VEIL_THRESHOLD := 0.40
-const PHANTOM_VEIL_DURATION  := 5.0
-const PHANTOM_VEIL_SPEED_MUL := 1.4
-
-# CARRIER_STRIKE primary-carrier jump-out timer. When the primary enemy
-# carrier first drops below CARRIER_JUMP_THRESHOLD hull, it begins charging
-# its hyperspace drive — if not destroyed within CARRIER_JUMP_DURATION
-# seconds the mission resolves as partial success (carrier escapes).
-const CARRIER_JUMP_THRESHOLD := 0.40
-const CARRIER_JUMP_DURATION  := 50.0
-# Jump-out countdown freezes while the carrier took damage within this many
-# seconds (sustained fire holds the window open — see _tick_carrier_strike_jump_out).
-const CARRIER_JUMP_FIRE_GRACE := 1.5
-
-# CARRIER_STRIKE reinforcement-wave schedule — SECONDS AFTER FIRST CONTACT
-# (Mechanism A), not seconds after sector-load: on the 8x map the approach
-# cruise would otherwise spend both waves before the player engages. At each
-# entry, spawn a small enemy reinforcement (1 destroyer + 2 frigates) on a
-# flank offset from the player cluster so it threatens the brawl.
-const CARRIER_STRIKE_REINFORCEMENT_TIMES: Array[float] = [45.0, 120.0]
-
-# STRIKE mission posture / escape mechanic. See docs/mission-types.md
-# § Mission Types #5.
-const STRIKE_WITHDRAW_SPEED_MUL  := 1.35  # runner is a real threat once it starts
-const STRIKE_ESCAPE_HULL         := 0.25  # kill window isn't razor-thin on the open map
-const STRIKE_JUMP_OUT_X          := 285.0   # distance from far edge → escape
-# WITHDRAWING / REPAIRING activate on first contact (Mechanism A), not at spawn:
-# the runner holds station until a player unit closes within this radius, then
-# bolts; the repairer's self-repair likewise starts on contact (so the long
-# approach can't heal it to full). The 220 px detect_range is too small to gate on.
-const STRIKE_CONTACT_RADIUS      := 2500.0
-
-# Frigate Point-Defense Surge — duration and CD multiplier. While active every
-# hardpoint cycles at CAP_SURGE_CD_MUL of base cd_max (lower = faster) and the
-# omni missile rack force-fires at any in-range target.
-const CAP_SURGE_DURATION := 5.0
-const CAP_SURGE_CD_MUL   := 0.4
-
-# Cruiser Siege Mode — anchor in place for CAP_SIEGE_DURATION, with weapon
-# range scaled by CAP_SIEGE_RANGE_MUL, damage by CAP_SIEGE_DAMAGE_MUL, and
-# cooldowns by CAP_SIEGE_CD_MUL. The cruiser cannot move while sieging.
-const CAP_SIEGE_DURATION   := 8.0
-const CAP_SIEGE_RANGE_MUL  := 1.4
-const CAP_SIEGE_DAMAGE_MUL := 1.5
-const CAP_SIEGE_CD_MUL     := 0.6
-
-# Passive Siege Mode auto-trigger — minimum count of capital targets (or the
-# primary mission target) inside the siege envelope before the AI commits its
-# 8s anchored bombardment window.
-const CRUISER_SIEGE_TARGET_THRESHOLD := 2
-
-# Frigate passive Point-Defense Surge auto-trigger thresholds.
-#   Trigger A — enemy missile saturation: FRIGATE_SURGE_MISSILE_THRESHOLD
-#     enemy missiles tracking any friendly capital sit within
-#     FRIGATE_SURGE_MISSILE_RADIUS px of the frigate.
-#   Trigger B — fighter swarm: FRIGATE_SURGE_FIGHTER_THRESHOLD enemy
-#     fighters/HFs sit within FRIGATE_SURGE_FIGHTER_RADIUS px.
-const FRIGATE_SURGE_MISSILE_THRESHOLD := 3
-const FRIGATE_SURGE_MISSILE_RADIUS    := 700.0
-const FRIGATE_SURGE_FIGHTER_THRESHOLD := 2
-const FRIGATE_SURGE_FIGHTER_RADIUS    := 500.0
-# Frigate picket — distance ahead of the carrier on the threat-vector slot.
-const FRIGATE_PICKET_DISTANCE         := 280.0
-
-# Stealth Fighter passive Dagger Run cloak window — pop cloak when an engaged
-# capital target sits between MIN and MAX px (the approach window where cloak
-# delivers the most value). Closer than MIN we're already committed; farther
-# than MAX wastes most of the 4s duration before the strike lands.
-const STEALTH_CLOAK_TRIGGER_MIN := 700.0
-const STEALTH_CLOAK_TRIGGER_MAX := 1200.0
-
-# Gunship passive Flak Cloud — saturation triggers. The B-17 gunner pulls his
-# own trigger when the swarm closes:
-#   A. enemy swarm — at least GUNSHIP_FLAK_ENEMY_THRESHOLD visible enemies
-#      (any class) sit within GUNSHIP_FLAK_ENEMY_RADIUS px of the gunship.
-#   B. inbound missile — at least one enemy missile sits within
-#      GUNSHIP_FLAK_MISSILE_RADIUS px of the gunship or its protectee.
-# AUTO-FLAK stance gates the auto-fire (default ON; flip via [V] to hold).
-const GUNSHIP_FLAK_ENEMY_THRESHOLD := 3
-const GUNSHIP_FLAK_ENEMY_RADIUS    := 500.0
-const GUNSHIP_FLAK_MISSILE_RADIUS  := 250.0
-# Anchored Screen — when a protectee (player carrier, NPC capital, Bomber,
-# Heavy Fighter) sits inside SCREEN_RADIUS, the gunship orbits at ORBIT_RADIUS
-# instead of pursuing distant threats. Omni cannons project regardless.
-const GUNSHIP_SCREEN_RADIUS        := 400.0
-const GUNSHIP_SCREEN_ORBIT_RADIUS  := 180.0
-
-# Fighter passive Split-S — reflex evasion. Two trigger gates:
-#   A. missile threat — an enemy missile homing on this craft sits within
-#      FIGHTER_SPLITS_MISSILE_RADIUS px.
-#   B. tail-chase — an enemy small craft has held the craft inside its rear
-#      arc and inside FIGHTER_SPLITS_TAIL_RANGE px for >= FIGHTER_SPLITS_TAIL_S.
-# While active the craft gets turn_rate × _TURN_MUL, speed_mul × _SPEED_MUL,
-# and any missile tracking the craft drops its lock (cloak_until reuse).
-const FIGHTER_SPLITS_DURATION       := 2.5
-const FIGHTER_SPLITS_TURN_MUL       := 2.5
-const FIGHTER_SPLITS_SPEED_MUL      := 1.25
-const FIGHTER_SPLITS_MISSILE_RADIUS := 250.0
-const FIGHTER_SPLITS_TAIL_RANGE     := 300.0
-const FIGHTER_SPLITS_TAIL_S         := 1.5
-# Hysteresis: minimum seconds between Split-S fires on the same wing. Without
-# this an enemy fighter under sustained missile fire would strobe Split-S after
-# each boost decays.
-const FIGHTER_SPLITS_COOLDOWN       := 5.0
-const FIGHTER_REAR_ARC_HALF         := PI / 2.0   # 90° rear cone
 
 # Map hazards — nebulas (sensor obscurer, both teams) and asteroid fields
 # (impassable to capitals, traversable by small craft). Mission-only state.
@@ -1094,19 +202,7 @@ const FIGHTER_REAR_ARC_HALF         := PI / 2.0   # 90° rear cone
 var _hazards: Array = []
 var _asteroid_hazards: Array = []   # cached subset of _hazards (kind == "asteroid"); rebuilt at _spawn_hazards
 
-# Galactic background — procedural starfield + galaxies, generated once per
-# mission, seeded from target_sector_idx (stable across save/load, varies by
-# sector). Mission-only state, not persisted. See
-# `Frontier Carrier Command Background.html` for the visual mockup.
-# _starfield: 3 parallax layers
-#   layer := {p: float, stars: Array[Dictionary]}
-#     star := {pos: Vector2, r: float, col: Color, twinkle: float}
-#       twinkle phase (0..TAU) is per-star; near-layer stars modulate alpha by
-#       _pulse + twinkle, deeper layers ignore it.
-# _galaxies: Array of {pos: Vector2, rx: float, ry: float, rot: float, tint: Color}
-const _STARFIELD_PARALLAX := [0.15, 0.45, 0.75]
-const _STARFIELD_COUNTS   := [80,   120,  80]
-const _GALAXY_PARALLAX    := 0.35
+# Parallax layers and galaxies are seeded per sector.
 var _starfield: Array = []
 var _galaxies: Array  = []
 var _backdrop: SpaceBackdrop = null   # painted region backdrop, made on first draw
@@ -1138,17 +234,6 @@ var _friendly_proj_bucket: Dictionary = {} # Vector2i → Array[Dictionary]
 var _capital_ids: Array[int] = []
 var _capital_ids_built_until: float = -1.0
 
-# ---------------------------------------------------------------------------
-# Performance profiler — F11 dumps a phase report. Lightweight, always on.
-# Each phase keeps a rolling _PERF_WINDOW-frame ring of usec timings and a
-# percentile/share summary is printed to the Output panel on dump.
-# ---------------------------------------------------------------------------
-const _PERF_WINDOW := 120
-var _perf_samples: Dictionary = {}  # phase_name (String) -> Array[int] (usec)
-var _perf_t0:      Dictionary = {}  # phase_name -> int (start usec)
-var _perf_hud_visible: bool = false  # F3 toggles the on-screen perf overlay
-const NEBULA_SENSOR_MULT  := 0.5     # detect range multiplier inside any nebula
-const ASTEROID_PUSH_MARGIN := 24.0   # extra repulsion buffer outside the field rim
 
 # Enemy capital ships destroyed during this mission (per class). Streamed back
 # to WarStateManager (via _flush_pending_kills) so the sector's enemy_fleet
@@ -1160,30 +245,6 @@ var _enemy_killed_by_class: Dictionary = {
 	"support_carriers": 0,
 	"carriers":         0,
 }
-const _ENEMY_TYPE_TO_CLASS := {
-	"frigate":         "frigates",
-	"destroyer":       "destroyers",
-	"cruiser":         "cruisers",
-	"support_carrier": "support_carriers",
-	"carrier":         "carriers",
-}
-
-# RELIEVE wounded-start critical-ally pick order — heaviest hull first.
-# Highest-rank ally in the spawn list is tagged is_critical_ally and starts at
-# 25% hull; ties break first-spawned-wins via stable scan order.
-const _RELIEVE_CRITICAL_RANK := {
-	"carrier":         5,
-	"support_carrier": 4,
-	"cruiser":         3,
-	"destroyer":       2,
-	"frigate":         1,
-}
-
-# RELIEVE geometry / pacing (Hybrid pull-left + arrival-gated fail clock).
-const RELIEVE_ALLY_STANDOFF  := 2200.0  # ally line offset ahead of carrier arrival
-const RELIEVE_RELIEF_RANGE   := 2500.0  # carrier-to-ally distance that marks "relief reached"
-const RELIEVE_GRACE_SECONDS  := 35.0    # fail clock can't trip before this (sim-time) even if unreached
-const RELIEVE_PRE_ARRIVAL_DR := 0.4     # incoming-damage mult on NPC allies until relief reached
 # True once the carrier has reached the relief engagement (or the grace elapsed).
 # Until then the all-allies-dead fail is suppressed and allies take reduced
 # damage, so the 25%-hull critical ally survives the (now short) approach.
@@ -1211,19 +272,13 @@ var _friendly_killed_by_class: Dictionary = {
 var _pending_war_kills: Dictionary = {}
 var _pending_war_losses: Dictionary = {}
 var _war_flush_timer: float = 0.0
-const WAR_FLUSH_INTERVAL := 2.0
 
-# Cannon tracers — short fading lines from shooter to target at fire-time.
-# Each: {from: Vector2, to: Vector2, ttl: float, life: float, col: Color}
-var _tracers: Array = []
 
 # Simulated projectiles (missiles / torpedoes). Each:
 # {kind: "missile"|"torpedo", pos, vel, target_id, team, ttl, life,
 #  attacker_id, damage_mul, bias_capital, bias_fighter, attack_power, defense_seed}
 var _projectiles: Array = []
 
-# Full-screen red vignette when carrier takes damage
-var _carrier_hit_flash: float = 0.0
 
 # Mission outcome
 # "active"   — mission objective live; per-type tickers run, _check_mission evals.
@@ -1262,13 +317,8 @@ enum {
 	AMBIENT_NONE,           # mission owns the spawn — skip ambient
 }
 
-# HUD order-button rects (set during _draw)
-var _order_btn_rects: Array = []   # Array[Rect2], indexed by WingOrder
-var _order_btn_hover := -1
 
-# ---------------------------------------------------------------------------
 # Mission-specific state
-# ---------------------------------------------------------------------------
 var _station_id  := -1
 var _escort_id   := -1
 var _escort_dest := Vector2.ZERO
@@ -1278,11 +328,6 @@ var _wave_data:         Array  = []
 var _wave_num:          int    = 0
 var _wave_timer:        float  = 0.0
 var _all_waves_spawned: bool   = false
-const WAVE_INTERVAL := 45.0   # stretched for the 8x map so the player can rotate the defence
-# DEFEND geometry / pacing (Hybrid pull-left + Mechanism A first-wave gate).
-const DEFEND_BASTION_AX  := 0.32   # station anchor as a fraction of WORLD_W
-const DEFEND_WAVE_CEILING := 45.0  # waves arm by this _mission_time even if the carrier never closes
-const DEFEND_WAVE_STANDOFF := 3600.0  # wave jump-in distance from the bastion
 
 # DEFEND depots — 2-3 supply depots scattered near the station. Lose if
 # more than half are destroyed (station death is also a fail). Boss wave
@@ -1310,8 +355,6 @@ var _logistic_jump_out: Vector2 = Vector2.ZERO
 var _resupply_transport_ids: Array[int] = []
 var _resupply_delivered: int = 0
 var _resupply_lost: int = 0
-const RESUPPLY_CONVOY_SIZE := 3
-const RESUPPLY_LANE_END_FRAC := 0.42   # convoy destination as a fraction of WORLD_W (shortened lane)
 
 # INTERCEPT — enemy frigate probe heading for the friendly border. Each frigate
 # spawns with ai_state == "probe" and steers toward a left-edge waypoint while
@@ -1329,14 +372,10 @@ var _intercept_outcome_tier: int = -1
 # so forward-deploying (committing wings to intercept mid-map) is rewarded over
 # passively camping the goal line. Reset per sector load.
 var _intercept_forward_kills: int = 0
-const INTERCEPT_ESCAPE_DIST := 100.0
 
 # RECON scan nodes — array of dicts {center, radius, progress, done}
 var _scan_nodes: Array = []
 var _scan_done:  bool  = false
-const SCAN_NODE_DURATION := 4.0  # per-node hold time; total ≈ 12s serial
-const SCAN_NODE_RADIUS   := 200.0
-const SEARCH_REPATH_INTERVAL := 8.0  # hunter ai_state repath cadence
 
 # Encounter / jump points
 var _jump_points: Array = []   # Array[Vector2]
@@ -1348,122 +387,33 @@ var _encounter_timer: float = 0.0
 # Each entry: {pos: Vector2, neighbor_idx: int}. Mission-only; rebuilt on every
 # sector load in _spawn_sector_contents.
 var _travel_jps: Array = []
-const TRAVEL_JP_RADIUS := 90.0
-const JUMP_FUEL_COST := 0.10
-var _btn_jump   := Rect2()
-var _jump_hover := false
 var _jumping: bool = false
-# Carrier In-System Jump chip (Agent #6) — occupies the NAV-cluster slot the
-# removed TIME-acceleration chip used to hold. Clicking it ARMS the ability; the
-# next left-click on empty world space picks the destination and issues the
-# networked CARRIER_JUMP command. Esc (or clicking the chip again) disarms.
-var _btn_insysjump := Rect2()
-var _insysjump_hover := false
-# Local UI state only — armed-ness is NOT sim state (each client arms its own
-# ability independently; only the issued command crosses the wire).
-var _insysjump_armed: bool = false
 
-# ---------------------------------------------------------------------------
-# Overlay manager (Part 10). One overlay open at a time. The hosted node is
-# parented under a child CanvasLayer (layer 50, below Main's fade layer 100)
-# so existing Node2D / Control screens (WarMapDisplay / LoadoutScreen /
-# DebriefScreen) draw their own full-screen UI on top of a dim scrim — no
-# procedural rewrite (cross-cutting decision #4). Opening forces the sim to
-# pause; closing restores the prior pause state. Esc closes; while open, all
-# world input (selection / camera / zoom / rosette) is captured.
+# TacticalOverlays hosts a single screen and handles single-player pause.
 enum OverlayKind { NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF }
-var _overlay_kind: int = OverlayKind.NONE
-var _overlay_node: Node = null
-var _overlay_layer: CanvasLayer = null
-var _was_paused_before_overlay := false
-var _btn_strategic := Rect2()
-var _strategic_hover := false
 
-# ---------------------------------------------------------------------------
-# Friendly base, shop & drydock (Part 6). The current sector spawns a base
-# station whenever it has_friendly_base(); the carrier docks by parking within
-# DOCK_RADIUS of _base_pos. Docking heals wings for free (replenish_roster_at_base,
-# once per dock per commander via the _docked_at_base edge flags); the carrier HULL is repaired
-# only via the DRYDOCK action, which costs war ticks (decision #7). SHOP and
-# DRYDOCK context buttons enable only while docked.
+# Friendly bases replenish wings on docking. Hull repairs require the drydock.
 var _base_pos: Vector2 = Vector2.ZERO
-const DOCK_RADIUS := 90.0
 # Per-commander dock edge flags: pid -> true while that commander's carrier is
 # parked at the base this dock (one free wing replenish per dock, per commander).
 var _docked_at_base: Dictionary = {}
-var _btn_shop    := Rect2()
-var _shop_hover  := false
-var _btn_drydock := Rect2()
-var _drydock_hover := false
-# Drydock target-hull selector (0.25 / 0.50 / 1.0 discrete options). Only read
-# while the drydock overlay is open; the commit reads back the chosen target.
-const DRYDOCK_TARGETS := [0.25, 0.50, 0.75, 1.0]
 
-# Jump FX (Part 10) — world-anchored hyperspace burst transient, ticked via
-# _decay_ttl_list and drawn in _draw_world. Each entry:
-#   {pos: Vector2, ttl: float, life: float, kind: String}  kind="arrival"/"departure"
-# Streak geometry mirrors JumpTransition; see _draw_jump_fx.
-var _jump_fx: Array = []
-const JUMP_FX_LIFE := 0.7
-
-# War-tick feedback chips (Part 10). Each entry:
-#   {msg: String, ttl: float, life: float, col: Color}
-# Sector control flips are buffered during a tick and flushed into a chip stack
-# when war_advanced fires. Capped so a multi-flip tick doesn't flood the HUD.
-var _wartick_chips: Array = []
-var _wartick_pending_flips: Array = []   # buffered [{idx, control}] within a tick
-const WARTICK_CHIP_LIFE := 4.5
-const WARTICK_CHIP_MAX_VISIBLE := 6      # buffer cap (oldest discarded past this)
-const WARTICK_CHIP_VISIBLE := 4          # on-screen draw cap before "+N MORE" rollup
-const WARTICK_FLIP_CHIPS := 3            # explicit per-sector flips before "+N more"
 
 # CARRIER_STRIKE reinforcement progress — index into
 # CARRIER_STRIKE_REINFORCEMENT_TIMES; advances each time a wave fires.
 # Mission-only; not persisted.
 var _carrier_strike_reinforce_idx: int = 0
 
-# General notification (wave incoming, encounter, etc.)
-var _notif_msg: String = ""
-var _notif_ttl: float  = 0.0
 
-# ---------------------------------------------------------------------------
 # Resupply state
 # Per-commander supply runs (§11.9 hazard 3): pid -> {"transport": int unit id,
 # "done": bool}. One call per commander per sector visit; the transport is
 # stamped with the caller's owner id and docks with THAT commander's carrier.
 var _resupply_runs: Dictionary = {}
-var _btn_resupply     := Rect2()
-var _resupply_hover   := false
-var _resupply_msg     := ""
-var _resupply_msg_ttl := 0.0
 
-# Abandoning a designated mission is a tactical withdrawal — a non-success
-# outcome that still grants 50% of the per-kill score (RETREAT_SCORE_MULT). It
-# is triggered by jumping out via a normal travel jump point (_begin_jump); the
-# old dedicated exit jump node + RETREAT button were removed. `_retreated` flags
-# the withdrawal so _resolve_mission_consequences applies the consolation.
+# Leaving an active designated mission awards partial kill credit via RETREAT_SCORE_MULT.
 var _retreated: bool = false
-const RETREAT_SCORE_MULT := 0.5
 
-# Per-class score awarded for capital kills (used on retreat for partial
-# credit). Mission-success score is unchanged: 100 * difficulty.
-const KILL_SCORE := {
-	"frigates":          10,
-	"destroyers":        25,
-	"cruisers":          60,
-	"support_carriers":  80,
-	"carriers":         150,
-}
-
-# Inspected enemy (right-click info tooltip)
-var _inspect_id := -1
-
-# §16 Order rosette — opened by right-clicking on a selected friendly wing
-var _rosette_open    := false
-var _rosette_center  := Vector2.ZERO   # screen-space anchor
-var _rosette_wing_id := -1
-var _rosette_hover   := -1             # slice index, or -1 for none
-var _rosette_cursor  := Vector2.ZERO   # last cursor position (screen)
 
 # Fog of war — enemy IDs currently detected by a friendly unit
 var _visible_enemy_ids: Dictionary = {}
@@ -1472,171 +422,95 @@ var _visible_enemy_ids: Dictionary = {}
 # (Stealth Fighter) are excluded mirroring the enemy-cloak gate.
 var _visible_friendly_ids: Dictionary = {}
 
-# Enemy-AI tuning dictionary, frozen at mission start from the war state's
-# supply_tier. Single read site for tier-varying knobs so a future balance
-# pass can dial without touching behavior code. Keys today are charge-grant
-# counts (the only tier-varying number); RTB thresholds, focus cadence, and
-# Split-S cooldown stay as named global consts since they don't currently
-# vary by tier. Add keys here when a future knob needs the tier ladder.
+# Enemy charge grants are frozen from the supply tier at mission start.
 var _ai_tuning: Dictionary = {}
 
-# Hangar panel — docked wing rows and launch button for selected docked wing
-var _hangar_row_rects: Dictionary = {}   # unit_id → Rect2
-var _hangar_hover_id:  int        = -1
-var _btn_launch_wing   := Rect2()
-var _launch_wing_hover := false
 
-# Minimap rect
-const MM_X := 1110.0
-const MM_Y :=  590.0
-const MM_W :=  162.0
-const MM_H :=  122.0
+# Each sector has its own helpers. The view owns the shared simulation state
+# and schedules each phase in _sim_step().
 
-# ---------------------------------------------------------------------------
-# Performance profiler helpers (see _PERF_WINDOW above for ring size).
-# ---------------------------------------------------------------------------
+# Sector setup and missions
+const SectorLifecycleScript = preload("res://scripts/ui/tactical/SectorLifecycle.gd")
+const TacticalSpawnerScript = preload("res://scripts/ui/tactical/TacticalSpawner.gd")
+const TacticalFactionsScript = preload("res://scripts/ui/tactical/TacticalFactions.gd")
+const WingFlightsScript = preload("res://scripts/ui/tactical/WingFlights.gd")
+const TacticalMissionSpawnsScript = preload("res://scripts/ui/tactical/TacticalMissionSpawns.gd")
+const TacticalMissionsScript = preload("res://scripts/ui/tactical/TacticalMissions.gd")
+const MissionResolverScript = preload("res://scripts/ui/tactical/MissionResolver.gd")
 
-func _perf_begin(phase: String) -> void:
-	_perf_t0[phase] = Time.get_ticks_usec()
+var _sector_lifecycle: SectorLifecycleScript = SectorLifecycleScript.new(self)
+var _spawner: TacticalSpawnerScript = TacticalSpawnerScript.new(self)
+var _factions: TacticalFactionsScript = TacticalFactionsScript.new(self)
+var _wing_flights: WingFlightsScript = WingFlightsScript.new(self)
+var _mission_spawns: TacticalMissionSpawnsScript = TacticalMissionSpawnsScript.new(self)
+var _missions: TacticalMissionsScript = TacticalMissionsScript.new(self)
+var _mission_resolver: MissionResolverScript = MissionResolverScript.new(self)
+
+# Fixed-step simulation
+const TacticalCommandsScript = preload("res://scripts/ui/tactical/TacticalCommands.gd")
+const TacticalMovementScript = preload("res://scripts/ui/tactical/TacticalMovement.gd")
+const TacticalAbilitiesScript = preload("res://scripts/ui/tactical/TacticalAbilities.gd")
+const TacticalTargetingScript = preload("res://scripts/ui/tactical/TacticalTargeting.gd")
+const TacticalWeaponsScript = preload("res://scripts/ui/tactical/TacticalWeapons.gd")
+const TacticalDamageScript = preload("res://scripts/ui/tactical/TacticalDamage.gd")
+const TacticalProjectilesScript = preload("res://scripts/ui/tactical/TacticalProjectiles.gd")
+const TacticalCombatScript = preload("res://scripts/ui/tactical/TacticalCombat.gd")
+const TacticalHazardsScript = preload("res://scripts/ui/tactical/TacticalHazards.gd")
+const TacticalLogisticsScript = preload("res://scripts/ui/tactical/TacticalLogistics.gd")
+const TacticalSensorsScript = preload("res://scripts/ui/tactical/TacticalSensors.gd")
+
+var _commands: TacticalCommandsScript = TacticalCommandsScript.new(self)
+var _tc_move: TacticalMovementScript = TacticalMovementScript.new(self)
+var _abilities: TacticalAbilitiesScript = TacticalAbilitiesScript.new(self)
+var _targeting: TacticalTargetingScript = TacticalTargetingScript.new(self)
+var _weapons: TacticalWeaponsScript = TacticalWeaponsScript.new(self)
+var _damage: TacticalDamageScript = TacticalDamageScript.new(self)
+var _ordnance: TacticalProjectilesScript = TacticalProjectilesScript.new(self)
+var _tc_combat: TacticalCombatScript = TacticalCombatScript.new(self)
+var _tc_haz: TacticalHazardsScript = TacticalHazardsScript.new(self)
+var _logistics: TacticalLogisticsScript = TacticalLogisticsScript.new(self)
+var _sensors: TacticalSensorsScript = TacticalSensorsScript.new(self)
+
+# Input and presentation
+const TacticalEffectsScript = preload("res://scripts/ui/tactical/TacticalEffects.gd")
+const TacticalFeedbackScript = preload("res://scripts/ui/tactical/TacticalFeedback.gd")
+const TacticalProfilerScript = preload("res://scripts/ui/tactical/TacticalProfiler.gd")
+const TacticalUiStateScript = preload("res://scripts/ui/tactical/TacticalUiState.gd")
+const TacticalInputScript = preload("res://scripts/ui/tactical/TacticalInput.gd")
+const TacticalRendererScript = preload("res://scripts/ui/tactical/TacticalRenderer.gd")
+const TacticalHudScript = preload("res://scripts/ui/tactical/TacticalHud.gd")
+const TacticalOverlaysScript = preload("res://scripts/ui/tactical/TacticalOverlays.gd")
+
+var _effects: TacticalEffectsScript = TacticalEffectsScript.new(self)
+var _feedback: TacticalFeedbackScript = TacticalFeedbackScript.new(self)
+var _profiler: TacticalProfilerScript = TacticalProfilerScript.new(self)
+var ui: TacticalUiStateScript = TacticalUiStateScript.new()
+var _input_handler: TacticalInputScript = TacticalInputScript.new(self)
+var _renderer: TacticalRendererScript = TacticalRendererScript.new(self)
+var _hud: TacticalHudScript = TacticalHudScript.new(self)
+var _overlays: TacticalOverlaysScript = TacticalOverlaysScript.new(self)
 
 
-func _perf_end(phase: String) -> void:
-	var t1: int = Time.get_ticks_usec()
-	var dt: int = t1 - int(_perf_t0.get(phase, t1))
-	var arr: Array = _perf_samples.get(phase, [])
-	arr.append(dt)
-	if arr.size() > _PERF_WINDOW:
-		arr.pop_front()
-	_perf_samples[phase] = arr
+# Faction hooks append visual cues through these existing view properties.
+var _tracers: Array:
+	get: return _effects.tracers
+var _flashes: Array:
+	get: return _effects.flashes
+var _wartick_chips: Array:
+	get: return _feedback.wartick_chips
+var _notif_msg: String:
+	get: return _feedback.notif_msg
+	set(value): _feedback.notif_msg = value
 
-
-func _perf_mean_us(phase: String) -> float:
-	var arr: Array = _perf_samples.get(phase, [])
-	if arr.is_empty():
-		return 0.0
-	var sum := 0
-	for v in arr:
-		sum += int(v)
-	return float(sum) / float(arr.size())
-
-
-func _draw_perf_hud(font: Font) -> void:
-	# F3 overlay — fixed bottom-left, two compact lines. Live rolling means.
-	# Drawn last in _draw_hud so the overlay's own draw cost is excluded from
-	# the draw_hud measurement.
-	if not _perf_hud_visible:
-		return
-	var compute_phases: Array = ["ai_friendly", "ai_enemy", "hazard", "weapons",
-		"projectiles", "fog", "dock_repair", "mission"]
-	var draw_phases: Array = ["draw_hazards", "draw_units", "draw_ghosts",
-		"draw_detect_arcs", "draw_trails", "draw_projectiles", "draw_effects",
-		"draw_hud", "draw_minimap"]
-	var line1 := "P "
-	for ph: String in compute_phases:
-		line1 += "%s %.1f " % [ph.substr(0, 4), _perf_mean_us(ph) / 1000.0]
-	var line2 := "D "
-	for ph: String in draw_phases:
-		var tag: String = ph.replace("draw_", "")
-		line2 += "%s %.1f " % [tag.substr(0, 4), _perf_mean_us(ph) / 1000.0]
-	var total_us: float = _perf_mean_us("process_total") + _perf_mean_us("draw_total")
-	var total_ms: float = total_us / 1000.0
-	var fps: float = (1000.0 / total_ms) if total_ms > 0.0 else 0.0
-	var line3 := "TOT %.2f ms (%.1f fps) units=%d proj=%d zoom=%.3f" \
-		% [total_ms, fps, _units.size(), _projectiles.size(), cam_zoom]
-	var bg_h: float = 44.0
-	var y0: float = 720.0 - bg_h - 6.0
-	draw_rect(Rect2(4, y0, 1100, bg_h), Color(0, 0, 0, 0.55))
-	draw_string(font, Vector2(8, y0 + 12),  line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-	draw_string(font, Vector2(8, y0 + 24),  line2, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_TEXT)
-	draw_string(font, Vector2(8, y0 + 38),  line3, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, C_ACCENT)
+# The headless benchmarks reset the sample window between measurement runs.
+var _perf_samples: Dictionary:
+	get: return _profiler.samples
+	set(value): _profiler.samples = value
 
 
 func _perf_dump() -> void:
-	if _perf_samples.is_empty():
-		print("[PERF] no samples yet")
-		return
-	# Stable phase order: roughly mirroring the per-frame call order.
-	var order: Array = [
-		"process_total",
-		"  ai_friendly",
-		"  ai_enemy",
-		"  hazard",
-		"  weapons",
-		"  projectiles",
-		"  dock_repair",
-		"  mission",
-		"  fog",
-		"draw_total",
-		"  draw_world",
-		"    draw_grid",
-		"    draw_hazards",
-		"    draw_overlays",
-		"    draw_detect_arcs",
-		"    draw_trails",
-		"    draw_units",
-		"    draw_ghosts",
-		"    draw_projectiles",
-		"    draw_effects",
-		"  draw_hud",
-		"  draw_minimap",
-	]
-	# Anything sampled but absent from the fixed order is appended rather than
-	# dropped. Silently discarding unknown phases makes ad-hoc instrumentation
-	# look like it measured nothing, which costs more time than the ordering
-	# saves. Extras are prefixed so they read as additions to the tree.
-	var known: Dictionary = {}
-	for ph: String in order:
-		known[ph.strip_edges()] = true
-	var extra: Array = []
-	for key: String in _perf_samples.keys():
-		if not known.has(key):
-			extra.append("  * " + key)
-	extra.sort()
-	order.append_array(extra)
+	_profiler.dump()
 
-	var total_mean := 0.0
-	var rows: Array = []
-	for ph: String in order:
-		var key: String = ph.strip_edges().trim_prefix("* ")
-		if not _perf_samples.has(key):
-			continue
-		var arr: Array = _perf_samples[key]
-		if arr.is_empty():
-			continue
-		var s: Array = arr.duplicate()
-		s.sort()
-		var n := s.size()
-		var sum := 0
-		for v in s:
-			sum += int(v)
-		var mean := float(sum) / float(n)
-		var p50 := int(s[n / 2])
-		var p95 := int(s[mini(n - 1, int(n * 0.95))])
-		var mx  := int(s[n - 1])
-		rows.append([ph, mean, p50, p95, mx])
-		# Only top-level rows (no leading spaces) feed the share total — sub-
-		# phases nest inside process_total / draw_total and would double-count.
-		if not ph.begins_with("  "):
-			total_mean += mean
-	var n_units: int = _units.size()
-	var n_proj: int = _projectiles.size()
-	print("\n[PERF] window=%d frames units=%d projectiles=%d zoom=%.3f" \
-		% [_PERF_WINDOW, n_units, n_proj, cam_zoom])
-	print("  PHASE                  mean    p50    p95    max      %")
-	for row in rows:
-		var pct: float = 0.0
-		if total_mean > 0.0 and not String(row[0]).begins_with("  "):
-			pct = (float(row[1]) / total_mean) * 100.0
-		var pct_s: String = "%5.1f" % pct if pct > 0.0 else "    -"
-		print("  %-22s %5.0f  %5d  %5d  %5d   %s" \
-			% [String(row[0]), float(row[1]), int(row[2]), int(row[3]), int(row[4]), pct_s])
-	print("  TOTAL mean (process+draw): %.0f us  (60 fps budget = 16667 us)" \
-		% total_mean)
-
-
-# ---------------------------------------------------------------------------
-# _ready
-# ---------------------------------------------------------------------------
 
 func _ready() -> void:
 	# Persistent-hub flow: the carrier boots into its current sector. Adopt the
@@ -1661,1401 +535,176 @@ func _ready() -> void:
 		_mission = MissionGenerator.generate_mission()
 		_mission_owner = GameManager.local_peer_id
 		_current_sector_idx = _mission.target_sector_idx
-	_ai_tuning = _enemy_ai_tuning(_enemy_tuning_tier())
+	_ai_tuning = _factions._enemy_ai_tuning(_factions._enemy_tuning_tier())
 	# War-tick feedback (Part 10) — buffer control flips during a tick and flush
 	# them into the chip stack when the tick completes.
-	if not WarStateManager.sector_control_changed.is_connected(_on_sector_control_changed):
-		WarStateManager.sector_control_changed.connect(_on_sector_control_changed)
-	if not WarStateManager.war_advanced.is_connected(_on_war_advanced):
-		WarStateManager.war_advanced.connect(_on_war_advanced)
-	# Net lifecycle (Agent #8) — surface a dropped peer / lost host as a banner
+	if not WarStateManager.sector_control_changed.is_connected(_feedback._on_sector_control_changed):
+		WarStateManager.sector_control_changed.connect(_feedback._on_sector_control_changed)
+	if not WarStateManager.war_advanced.is_connected(_feedback._on_war_advanced):
+		WarStateManager.war_advanced.connect(_feedback._on_war_advanced)
+	# Net lifecycle — surface a dropped peer / lost host as a banner
 	# instead of letting the match silently freeze at the barrier.
-	if not NetManager.peer_dropped.is_connected(_on_net_peer_dropped):
-		NetManager.peer_dropped.connect(_on_net_peer_dropped)
-	if not NetManager.match_ended.is_connected(_on_net_match_ended):
-		NetManager.match_ended.connect(_on_net_match_ended)
-	_spawn_all()
-	_boot_campaign_instances()
+	if not NetManager.peer_dropped.is_connected(_feedback._on_net_peer_dropped):
+		NetManager.peer_dropped.connect(_feedback._on_net_peer_dropped)
+	if not NetManager.match_ended.is_connected(_feedback._on_net_match_ended):
+		NetManager.match_ended.connect(_feedback._on_net_match_ended)
+	_spawner._spawn_all()
+	_spawner._boot_campaign_instances()
 	# Center camera on carrier
 	if _carrier_id in _units:
 		cam_pos = _units[_carrier_id].position
 	# Auto-select first wing
 	for u in _units.values():
 		if u.is_wing and not u.docked:
-			_selected_id = u.id
+			ui.selected_id = u.id
 			break
 	set_process_input(true)
 
 
-# ---------------------------------------------------------------------------
-# _process
-# ---------------------------------------------------------------------------
-
 func _process(delta: float) -> void:
-	_perf_begin("process_total")
+	_profiler.begin("process_total")
 	_pulse = fmod(_pulse + delta * 2.0, TAU)
 
 	# Camera pan from held keys (allowed while paused, but suppressed while an
 	# overlay owns the screen — overlays freeze the sim AND the camera).
 	if not _overlay_active():
-		var pd := _pan_dir()
+		var pd := _input_handler.pan_dir()
 		if pd != Vector2.ZERO:
-			cam_pos += pd * PAN_SPEED * delta / cam_zoom
+			cam_pos += pd * Style.PAN_SPEED * delta / cam_zoom
 
-	# Pause and overlays freeze the sim — but ONLY in single-player. Under
-	# lockstep a frozen peer stops reporting to the tick barrier, which freezes
-	# the simulation for every other client (they just see WAITING FOR
-	# PLAYERS…). Pause and the overlay buttons are already suppressed in a
-	# match; this is the backstop that guarantees no future overlay can strand
-	# the barrier by accident. Camera / _pulse above still run either way.
+	# In multiplayer even paused clients must keep advancing the lockstep barrier.
 	var mp_live: bool = _lockstep != null and _lockstep.active
 	if not mp_live and (_paused or _overlay_active()):
 		queue_redraw()
-		_perf_end("process_total")
+		_profiler.finish("process_total")
 		return
 
-	if _lockstep != null and _lockstep.active:
-		# Multiplayer: the LockstepEngine gates and drives tick advancement. The
-		# local accumulator does NOT step the sim here — the barrier may stall (when
-		# a peer's input is missing) and must not be papered over by local stepping.
-		# try_advance() applies queued commands in deterministic order + steps the
-		# sim for every fully-confirmed tick (capped per call), and exchanges the
-		# periodic state hash. drive() first reports the local peer ready for the
-		# next ticks so the barrier completes when no local command was issued,
-		# and paces advancement to SIM_DT of wall-clock time (not one tick per
-		# frame). Track barrier stalls so the HUD can say WHY the world is frozen
-		# (Agent #8) — a stalled lockstep looks exactly like a hung game
-		# otherwise. One or two stalled frames is ordinary jitter. A frame that
-		# simply owes no tick yet (fps > 30) is not a stall.
-		# The engine drives the sector driver, not this view, so one confirmed
-		# tick steps every live sector (§11.3) and the exchanged hash covers all.
+	if mp_live:
+		# One confirmed tick advances every live sector. Only missing input counts
+		# as a stall, since a high frame rate can also yield frames with no ticks.
 		_lockstep.drive(_get_driver(), delta)
 		if _lockstep.is_stalled():
-			_lockstep_stall_frames += 1
+			_feedback.lockstep_stall_frames += 1
 		else:
-			_lockstep_stall_frames = 0
+			_feedback.lockstep_stall_frames = 0
 	else:
-		# Single-player: the driver's fixed-timestep accumulator (multiplayer Phase
-		# 0 seam) — whole SIM_DT steps, capped per frame; render every frame.
+		# Single-player accumulates wall time in the same fixed steps.
 		_get_driver().advance_realtime(delta)
 
 	queue_redraw()
-	_perf_end("process_total")
+	_profiler.finish("process_total")
 
 
-# One fixed simulation step. All gameplay mutation lives here so the sim only ever
-# advances in whole SIM_DT increments (lockstep requirement). _sim_tick is the
-# canonical tick counter consumed by SimRandom keys and the lockstep engine.
+# One fixed step for this sector. The order here is part of lockstep.
+# SectorSimDriver advances the strategic clock once after all sectors step.
 func _sim_step() -> void:
 	_sim_tick += 1
 	var delta := SIM_DT
 
-	# The sector's sim clock. It runs whatever the mission state: the sector
-	# persists after its mission resolves and combat goes on, so every
-	# `*_until > _mission_time` gate and timed cache must keep expiring (it used
-	# to freeze outside "active"). It still restarts at 0 on sector arrival
-	# (travel), which is also where a designated mission is adopted, so
-	# absolute mission timers (DEFEND_WAVE_CEILING, RELIEVE_GRACE_SECONDS, the
-	# T+ readout) still read time since the mission's sector was entered.
+	# Combat continues after mission resolution. Only travel resets this clock.
 	_mission_time += delta
 
-	# The real-time strategic clock (StrategicConductor round every
-	# STRATEGIC_TICK_INTERVAL ticks + the co-location sync) runs ONCE per global
-	# tick in SectorSimDriver.sim_step_once, after every live sector has stepped
-	# — not here, or K live sectors would advance the war K times.
-
-	# Bot-commander decision pass (M4). Runs BEFORE the movement loops so the
-	# orders/launches a bot issues this tick take effect this tick. Commands are
-	# applied DIRECTLY via _apply_command — NOT submit() — because every lockstep
-	# peer runs this identically; broadcasting would double-apply. Cadence is
-	# gated purely on _sim_tick (deterministic).
+	# Each peer applies the same bot commands locally before movement.
 	if TacticalBotControllerScript.should_decide(_sim_tick):
 		_run_bot_controllers()
 
-	# Expire any active speed boost whose burn window has elapsed. Used by
-	# the Heavy Fighter Dive Boost and the enemy Frigate Phantom Veil — both
-	# stash their reset deadline in dive_until.
-	for unit: TUnit in _units.values():
-		if unit.speed_mul > 1.0 and unit.dive_until > 0.0 and _mission_time >= unit.dive_until:
-			unit.speed_mul = 1.0
-			unit.dive_until = -1.0
-		# Fighter Split-S decay — restore baseline speed and turn_rate when the
-		# 2.5 s window expires. Stamped by _try_passive_split_s.
-		if unit.splits_until > 0.0 and _mission_time >= unit.splits_until:
-			unit.splits_until = -1.0
-			unit.speed_mul = 1.0
-			unit.turn_rate = unit.turn_rate / FIGHTER_SPLITS_TURN_MUL
+	_abilities.expire_boosts()
 
-	# HOOK on_tick — every faction with a unit in this view, ascending id.
+	# Faction hooks run in ascending faction order.
 	for f: int in _active_factions:
 		FactionHulls.handler(f).on_tick(self, delta)
 
-	# Carrier In-System Jump channel / cooldown (Agent #6). Ticked before movement
-	# so a jump that completes this tick teleports BEFORE the fleet steers from
-	# its old position — otherwise the arrival formation inherits a stale heading
-	# correction computed against the origin.
+	# Complete jumps before steering so formations use their new positions.
 	_tick_insys_jumps(delta)
 
-	# Side-ordered movement (team 0 then team 1) is preserved exactly — the sim's
-	# per-tick ordering is observable, so it must not drift. What changed for
-	# multiplayer (Agent #5) is the team-1 branch: a HUMAN carrier can sit on
-	# team 1 in PvP and must run the player order state machine, not the enemy
-	# AI. Control, not side, picks the state machine. Single-player has no
-	# ai_controlled == false unit on team 1, so this is a no-op there.
-	_perf_begin("ai_friendly")
-	for unit: TUnit in _units.values():
-		if unit.hull <= 0.0 or unit.docked or unit.team != 0:
-			continue
-		_move_friendly(unit, delta)
-		unit.push_trail()
-	_perf_end("ai_friendly")
+	# Always move team 0 first. Human commanders can also be on team 1.
+	_tc_move.tick_movement(delta)
 
-	_perf_begin("ai_enemy")
-	for unit: TUnit in _units.values():
-		if unit.hull <= 0.0 or unit.docked or unit.team != 1:
-			continue
-		if unit.ai_controlled:
-			_move_enemy(unit, delta)
-		else:
-			_move_friendly(unit, delta)
-		unit.push_trail()
-	_perf_end("ai_enemy")
+	_profiler.begin("hazard")
+	_tc_haz._apply_hazard_pushback(delta)
+	_profiler.finish("hazard")
 
-	_perf_begin("hazard")
-	_apply_hazard_pushback(delta)
-	_perf_end("hazard")
-
-	_perf_begin("weapons")
-	_update_weapons(delta)
-	_perf_end("weapons")
-	_perf_begin("projectiles")
+	_profiler.begin("weapons")
+	_weapons._update_weapons(delta)
+	_profiler.finish("weapons")
+	_profiler.begin("projectiles")
 	_advance_projectiles(delta)
-	_perf_end("projectiles")
+	_profiler.finish("projectiles")
 
-	# Streaming war feedback (Part 4): periodically settle capital deaths into the
-	# current sector so it thins / flips mid-fight. Runs only while unpaused (we
-	# returned early above on _paused).
+	# Settle accumulated capital losses even during an ongoing battle.
 	_war_flush_timer += delta
-	if _war_flush_timer >= WAR_FLUSH_INTERVAL:
+	if _war_flush_timer >= Balance.WAR_FLUSH_INTERVAL:
 		_war_flush_timer = 0.0
 		if not _pending_war_kills.is_empty() or not _pending_war_losses.is_empty():
-			_flush_pending_kills()
+			_sector_lifecycle._flush_pending_kills()
 
-	# Decay timed visual effects — single backwards pass per list,
-	# decrement-then-remove to avoid the per-frame .filter() allocation.
-	_decay_ttl_list(_tracers, delta)
-	_decay_ttl_list(_flashes, delta)
-	_decay_ttl_list(_explosions, delta)
-	_decay_ttl_list(_jump_flashes, delta)
-	_decay_ttl_list(_jump_fx, delta)
+	_effects.tick(delta)
 	_decay_ttl_list(_pings, delta)
-	_decay_ttl_list(_wartick_chips, delta)
+	_decay_ttl_list(_feedback.wartick_chips, delta)
+	_missions.tick_objectives(delta)
 
-	# Decay carrier hit flash
-	if _carrier_hit_flash > 0.0:
-		_carrier_hit_flash = maxf(0.0, _carrier_hit_flash - delta * 1.8)
+	if _feedback.notif_ttl > 0.0:
+		_feedback.notif_ttl -= delta
 
-	# DEFEND wave timer — mission-only ticker; hard-stops once the mission
-	# resolves so a dismissed-debrief player isn't fed fresh DEFEND waves.
-	# Mechanism A: the first wave is gated on the carrier reaching the bastion
-	# (_mission_engaged_time, set by _mission_contact's station test) so the 8x-map
-	# approach doesn't burn waves before the player arrives — with a wall-clock
-	# ceiling so a player who never closes is still eventually pressured.
-	if _mission_state == "active" and not _all_waves_spawned and not _wave_data.is_empty():
-		if _mission_engaged_time >= 0.0 or _mission_time >= DEFEND_WAVE_CEILING:
-			_wave_timer -= delta
-			if _wave_timer <= 0.0:
-				_wave_timer = WAVE_INTERVAL
-				_spawn_next_wave()
+	_logistics.tick_base_docking()
+	_logistics.tick_resupply(delta)
 
-	# RECON scan progress (multi-node) — mission-only ticker; hard-stops on
-	# resolution so nodes can't be scanned after the objective is over.
-	if _mission_state == "active" and not _scan_nodes.is_empty() and not _scan_done:
-		_update_scan_node_reveals()
-		var all_done := true
-		for node in _scan_nodes:
-			if node["done"]:
-				continue
-			# Hidden nodes can't be scanned — the 200 px scan radius is small
-			# enough that a player would never accidentally roll into one
-			# without first surfacing it (Scout sweep / Active Ping).
-			if not bool(node.get("revealed", false)):
-				all_done = false
-				continue
-			var in_zone := false
-			for u in _units.values():
-				if u.team == 0 and u.is_wing and not u.docked and u.hull > 0.0:
-					if u.position.distance_to(node["center"]) <= node["radius"]:
-						in_zone = true
-						break
-			if in_zone:
-				node["progress"] = minf(node["progress"] + delta, SCAN_NODE_DURATION)
-				if node["progress"] >= SCAN_NODE_DURATION:
-					node["done"] = true
-					_notif("NODE %d/3 SCANNED" % _nodes_done(), 2.5)
-			else:
-				node["progress"] = maxf(0.0, node["progress"] - delta * 0.4)
-			if not node["done"]:
-				all_done = false
-		if all_done:
-			_scan_done = true
-			_notif("SCAN COMPLETE", 3.0)
+	_profiler.begin("dock_repair")
+	_logistics.tick_repairs(delta)
+	_profiler.finish("dock_repair")
 
-	# Stealth encounter timer
-	if _jump_points.size() > 0 and _mission_state == "active":
-		_encounter_timer -= delta
-		if _encounter_timer <= 0.0:
-			_encounter_timer = 180.0
-			# Deterministic frame roll (Agent #3) — keyed on the sim tick (+ salt)
-			# so the encounter fires on the same tick for every lockstep peer.
-			# The sector index keeps two live instances (§11.2) from rolling the
-			# same encounter on the same tick (§11.9 hazard 5).
-			if SimRand.chance(SimRand.mix([_sim_tick, _SALT_STEALTH_ENC,
-					_current_sector_idx]), 0.03):
-				_maybe_stealth_encounter()
+	_logistics.tick_auto_scramble(delta)
 
-	# Notification timer
-	if _notif_ttl > 0.0:
-		_notif_ttl -= delta
-
-	# Friendly-base dock (Part 6) — when a human commander's carrier first parks
-	# at a friendly base, replenish THAT commander's WINGS for free (refill
-	# craft / replace KIA pilots / model maintenance). The carrier HULL is NOT
-	# healed here — drydock-only repair, at the cost of war ticks (decision #7).
-	# Edge-flagged per commander so it fires once per dock and rearms when the
-	# carrier leaves the dock zone. Every commander on this map, ascending id,
-	# keyed off its own carrier (§11.9 hazard 7) — never the viewer's.
-	if _base_pos != Vector2.ZERO or not _docked_at_base.is_empty():
-		for dpid: int in _instance_human_ids():
-			var at_base_now: bool = _commander_at_friendly_base(dpid)
-			var was_docked: bool = bool(_docked_at_base.get(dpid, false))
-			if at_base_now and not was_docked:
-				_docked_at_base[dpid] = true
-				_replenish_commander_at_base(dpid)
-			elif not at_base_now and was_docked:
-				_docked_at_base.erase(dpid)
-
-	# Resupply dock check — each commander's transport docks with THAT
-	# commander's carrier (§11.9 hazard 3), in ascending owner order.
-	var run_pids: Array = _resupply_runs.keys()
-	run_pids.sort()
-	for rpid: int in run_pids:
-		var run: Dictionary = _resupply_runs[rpid]
-		if bool(run["done"]):
-			continue
-		var transport: TUnit = _units.get(int(run["transport"])) as TUnit
-		var run_carrier: TUnit = _carrier_of(rpid)
-		if transport == null or run_carrier == null:
-			continue
-		if transport.hull > 0.0:
-			if run_carrier.position.distance_to(transport.position) <= DOCK_RANGE:
-				_do_resupply(rpid)
-		elif rpid == GameManager.local_peer_id:
-			_resupply_msg     = "TRANSPORT DESTROYED"
-			_resupply_msg_ttl = 3.0
-
-	if _resupply_msg_ttl > 0.0:
-		_resupply_msg_ttl -= delta
-
-	_perf_begin("dock_repair")
-	# Tick rearm timers and repair hull for docked wings
-	for unit: TUnit in _units.values():
-		if unit.is_wing and unit.docked and unit.hull > 0.0 and unit.dock_timer > 0.0:
-			unit.dock_timer = maxf(0.0, unit.dock_timer - delta)
-			unit.hull = minf(1.0, unit.hull + unit.repair_rate * delta)
-
-	# DAMAGE_CONTROL captain perk — capital wings self-repair while airborne,
-	# no carrier-proximity gate. Skips dead/docked/already-full wings.
-	for unit: TUnit in _units.values():
-		if not unit.perk_damage_control or unit.hull <= 0.0 or unit.hull >= 1.0:
-			continue
-		if unit.docked:
-			continue
-		unit.hull = minf(1.0, unit.hull + Weapons.CAP_REPAIR_RATE * delta)
-	_perf_end("dock_repair")
-
-	# Auto-scramble: if a human commander's carrier just took damage, launch
-	# every ready wing THAT commander owns (§11.9 hazard 3 — per owner, not per
-	# viewer). A combat-survivability reflex (not a mission ticker) — keep it
-	# live while the mission is active OR resolved (combat continues in the
-	# persistent sector). Bot commanders are driven by TacticalBotController.
-	if _scramble_cooldown > 0.0:
-		_scramble_cooldown = maxf(0.0, _scramble_cooldown - delta)
-	if _can_navigate():
-		for spid: int in _instance_human_ids():
-			var s_carrier: TUnit = _carrier_of(spid)
-			if s_carrier == null:
-				continue
-			var ch: float = s_carrier.hull
-			if ch < float(_carrier_prev_hulls.get(spid, 1.0)) - 0.0001:
-				_scramble_ready_wings(spid)
-			_carrier_prev_hulls[spid] = ch
-
-	_perf_begin("mission")
+	_profiler.begin("mission")
 	if _mission_state == "active":
-		_tick_carrier_strike_reinforcements()
+		_missions._tick_carrier_strike_reinforcements()
 		_check_mission()
 	elif _mission_state in ["success", "failure"]:
 		_end_timer -= delta
 		if _end_timer <= 0.0:
-			_resolve_mission()
-	# "resolved": mission is over; no mission tickers, but combat keeps running
-	# (the live-sector loops above already executed regardless of _mission_state).
-	_perf_end("mission")
+			_mission_resolver._resolve_mission()
+	_profiler.finish("mission")
 
-	_perf_begin("fog")
+	_profiler.begin("fog")
 	_update_visibility()
-	_perf_end("fog")
+	_profiler.finish("fog")
 
 
-
-
-# ---------------------------------------------------------------------------
 # Fog of war
-# ---------------------------------------------------------------------------
 
 func _update_visibility() -> void:
-	if _cloak_revealers > 0:
-		_reveal_cloaked()
-	_visible_enemy_ids.clear()
-	_visible_friendly_ids.clear()
-	# Primary target is NOT auto-revealed — players must scout to it like any
-	# other enemy. Removes a free-information shortcut and rewards Scout /
-	# Stealth Fighter use. See docs/combat.md § Fog of War.
-
-	# Snapshot both teams in one pass and resolve both directions of visibility
-	# in a single nested loop — one d² compute per (friendly, enemy) pair feeds
-	# both _visible_enemy_ids (friendly sees enemy) and _visible_friendly_ids
-	# (enemy sees friendly). Cloaked units on either side are excluded; nebula
-	# obscures symmetrically.
-	var neb_mult2 := NEBULA_SENSOR_MULT * NEBULA_SENSOR_MULT
-
-	var f_id:      PackedInt32Array  = PackedInt32Array()
-	var f_pos:     PackedVector2Array = PackedVector2Array()
-	var f_dr2:     PackedFloat32Array = PackedFloat32Array()
-	var f_eff2:    PackedFloat32Array = PackedFloat32Array()
-	var f_in_neb:  Array[bool]        = []
-	var f_cloaked: Array[bool]        = []
-
-	var e_id:      PackedInt32Array  = PackedInt32Array()
-	var e_pos:     PackedVector2Array = PackedVector2Array()
-	var e_dr2:     PackedFloat32Array = PackedFloat32Array()
-	var e_eff2:    PackedFloat32Array = PackedFloat32Array()
-	var e_in_neb:  Array[bool]        = []
-	var e_cloaked: Array[bool]        = []
-
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0:
-			continue
-		var is_cloaked: bool = u.cloak_until > _mission_time \
-				and u.cloak_decloak_until <= _mission_time
-		# Units with no detect range (stations, escort targets) contribute 0 —
-		# they're seen but don't see. Docked units also contribute 0 sensor
-		# (they're inside the parent hull) but can still be "seen" if they
-		# weren't already filtered out elsewhere; docked friendlies skip the
-		# snapshot entirely since they're inside the carrier.
-		var dr2: float = 0.0
-		if u.detect_range > 0.0 and not u.docked:
-			dr2 = u.detect_range * u.detect_range
-		var in_neb: bool = _in_nebula(u.position)
-		if u.team == 0:
-			if u.docked:
-				continue
-			f_id.append(u.id)
-			f_pos.append(u.position)
-			f_dr2.append(dr2)
-			f_eff2.append(dr2 * neb_mult2)
-			f_in_neb.append(in_neb)
-			f_cloaked.append(is_cloaked)
-		elif u.team == 1:
-			if u.docked:
-				continue
-			e_id.append(u.id)
-			e_pos.append(u.position)
-			e_dr2.append(dr2)
-			e_eff2.append(dr2 * neb_mult2)
-			e_in_neb.append(in_neb)
-			e_cloaked.append(is_cloaked)
-
-	var nf := f_id.size()
-	var ne := e_id.size()
-
-	# Visibility is a SET membership problem, so a pair stops being interesting
-	# the moment both of its directions are settled. Tracking that explicitly
-	# turns the hot inner loop from "always compute a distance and do two
-	# Dictionary.has() lookups" into "usually skip" — at match scale this loop
-	# is 84 x 84 pairs per tick, and in a brawl most units are mutually visible
-	# within the first few ticks, so most of that work was re-deriving a known
-	# answer. f_seen is a byte array rather than a Dictionary lookup for the
-	# same reason.
-	var f_seen: PackedByteArray = PackedByteArray()
-	f_seen.resize(nf)   # zero-filled
-	for ei in ne:
-		var ep:        Vector2 = e_pos[ei]
-		var e_neb:     bool    = e_in_neb[ei]
-		var e_dr2v:    float   = e_dr2[ei]
-		var e_eff2v:   float   = e_eff2[ei]
-		var e_cloak:   bool    = e_cloaked[ei]
-		var e_id_v:    int     = e_id[ei]
-		# A cloaked enemy can never be seen; a sensorless one can never see.
-		# If both hold there is nothing this enemy can contribute at all.
-		var e_done: bool  = e_cloak
-		var e_blind: bool = e_dr2v <= 0.0
-		if e_done and e_blind:
-			continue
-		for fi in nf:
-			# "Nothing left to learn from this friendly": either it is already
-			# visible to the enemy side, or it can never become visible.
-			var f_done: bool = e_blind or f_cloaked[fi] or f_seen[fi] == 1
-			if e_done and f_done:
-				continue
-			var d2 := ep.distance_squared_to(f_pos[fi])
-			var nebbed: bool = e_neb or f_in_neb[fi]
-
-			# Friendly sees enemy? (gate enemy cloak)
-			if not e_done:
-				var f_dr2v: float = f_dr2[fi]
-				if f_dr2v > 0.0:
-					var lim2_f: float = f_eff2[fi] if nebbed else f_dr2v
-					if d2 <= lim2_f:
-						_visible_enemy_ids[e_id_v] = true
-						e_done = true
-
-			# Enemy sees friendly? (gate friendly cloak)
-			if not f_done:
-				var lim2_e: float = e_eff2v if nebbed else e_dr2v
-				if d2 <= lim2_e:
-					_visible_friendly_ids[f_id[fi]] = true
-					f_seen[fi] = 1
-
-	# Active sensor pings (Scout ability) force-reveal every enemy inside their
-	# radius for the duration of the pulse — bypasses fog and nebulas.
-	if not _pings.is_empty():
-		var ping_r2 := PING_RADIUS * PING_RADIUS
-		for ping: Dictionary in _pings:
-			var pp: Vector2 = ping.get("pos", Vector2.ZERO)
-			var ping_team: int = int(ping.get("team", 0))
-			var ping_set: Dictionary = _vis_set_for(ping_team)
-			for enemy: TUnit in _units.values():
-				if enemy.team == ping_team or enemy.hull <= 0.0:
-					continue
-				if ping_set.has(enemy.id):
-					continue
-				if enemy.position.distance_squared_to(pp) <= ping_r2:
-					ping_set[enemy.id] = true
-
-	# HOOK on_visibility — both sets are built; a faction may add or remove ids.
-	for f: int in _active_factions:
-		FactionHulls.handler(f).on_visibility(self)
-
-	# Materialise each side's visible-opponent set as an ARRAY of TUnit, once
-	# per tick. Target pickers run per CRAFT (128 followers in a 4v4), and every
-	# one of them was walking a Dictionary of ids and resolving each id back to
-	# a unit — ~10k redundant Dictionary lookups per tick between
-	# _pick_enemy_wing_target and _nearest_visible_enemy. Built by walking
-	# _units once, so the array order is _units insertion order: a single
-	# canonical order shared by every consumer, which keeps nearest-target
-	# tie-breaking stable.
-	var vis0: Array[TUnit] = []
-	var vis1: Array[TUnit] = []
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0 or u.docked:
-			continue
-		if _visible_enemy_ids.has(u.id):
-			vis0.append(u)
-		elif _visible_friendly_ids.has(u.id):
-			vis1.append(u)
-	_vis_units_by_team[0] = vis0
-	_vis_units_by_team[1] = vis1
-
-	# Update each SIDE's last-known memory from that side's visibility set, then
-	# prune. Both tables are maintained whether or not a match is live: in
-	# single-player side 1's table is simply never read, and keeping one code
-	# path avoids a second behaviour to reason about.
-	for team: int in [0, 1]:
-		var mem: Dictionary = _last_known_for(team)
-		for id: int in _vis_set_for(team):
-			var u: TUnit = _units.get(id) as TUnit
-			if u != null:
-				mem[id] = {
-					"pos": u.position,
-					"facing": u.facing,
-					"type": u.unit_type,
-					"faction": u.faction,
-					"last_seen": _mission_time,
-				}
-		# Prune entries for dead-or-erased units. Ghosts persist for
-		# GHOST_LINGER seconds after death so the player sees the kill register
-		# (gray '?' blip lingers for a beat) before the entry is dropped.
-		for id: int in mem.keys():
-			var lk: Dictionary = mem[id]
-			var u: TUnit = _units.get(id) as TUnit
-			var dead := (u == null) or (u.hull <= 0.0)
-			if dead:
-				if not lk.has("death_seen_at"):
-					lk["death_seen_at"] = _mission_time
-					mem[id] = lk
-				var seen_at: float = float(lk.get("death_seen_at", _mission_time))
-				if _mission_time - seen_at >= GHOST_LINGER:
-					mem.erase(id)
-
-	_rebuild_unit_grid()
-
-
-# Cloak reveal (hull data `cloak_reveal_range`). A cloaked unit inside a
-# revealing opponent's range is held decloaked until the next visibility pass,
-# through the same window that firing while cloaked opens — so every cloak
-# check in the sim (fog, target pickers, missile lock) agrees without knowing
-# about factions.
-func _reveal_cloaked() -> void:
-	var hold: float = _mission_time + SIM_DT * 1.5
-	for r: TUnit in _units.values():
-		if r.cloak_reveal_range <= 0.0 or r.hull <= 0.0 or r.docked:
-			continue
-		var r2: float = r.cloak_reveal_range * r.cloak_reveal_range
-		for o: TUnit in _units.values():
-			if o.team == r.team or o.hull <= 0.0 or o.docked \
-					or o.cloak_until <= _mission_time or o.cloak_decloak_until >= hold:
-				continue
-			if o.position.distance_squared_to(r.position) <= r2:
-				o.cloak_decloak_until = hold
-
-
-# Rebuild the per-team spatial hash buckets. Live-and-undocked only — query
-# helpers don't have to re-filter on hull/dock. Called once per frame from
-# _update_visibility; queries in the next frame's AI run see ≤1-frame stale
-# positions, same staleness model as _visible_enemy_ids.
-func _rebuild_unit_grid() -> void:
-	_grid_t0.clear()
-	_grid_t1.clear()
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0 or u.docked:
-			continue
-		var key := Vector2i(
-			floori(u.position.x / float(_GRID_BUCKET)),
-			floori(u.position.y / float(_GRID_BUCKET))
-		)
-		var grid: Dictionary = _grid_t1 if u.team == 1 else _grid_t0
-		var arr: Array = grid.get(key, [])
-		arr.append(u)
-		grid[key] = arr
-
-
-# Spatial-hash nearest query. Walks the (max_dist / _GRID_BUCKET + 1)-ring of
-# buckets around `from`. fog_visible respects _visible_enemy_ids when team == 1
-# (the player's fog rules); team-0 queries ignore it.
-func _bucket_nearest(from: Vector2, team: int, max_dist: float, fog_visible: bool) -> TUnit:
-	var grid: Dictionary = _grid_t1 if team == 1 else _grid_t0
-	if grid.is_empty():
-		return null
-	var radius_buckets := int(ceil(max_dist / float(_GRID_BUCKET))) + 1
-	var cx := floori(from.x / float(_GRID_BUCKET))
-	var cy := floori(from.y / float(_GRID_BUCKET))
-	var best: TUnit = null
-	var best_d2 := max_dist * max_dist
-	for dy in range(-radius_buckets, radius_buckets + 1):
-		for dx in range(-radius_buckets, radius_buckets + 1):
-			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
-			for u: TUnit in bucket:
-				# hull/dock pre-filtered by _rebuild_unit_grid; recheck guards
-				# against same-frame deaths between rebuild and query.
-				if u.hull <= 0.0 or u.docked:
-					continue
-				if fog_visible and team == 1 and not _visible_enemy_ids.has(u.id):
-					continue
-				var d2 := from.distance_squared_to(u.position)
-				if d2 < best_d2:
-					best_d2 = d2
-					best = u
-	return best
-
-
-# Bucket-ring candidate sweep — returns every live, undocked team unit inside
-# `max_dist` of `from`. Same staleness contract as _bucket_nearest (≤1-frame
-# stale positions). Callers do their own per-unit scoring; the bucket walk
-# only narrows the candidate set so the scoring loop runs on ~K hits instead
-# of all N units.
-func _bucket_unit_candidates(from: Vector2, team: int, max_dist: float) -> Array:
-	var out: Array = []
-	var grid: Dictionary = _grid_t1 if team == 1 else _grid_t0
-	if grid.is_empty():
-		return out
-	var radius_buckets := int(ceil(max_dist / float(_GRID_BUCKET))) + 1
-	var cx := floori(from.x / float(_GRID_BUCKET))
-	var cy := floori(from.y / float(_GRID_BUCKET))
-	var r2 := max_dist * max_dist
-	for dy in range(-radius_buckets, radius_buckets + 1):
-		for dx in range(-radius_buckets, radius_buckets + 1):
-			var bucket: Array = grid.get(Vector2i(cx + dx, cy + dy), [])
-			for u: TUnit in bucket:
-				if u.hull <= 0.0 or u.docked:
-					continue
-				if from.distance_squared_to(u.position) <= r2:
-					out.append(u)
-	return out
-
-
-# ---------------------------------------------------------------------------
-# _draw
-# ---------------------------------------------------------------------------
-# Presentation lives in helpers under scripts/ui/tactical/: world drawing
-# (TacticalRenderer), screen HUD (TacticalHud) and input (TacticalInput).
-# They hold no state of their own; everything stays on this view.
-const TacticalRendererScript = preload("res://scripts/ui/tactical/TacticalRenderer.gd")
-const TacticalHudScript = preload("res://scripts/ui/tactical/TacticalHud.gd")
-const TacticalInputScript = preload("res://scripts/ui/tactical/TacticalInput.gd")
-var _renderer: TacticalRendererScript = TacticalRendererScript.new(self)
-var _hud: TacticalHudScript = TacticalHudScript.new(self)
-var _input_handler: TacticalInputScript = TacticalInputScript.new(self)
+	_sensors._update_visibility()
 
 
 func _draw() -> void:
-	_perf_begin("draw_total")
-	_perf_begin("draw_world")
+	_profiler.begin("draw_total")
+	_profiler.begin("draw_world")
 	_renderer._draw_world()
-	_perf_end("draw_world")
-	_perf_begin("draw_hud")
+	_profiler.finish("draw_world")
+	_profiler.begin("draw_hud")
 	_hud._draw_hud()
-	_perf_end("draw_hud")
-	_perf_end("draw_total")
+	_profiler.finish("draw_hud")
+	_profiler.finish("draw_total")
 	# F3 overlay drawn AFTER all timed sections so it doesn't pollute its own
 	# numbers. Cost when toggled off: a single bool check.
-	if _perf_hud_visible:
-		_draw_perf_hud(ThemeDB.fallback_font)
+	if _profiler.hud_visible:
+		_profiler.draw_hud(ThemeDB.fallback_font)
 
 
-# ---------------------------------------------------------------------------
-# Multiplayer HUD (Agent #8)
-# ---------------------------------------------------------------------------
-# One right-edge panel carrying everything a networked match adds: who is in it,
-# which side they're on, how their carrier is doing, and whether the simulation
-# is actually running. It sits in the empty column above the minimap so nothing
-# existing gets de-prioritised. Hidden entirely in single-player.
-const MP_PANEL_X: float = 1016.0
-const MP_PANEL_Y: float =   52.0
-const MP_PANEL_W: float =  256.0
-const MP_ROW_H:   float =   30.0
-
-
-func _on_net_peer_dropped(peer_id: int) -> void:
-	var pname := "PLAYER %d" % peer_id
-	for entry in NetManager.players:
-		if int(entry["peer_id"]) == peer_id:
-			pname = String(entry["name"])
-			break
-	_net_lost_msg = "%s DISCONNECTED" % pname
-	_notif("%s DISCONNECTED" % pname, 5.0)
-	queue_redraw()
-
-
-func _on_net_match_ended() -> void:
-	# Fires on a clean leave as well as a lost host; only the latter leaves the
-	# player sitting in a live tactical view, which is the case worth flagging.
-	if _net_lost_msg.is_empty():
-		_net_lost_msg = "CONNECTION LOST"
-	queue_redraw()
-
-
-# ---------------------------------------------------------------------------
 # Input
-# ---------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
 	_input_handler.handle_input(event)
 
 
-# Scout active sensor ping. Spends one ping_charges on the selected Scout and
-# spawns a _pings entry centred on the leader's position; any enemy inside
-# PING_RADIUS will be force-revealed for PING_DURATION seconds. Wing-level
-# ability — single ping per activation regardless of craft count (5 pings
-# would clutter the map and the radius is much larger than formation spread).
-# Per-wing stance helpers. Stances default to ON — passive AI triggers read
-# `_stance_on(unit, "AUTO-SALVO")` and bail when the player has flipped it off.
-# Per-unit agents register their stance keys at spawn (or first use); the
-# inspect tooltip auto-renders any registered key.
-func _stance_on(unit: TUnit, key: String) -> bool:
-	return bool(unit.stance.get(key, true))
-
-
-func _stance_toggle(unit: TUnit, key: String) -> void:
-	unit.stance[key] = not _stance_on(unit, key)
-	queue_redraw()
-
-
-func _try_fire_scout_ping_for(u: TUnit) -> void:
-	if u == null or u.unit_type != "SCOUT" or u.docked or u.hull <= 0.0:
-		return
-	if u.ping_charges <= 0:
-		return
-	u.ping_charges -= 1
-	# Record WHOSE ping this is: it reveals the opposing side, which in PvP is
-	# team 0 for a team-1 Scout. Without the team the reveal always landed in
-	# team 0's visibility set and a team-1 Scout burned its one charge per
-	# sortie for nothing (Agent #5).
-	_pings.append({"pos": u.position, "team": u.team,
-		"ttl": PING_DURATION, "life": PING_DURATION})
-	if SoundManager:
-		SoundManager.scan_complete()
-	queue_redraw()
-
-
-# Scout passive ping triggers. Three OR'd gates, all consume the wing's single
-# ping_charges (first to fire wins). Caller passes the SCOUT wing leader.
-# AUTO-PING stance gates auto-fire (default ON; flip via [V] to hold).
-func _try_passive_scout_ping(scout: TUnit) -> void:
-	if scout == null or scout.ai_controlled or not scout.is_wing:
-		return
-	# Charges live on the wing leader (craft_idx == 0). Followers would bail at
-	# `ping_charges <= 0` anyway; gate up-front to skip the visibility scan
-	# entirely for the four followers in a 5-craft flight.
-	if scout.craft_idx != 0:
-		return
-	if scout.unit_type != "SCOUT" or scout.hull <= 0.0 or scout.docked:
-		return
-	if scout.ping_charges <= 0:
-		return
-	if not _stance_on(scout, "AUTO-PING"):
-		return
-	# Trigger A — first-contact with an enemy capital not previously seen.
-	# A capital inside the scout's detect_range that isn't in the ledger
-	# trips the ping, then is added to the ledger so it never re-fires.
-	var dr2: float = scout.detect_range * scout.detect_range
-	for eid: int in _visible_enemy_ids:
-		if not (eid in _units):
-			continue
-		var u: TUnit = _units[eid]
-		if u.hull <= 0.0 or u.docked:
-			continue
-		if not _is_capital_target(u):
-			continue
-		if _scout_seen_capitals.has(u.id):
-			continue
-		if scout.position.distance_squared_to(u.position) > dr2:
-			continue
-		_scout_seen_capitals[u.id] = true
-		_try_fire_scout_ping_for(scout)
-		return
-	# Trigger B — RECON sweep arrival at a fresh patrol_center.
-	if scout.order == WingOrder.RECON:
-		var dest: Vector2 = scout.patrol_center
-		if dest != scout.scout_recon_pinged_for \
-				and scout.position.distance_to(dest) <= SCOUT_RECON_ARRIVE_DIST:
-			scout.scout_recon_pinged_for = dest
-			_try_fire_scout_ping_for(scout)
-			return
-	# Trigger C — forced retreat from a SCOUT_SAFE_DIST breach. Paint the
-	# threat as a parting gift before turning tail. Only fires while on
-	# RECON order (the order that triggers the safe-distance retreat).
-	if scout.order == WingOrder.RECON:
-		var sd2: float = SCOUT_SAFE_DIST * SCOUT_SAFE_DIST
-		for eid2: int in _visible_enemy_ids:
-			if not (eid2 in _units):
-				continue
-			var e: TUnit = _units[eid2]
-			if e.hull <= 0.0 or e.docked:
-				continue
-			if scout.position.distance_squared_to(e.position) <= sd2:
-				_try_fire_scout_ping_for(scout)
-				return
-
-
-# Heavy Fighter Dive Boost. Spends one dive_charges on the leader and stamps
-# dive_until + speed_mul on every live craft of the wing — the whole flight
-# accelerates together. Expiry handled at the top of _process per craft.
-func _try_fire_dive_boost_for(u: TUnit) -> void:
-	if u == null or u.unit_type != "HEAVY_FIGHTER" or u.docked or u.hull <= 0.0:
-		return
-	if u.dive_charges <= 0 or u.speed_mul > 1.0:
-		return
-	u.dive_charges -= 1
-	for c: TUnit in _wing_craft(u.wing_idx, u.team):
-		c.speed_mul  = DIVE_MULT
-		c.dive_until = _mission_time + DIVE_DURATION
-	if SoundManager:
-		SoundManager.jump_tone()
-	queue_redraw()
-
-
-# Torpedo Salvo shared handler. Spends one salvo_charges on the leader and
-# fans the salvo across every live craft of the wing — each craft picks its
-# own torpedo target and force-fires its bays, bypassing per-hp cooldowns.
-# Bombers drain `torpedoes` per hardpoint; capitals have ordnance: "none".
-# Aborts (no charge spent) if no craft of the wing can land any torpedo.
-func _try_fire_torpedo_salvo_for(leader: TUnit) -> void:
-	if leader.salvo_charges <= 0:
-		return
-	var craft: Array = _wing_craft(leader.wing_idx, leader.team)
-	var total_fired := 0
-	for c: TUnit in craft:
-		if c.docked or c.hull <= 0.0:
-			continue
-		if c.unit_type == "BOMBER" and c.torpedoes <= 0:
-			continue
-		var tgt: TUnit = null
-		for w: Dictionary in c.weapons:
-			if String(w.get("kind", "")) != "torpedo":
-				continue
-			tgt = _find_target_for_weapon(c, w)
-			if tgt != null:
-				break
-		if tgt == null:
-			continue
-		for w: Dictionary in c.weapons:
-			if String(w.get("kind", "")) != "torpedo":
-				continue
-			if c.unit_type == "BOMBER" and c.torpedoes <= 0:
-				break
-			if not _in_arc(c.facing, c.position, tgt.position,
-					float(w["arc_center"]), float(w["arc_half"])):
-				continue
-			w["cd"] = 0.0
-			_fire_weapon(c, w, tgt)
-			total_fired += 1
-	if total_fired == 0:
-		return
-	leader.salvo_charges -= 1
-	if SoundManager:
-		SoundManager.wave_alarm()
-	queue_redraw()
-
-
-# Gunship Flak Cloud. Spends one flak_charges on the leader and fans the
-# force-fire across every live craft of the wing — each craft empties its
-# own cannon + missile hardpoints at any in-arc target, bypassing per-hp
-# cooldowns. Each fired weapon still drains its ordnance via _fire_weapon.
-# Aborts (no charge spent) if no craft of the wing has any in-range target.
-func _try_fire_flak_cloud_for(u: TUnit) -> void:
-	if u == null or u.unit_type != "GUNSHIP" or u.docked or u.hull <= 0.0:
-		return
-	if u.flak_charges <= 0:
-		return
-	var total_fired := 0
-	for c: TUnit in _wing_craft(u.wing_idx, u.team):
-		if c.docked or c.hull <= 0.0:
-			continue
-		for w: Dictionary in c.weapons:
-			if not _weapon_can_fire(c, w):
-				continue
-			var tgt := _find_target_for_weapon(c, w)
-			if tgt == null:
-				continue
-			w["cd"] = 0.0
-			_fire_weapon(c, w, tgt)
-			total_fired += 1
-	if total_fired == 0:
-		return
-	u.flak_charges -= 1
-	if SoundManager:
-		SoundManager.wave_alarm()
-	queue_redraw()
-
-
-# Stealth Fighter Cloak. Spends one cloak_charges on the leader and stamps
-# cloak_until on every live craft of the wing — the whole flight cloaks
-# together. Decloak-on-fire stays per-craft (one craft firing exposes only
-# itself for 1 s).
-func _try_fire_cloak_for(u: TUnit) -> void:
-	if u == null or u.unit_type != "RECON" or u.docked or u.hull <= 0.0:
-		return
-	if u.cloak_charges <= 0 or u.cloak_until > _mission_time:
-		return
-	u.cloak_charges -= 1
-	for c: TUnit in _wing_craft(u.wing_idx, u.team):
-		c.cloak_until = _mission_time + CLOAK_DURATION
-	if SoundManager:
-		SoundManager.jump_tone()
-	queue_redraw()
-
-
-# Frigate Point-Defense Surge. Spends one surge_charges on the selected Frigate
-# and sets surge_until = _mission_time + CAP_SURGE_DURATION. While active every
-# cooldown is multiplied by CAP_SURGE_CD_MUL (≈2.5× RPM); the omni missile rack
-# also force-fires immediately at the best in-range target. Capitals don't RTB
-# so charges only refresh on mission spawn (or via Crash Reload perk).
-func _try_fire_pd_surge_for(u: TUnit) -> void:
-	if u == null or not u.is_wing or u.unit_type != "FRIGATE" or u.hull <= 0.0:
-		return
-	if u.surge_charges <= 0 or u.surge_until > _mission_time:
-		return
-	u.surge_charges -= 1
-	u.surge_until   = _mission_time + CAP_SURGE_DURATION
-	# Force-fire the omni missile rack(s) at any in-range target ignoring cd
-	for w_dict in u.weapons:
-		if w_dict["kind"] != "missile":
-			continue
-		var tgt: TUnit = _find_target_for_weapon(u, w_dict)
-		if tgt == null:
-			continue
-		w_dict["cd"] = 0.0
-		_fire_weapon(u, w_dict, tgt)
-	if SoundManager:
-		SoundManager.wave_alarm()
-	queue_redraw()
-
-
-# Cruiser Siege Mode. Spends one siege_charges on the selected Cruiser and
-# anchors it for CAP_SIEGE_DURATION seconds; while active, _steer_toward
-# skips motion, _find_target_for_weapon scales every weapon's range by
-# CAP_SIEGE_RANGE_MUL, _roll_damage scales damage by CAP_SIEGE_DAMAGE_MUL,
-# and _fire_weapon scales fresh cooldowns by CAP_SIEGE_CD_MUL. Capitals
-# don't RTB so charges only refresh on mission spawn.
-func _try_fire_siege_mode_for(u: TUnit) -> void:
-	if u == null or not u.is_wing or u.unit_type != "CRUISER" or u.hull <= 0.0:
-		return
-	if u.siege_charges <= 0 or u.siege_until > _mission_time:
-		return
-	# Siege anchors the cruiser, but _apply_hazard_pushback would still drift it
-	# inside an asteroid field — breaking the anchor promise. Block activation
-	# when standing in a field; the player must clear the hazard before
-	# committing siege. No charge consumed on block.
-	for h in _hazards:
-		if String(h["kind"]) != "asteroid":
-			continue
-		var hc: Vector2 = h["center"]
-		var hr: float   = float(h["radius"])
-		if (u.position - hc).length() < hr:
-			_notif("SIEGE BLOCKED — CLEAR ASTEROID FIELD", 2.5)
-			if SoundManager:
-				SoundManager.failure()
-			return
-	u.siege_charges -= 1
-	u.siege_until   = _mission_time + CAP_SIEGE_DURATION
-	# Bleed velocity to zero so the anchor is instantaneous.
-	u.velocity = Vector2.ZERO
-	if SoundManager:
-		SoundManager.wave_alarm()
-	queue_redraw()
-
-
-# Cruiser passive Siege Mode trigger. Counts visible capital targets (and the
-# primary mission target) inside the siege envelope; commits the 8s anchored
-# bombardment when the count reaches CRUISER_SIEGE_TARGET_THRESHOLD. The
-# AUTO-SIEGE stance gates the auto-fire (default ON; flip via [V] to suppress).
-# _try_fire_siege_mode_for handles the asteroid-field block — an aborted call
-# does not consume the charge.
-func _try_passive_siege(cruiser: TUnit) -> void:
-	if cruiser == null or cruiser.ai_controlled or not cruiser.is_wing:
-		return
-	if cruiser.unit_type != "CRUISER" or cruiser.hull <= 0.0:
-		return
-	if cruiser.siege_charges <= 0 or cruiser.siege_until > _mission_time:
-		return
-	if not _stance_on(cruiser, "AUTO-SIEGE"):
-		return
-	var siege_range: float = _max_weapon_range(cruiser) * CAP_SIEGE_RANGE_MUL
-	var sr2: float = siege_range * siege_range
-	var n := 0
-	for eid: int in _visible_enemy_ids:
-		if not (eid in _units):
-			continue
-		var u: TUnit = _units[eid]
-		if u.hull <= 0.0 or u.docked:
-			continue
-		var counts: bool = _is_capital(u) or u.id == _primary_id
-		if not counts:
-			continue
-		if cruiser.position.distance_squared_to(u.position) <= sr2:
-			n += 1
-			if n >= CRUISER_SIEGE_TARGET_THRESHOLD:
-				break
-	if n >= CRUISER_SIEGE_TARGET_THRESHOLD:
-		_try_fire_siege_mode_for(cruiser)
-
-
-# Destroyer passive Long Lance Salvo trigger. Auto-fires the 4-tube alpha when:
-#   - target is a heavy capital (cruiser / carrier / support_carrier — frigates
-#     and destroyers don't deserve a 4-tube salvo).
-#   - all torpedo tubes are off cooldown (the alpha lands on one frame).
-#   - at least one tube has the target in arc + range.
-#   - salvo charge available; AUTO-SALVO stance on (default ON).
-# _try_fire_torpedo_salvo_for handles the per-tube fan-out and charge spend.
-func _try_passive_long_lance(destroyer: TUnit, target: TUnit) -> void:
-	if destroyer == null or destroyer.ai_controlled or not destroyer.is_wing:
-		return
-	if destroyer.unit_type != "DESTROYER" or destroyer.hull <= 0.0:
-		return
-	if destroyer.salvo_charges <= 0:
-		return
-	if not _stance_on(destroyer, "AUTO-SALVO"):
-		return
-	if target == null or target.hull <= 0.0:
-		return
-	# Heavy capital only — cruiser-or-heavier on either team-0 NPC or team-1 enemy.
-	var heavy: bool = target.is_carrier \
-		or target.unit_type == "cruiser" or target.unit_type == "CRUISER"
-	if not heavy:
-		return
-	var any_in_arc := false
-	var to_t: float = (target.position - destroyer.position).angle()
-	var rel: float = wrapf(to_t - destroyer.facing, -PI, PI)
-	var d: float = destroyer.position.distance_to(target.position)
-	for w: Dictionary in destroyer.weapons:
-		if String(w.get("kind", "")) != "torpedo":
-			continue
-		# All tubes must be off cooldown — the alpha is one frame, not a drip.
-		if float(w.get("cd", 0.0)) > 0.0:
-			return
-		if d > float(w.get("range", 0.0)):
-			continue
-		var arc_c: float = float(w.get("arc_center", 0.0))
-		var arc_h: float = float(w.get("arc_half", PI))
-		if absf(wrapf(rel - arc_c, -PI, PI)) <= arc_h:
-			any_in_arc = true
-	if not any_in_arc:
-		return
-	_try_fire_torpedo_salvo_for(destroyer)
-
-
-# Frigate passive Point-Defense Surge trigger. Two saturation conditions, OR'd:
-#   A. enemy missile saturation — at least FRIGATE_SURGE_MISSILE_THRESHOLD enemy
-#      missiles tracking any friendly capital sit within
-#      FRIGATE_SURGE_MISSILE_RADIUS px of the frigate (interceptable distance).
-#   B. fighter swarm — at least FRIGATE_SURGE_FIGHTER_THRESHOLD enemy fighters
-#      or HFs sit within FRIGATE_SURGE_FIGHTER_RADIUS px.
-# AUTO-SURGE stance gates the auto-fire (default ON; flip via [V] to hold).
-func _try_passive_pd_surge(frigate: TUnit) -> void:
-	if frigate == null or frigate.ai_controlled or not frigate.is_wing:
-		return
-	if frigate.unit_type != "FRIGATE" or frigate.hull <= 0.0:
-		return
-	if frigate.surge_charges <= 0 or frigate.surge_until > _mission_time:
-		return
-	if not _stance_on(frigate, "AUTO-SURGE"):
-		return
-	# Trigger A — count inbound missiles on friendly capitals near this frigate.
-	var mr2: float = FRIGATE_SURGE_MISSILE_RADIUS * FRIGATE_SURGE_MISSILE_RADIUS
-	var inbound: int = 0
-	for p: Dictionary in _enemy_projectiles_near(frigate.position, FRIGATE_SURGE_MISSILE_RADIUS):
-		if String(p["kind"]) != "missile":
-			continue
-		var pos: Vector2 = p["pos"]
-		if frigate.position.distance_squared_to(pos) > mr2:
-			continue
-		var tid: int = int(p.get("target_id", -1))
-		if not (tid in _units):
-			continue
-		var tgt: TUnit = _units[tid]
-		if tgt.team != frigate.team:
-			continue
-		var is_cap: bool = tgt.is_carrier or tgt.is_npc_capital \
-			or tgt.unit_type == "FRIGATE" \
-			or tgt.unit_type == "DESTROYER" \
-			or tgt.unit_type == "CRUISER"
-		if not is_cap:
-			continue
-		inbound += 1
-		if inbound >= FRIGATE_SURGE_MISSILE_THRESHOLD:
-			_try_fire_pd_surge_for(frigate)
-			return
-	# Trigger B — fighter pack inside intercept radius.
-	var fr2: float = FRIGATE_SURGE_FIGHTER_RADIUS * FRIGATE_SURGE_FIGHTER_RADIUS
-	var n_fighters: int = 0
-	for eid: int in _visible_enemy_ids:
-		if not (eid in _units):
-			continue
-		var u: TUnit = _units[eid]
-		if u.hull <= 0.0 or u.docked:
-			continue
-		if u.unit_type != "FIGHTER" and u.unit_type != "HEAVY_FIGHTER":
-			continue
-		if frigate.position.distance_squared_to(u.position) <= fr2:
-			n_fighters += 1
-			if n_fighters >= FRIGATE_SURGE_FIGHTER_THRESHOLD:
-				_try_fire_pd_surge_for(frigate)
-				return
-
-
-# Frigate picket destination — slot FRIGATE_PICKET_DISTANCE px ahead of the
-# carrier along the nearest-visible-enemy vector. Falls back to carrier facing
-# when nothing is visible. Used by the FRIGATE ESCORT branch in place of the
-# default trail offset.
-func _frigate_picket_dest(carrier: TUnit) -> Vector2:
-	var pick: TUnit = _nearest_visible_enemy(carrier.position, [], carrier.team)
-	var dir: Vector2
-	if pick != null:
-		dir = (pick.position - carrier.position).normalized()
-	else:
-		dir = Vector2.RIGHT.rotated(carrier.facing)
-	return carrier.position + dir * FRIGATE_PICKET_DISTANCE
-
-
-# Stealth Fighter passive Dagger Run — pop cloak when an engaged capital
-# target sits inside the approach window (700–1200 px). The existing pursuit
-# closes under cloak; weapon AI commits the torpedo + missile when range
-# permits, and the per-shot 1s decloak window stays per-craft. AUTO-CLOAK
-# stance gates the auto-fire (default ON; flip via [V] to hold the charge).
-func _try_stealth_dagger_cloak(wing: TUnit, target: TUnit) -> void:
-	if wing == null or not wing.is_wing:
-		return
-	# Skip for followers — charges live on the leader and the cloak stamp
-	# fans out to every craft via _try_fire_cloak_for. Running this for each
-	# follower forces a leader lookup + capital test + range test that would
-	# bail at `cloak_charges <= 0` anyway.
-	if wing.craft_idx != 0:
-		return
-	if wing.unit_type != "RECON" or wing.hull <= 0.0:
-		return
-	if target == null or target.hull <= 0.0:
-		return
-	if not _is_capital(target):
-		return
-	if not _stance_on(wing, "AUTO-CLOAK"):
-		return
-	var leader: TUnit = wing
-	if leader.cloak_charges <= 0:
-		return
-	if leader.cloak_until > _mission_time:
-		return
-	var d: float = wing.position.distance_to(target.position)
-	if d < STEALTH_CLOAK_TRIGGER_MIN or d > STEALTH_CLOAK_TRIGGER_MAX:
-		return
-	_try_fire_cloak_for(leader)
-
-
-# Gunship passive Flak Cloud trigger. Two saturation conditions, OR'd:
-#   A. enemy swarm — count visible team-1 units inside GUNSHIP_FLAK_ENEMY_RADIUS
-#      of the gunship; trigger at >= GUNSHIP_FLAK_ENEMY_THRESHOLD.
-#   B. inbound missile — any enemy missile inside GUNSHIP_FLAK_MISSILE_RADIUS of
-#      the gunship or its current protectee triggers immediately.
-# AUTO-FLAK stance gates auto-fire (default ON; flip via [V] to hold).
-func _try_passive_flak_cloud(gunship: TUnit) -> void:
-	if gunship == null or gunship.ai_controlled or not gunship.is_wing:
-		return
-	# Charges live on the wing leader. Skip the projectile scan + visibility
-	# walk for the four followers in a 5-craft flight (they'd bail at
-	# `flak_charges <= 0` anyway).
-	if gunship.craft_idx != 0:
-		return
-	if gunship.unit_type != "GUNSHIP" or gunship.hull <= 0.0 or gunship.docked:
-		return
-	if gunship.flak_charges <= 0:
-		return
-	if not _stance_on(gunship, "AUTO-FLAK"):
-		return
-	# Trigger A — enemy swarm inside flak radius.
-	var er2: float = GUNSHIP_FLAK_ENEMY_RADIUS * GUNSHIP_FLAK_ENEMY_RADIUS
-	var n_enemies: int = 0
-	for eid: int in _visible_enemy_ids:
-		if not (eid in _units):
-			continue
-		var u: TUnit = _units[eid]
-		if u.hull <= 0.0 or u.docked:
-			continue
-		if gunship.position.distance_squared_to(u.position) <= er2:
-			n_enemies += 1
-			if n_enemies >= GUNSHIP_FLAK_ENEMY_THRESHOLD:
-				_try_fire_flak_cloud_for(gunship)
-				return
-	# Trigger B — inbound missile near the gunship or its protectee.
-	var protectee: TUnit = _gunship_protectee(gunship)
-	var mr2: float = GUNSHIP_FLAK_MISSILE_RADIUS * GUNSHIP_FLAK_MISSILE_RADIUS
-	# Query around the larger of (gunship, protectee) — when a protectee exists
-	# we widen the search to cover both anchors with one bucket scan.
-	var scan_radius: float = GUNSHIP_FLAK_MISSILE_RADIUS
-	var scan_anchor: Vector2 = gunship.position
-	if protectee != null:
-		var split: float = gunship.position.distance_to(protectee.position) * 0.5
-		scan_anchor = (gunship.position + protectee.position) * 0.5
-		scan_radius = GUNSHIP_FLAK_MISSILE_RADIUS + split
-	for p: Dictionary in _enemy_projectiles_near(scan_anchor, scan_radius):
-		if String(p["kind"]) != "missile":
-			continue
-		var pos: Vector2 = p["pos"]
-		if gunship.position.distance_squared_to(pos) <= mr2:
-			_try_fire_flak_cloud_for(gunship)
-			return
-		if protectee != null and protectee.position.distance_squared_to(pos) <= mr2:
-			_try_fire_flak_cloud_for(gunship)
-			return
-
-
-# Fighter passive Split-S evasion trigger. Two trigger gates, OR'd. Runs on
-# the wing leader (charges live there); the leader scans every live craft of
-# the wing for threats, and on fire stamps the speed/turn boost on every
-# craft. AUTO-SPLITS stance gates auto-fire (default ON; flip via [V] to hold).
-func _try_passive_split_s(wing: TUnit, delta: float) -> void:
-	if wing == null or not wing.is_wing:
-		return
-	# Skip for followers — charges live on the leader, the leader scans every
-	# craft for threats, and on fire the stamp fans out to all craft. Running
-	# this for each follower would re-scan all projectiles + visible enemies
-	# 5× per frame.
-	if wing.craft_idx != 0:
-		return
-	if wing.unit_type != "FIGHTER" or wing.hull <= 0.0 or wing.docked:
-		return
-	var leader: TUnit = wing
-	if leader.splits_charges <= 0:
-		return
-	if leader.splits_until > _mission_time:
-		return
-	# Hysteresis: don't re-fire while the cooldown window is open. Prevents
-	# strobing on a wing under sustained missile fire.
-	if leader.splits_cooldown_until > _mission_time:
-		return
-	if not _stance_on(wing, "AUTO-SPLITS"):
-		return
-	var craft: Array = _wing_craft(wing.wing_idx, wing.team)
-	# Trigger A — inbound missile homing on any craft inside trip radius.
-	var mr2: float = FIGHTER_SPLITS_MISSILE_RADIUS * FIGHTER_SPLITS_MISSILE_RADIUS
-	# Use the leader as the bucket scan anchor; followers in formation are
-	# always within ~150 px (V-wedge) of the leader, and FIGHTER_SPLITS_MISSILE_RADIUS
-	# (250 px) + leader-to-follower offset fits comfortably in the bucket ring.
-	var split_scan: float = FIGHTER_SPLITS_MISSILE_RADIUS + 200.0
-	for p: Dictionary in _inbound_projectiles_near(wing.team, leader.position, split_scan):
-		if String(p["kind"]) != "missile":
-			continue
-		var tid: int = int(p.get("target_id", -1))
-		var hit: bool = false
-		for c: TUnit in craft:
-			if c.hull <= 0.0 or c.docked:
-				continue
-			if tid != c.id:
-				continue
-			if c.position.distance_squared_to(p["pos"]) <= mr2:
-				hit = true
-				break
-		if hit:
-			_fire_split_s(leader)
-			return
-	# Trigger B — sustained tail-chase. Any craft of the wing with an enemy
-	# small craft inside its rear arc and FIGHTER_SPLITS_TAIL_RANGE px ticks
-	# the wing-level fighter_tail_timer (stored on the leader). Once the
-	# accumulated time crosses FIGHTER_SPLITS_TAIL_S, the whole wing reflexes.
-	var tr2: float = FIGHTER_SPLITS_TAIL_RANGE * FIGHTER_SPLITS_TAIL_RANGE
-	var any_chaser: bool = false
-	var visible: Dictionary = _visible_to(wing)
-	for c2: TUnit in craft:
-		if c2.hull <= 0.0 or c2.docked:
-			continue
-		var rear_facing: float = wrapf(c2.facing + PI, -PI, PI)
-		for eid: int in visible:
-			if not (eid in _units):
-				continue
-			var u: TUnit = _units[eid]
-			if u.hull <= 0.0 or u.docked or not u.is_wing:
-				continue
-			if c2.position.distance_squared_to(u.position) > tr2:
-				continue
-			var to_chaser: float = (u.position - c2.position).angle()
-			var arc_d: float = absf(wrapf(to_chaser - rear_facing, -PI, PI))
-			if arc_d <= FIGHTER_REAR_ARC_HALF:
-				any_chaser = true
-				break
-		if any_chaser:
-			break
-	if any_chaser:
-		leader.fighter_tail_timer += delta
-		if leader.fighter_tail_timer >= FIGHTER_SPLITS_TAIL_S:
-			_fire_split_s(leader)
-			return
-	else:
-		leader.fighter_tail_timer = maxf(0.0, leader.fighter_tail_timer - delta)
-
-
-# Stamp Split-S state on every live craft of the FIGHTER wing. Decrements the
-# leader's charge; resets the tail timer. Decay back to baseline runs in the
-# global tick loop (speed_mul + turn_rate restored when splits_until expires).
-func _fire_split_s(leader: TUnit) -> void:
-	leader.splits_charges -= 1
-	leader.fighter_tail_timer = 0.0
-	leader.splits_cooldown_until = _mission_time + FIGHTER_SPLITS_DURATION + FIGHTER_SPLITS_COOLDOWN
-	for c: TUnit in _wing_craft(leader.wing_idx, leader.team):
-		if c.hull <= 0.0:
-			continue
-		c.splits_until = _mission_time + FIGHTER_SPLITS_DURATION
-		c.speed_mul = FIGHTER_SPLITS_SPEED_MUL
-		c.turn_rate = c.turn_rate * FIGHTER_SPLITS_TURN_MUL
-	if SoundManager:
-		SoundManager.wave_alarm()
-	queue_redraw()
-
-
-# True when an in-flight missile/torpedo should drop its lock on this unit:
-# active cloak (not in the post-shot decloak window) OR active Fighter Split-S.
-func _missile_lock_broken(u: TUnit) -> bool:
-	if u.cloak_until > _mission_time and u.cloak_decloak_until <= _mission_time:
-		return true
-	if u.splits_until > _mission_time:
-		return true
-	return false
-
-
-# Gunship protectee picker. Returns the nearest valid friendly inside
-# GUNSHIP_SCREEN_RADIUS. Eligible: player carrier, NPC capital, Bomber wing,
-# Heavy Fighter wing. Returns null when no protectee is in range — the gunship
-# falls through to standard escort/engage behaviour.
-func _gunship_protectee(gunship: TUnit) -> TUnit:
-	# Bucket-narrow to same-team candidates inside GUNSHIP_SCREEN_RADIUS. The
-	# helper applies hull/dock + radius checks; we keep the eligibility filter
-	# (carrier / NPC capital / Bomber / Heavy Fighter) and closest-pick logic.
-	var best: TUnit = null
-	var best_d2: float = INF
-	for u: TUnit in _bucket_unit_candidates(gunship.position, gunship.team, GUNSHIP_SCREEN_RADIUS):
-		if u == gunship:
-			continue
-		var eligible: bool = u.is_carrier or u.is_npc_capital \
-			or (u.is_wing and (u.unit_type == "BOMBER" or u.unit_type == "HEAVY_FIGHTER"))
-		if not eligible:
-			continue
-		var d2: float = gunship.position.distance_squared_to(u.position)
-		if d2 < best_d2:
-			best = u
-			best_d2 = d2
-	return best
-
-
-# ---------------------------------------------------------------------------
-# Spawn
-# ---------------------------------------------------------------------------
-# Moved to scripts/ui/tactical/TacticalSpawner.gd. Kept here: state declarations
-# and forwarders for callers outside the helper (tests, other scripts).
-
-const TacticalSpawnerScript = preload("res://scripts/ui/tactical/TacticalSpawner.gd")
-const SectorLifecycleScript = preload("res://scripts/ui/tactical/SectorLifecycle.gd")
-const TacticalFactionsScript = preload("res://scripts/ui/tactical/TacticalFactions.gd")
-const WingFlightsScript = preload("res://scripts/ui/tactical/WingFlights.gd")
-const TacticalMissionSpawnsScript = preload("res://scripts/ui/tactical/TacticalMissionSpawns.gd")
-var _spawner: TacticalSpawnerScript = TacticalSpawnerScript.new(self)
-var _sector_lifecycle: SectorLifecycleScript = SectorLifecycleScript.new(self)
-var _factions: TacticalFactionsScript = TacticalFactionsScript.new(self)
-var _wing_flights: WingFlightsScript = WingFlightsScript.new(self)
-var _mission_spawns: TacticalMissionSpawnsScript = TacticalMissionSpawnsScript.new(self)
-
-
-func _spawn_all() -> void:
-	_spawner._spawn_all()
-
-
-# ---------------------------------------------------------------------------
 # Persistent-hub sector load / unload lifecycle (Part 1)
-# ---------------------------------------------------------------------------
-# Moved to scripts/ui/tactical/SectorLifecycle.gd. Kept here: state declarations
-# and forwarders for callers outside the helper (tests, other scripts).
-
 
 func _begin_jump(neighbor_idx: int) -> void:
 	_sector_lifecycle._begin_jump(neighbor_idx)
 
 
-func _apply_travel_jump(carrier: TUnit, dest: int) -> void:
-	_sector_lifecycle._apply_travel_jump(carrier, dest)
-
-
 func _travel_in_place(pid: int, neighbor_idx: int) -> void:
 	_sector_lifecycle._travel_in_place(pid, neighbor_idx)
-
-
-func _flip_suppressed_for_mission() -> bool:
-	return _sector_lifecycle._flip_suppressed_for_mission()
-
-
-func _settle_occupied_flip() -> void:
-	_sector_lifecycle._settle_occupied_flip()
-
-
-func _flush_pending_kills() -> void:
-	_sector_lifecycle._flush_pending_kills()
 
 
 func has_live_commander(pid: int) -> bool:
@@ -3090,9 +739,7 @@ func focus_local_carrier() -> void:
 	_sector_lifecycle.focus_local_carrier()
 
 
-# ---------------------------------------------------------------------------
-# Ownership / view helpers (Agent #5)
-# ---------------------------------------------------------------------------
+# Ownership / view helpers
 # Three distinct questions the code used to answer with `team == 0`:
 #   "is this MINE to command and list in my panels?"  -> _is_local_unit
 #   "is this on MY SIDE (green, not a target)?"       -> _is_friendly_view
@@ -3147,16 +794,16 @@ func _fog_hidden(u: TUnit) -> bool:
 
 
 # Blip colour for `u` from the local player's point of view. Three reads, not
-# two (Agent #5): your own hulls stay the familiar friendly green, a TEAMMATE's
+# two: your own hulls stay the familiar friendly green, a TEAMMATE's
 # shift to C_ALLY so you can tell at a glance which bombers you can actually
 # order, and everything on the other side is C_ENEMY. Single-player only ever
 # produces the first two colours, and never the ally tint (you own everything).
 func _side_color(u: TUnit) -> Color:
 	if u.team != _local_team:
-		return C_ENEMY
+		return Style.C_ENEMY
 	if u.owner_peer_id != GameManager.local_peer_id and not u.ai_controlled:
-		return C_ALLY
-	return C_FRIENDLY
+		return Style.C_ALLY
+	return Style.C_FRIENDLY
 
 
 # Colour of a shot fired by side `team`, from the local player's point of view.
@@ -3164,7 +811,7 @@ func _side_color(u: TUnit) -> Color:
 # (the shooter may be dead by then), so a team-1 player sees their own fire in
 # the friendly colour.
 func _team_color(team: int) -> Color:
-	return C_FRIENDLY if team == _local_team else C_ENEMY
+	return Style.C_FRIENDLY if team == _local_team else Style.C_ENEMY
 
 
 # Draw colour of a _tracers entry. An entry with "team" is a shot: side colour,
@@ -3172,7 +819,7 @@ func _team_color(team: int) -> Color:
 # it is a fixed-colour effect and carries its own "col".
 func _tracer_color(tr: Dictionary) -> Color:
 	if not tr.has("team"):
-		return tr.get("col", C_TEXT)
+		return tr.get("col", Style.C_TEXT)
 	var c: Color = _variant_tint(_team_color(int(tr["team"])),
 		_variant_fx(String(tr.get("variant_id", ""))))
 	var lighten: float = float(tr.get("lighten", 0.0))
@@ -3193,7 +840,6 @@ func _carrier_for(u: TUnit) -> TUnit:
 	return _mission_owner_carrier()
 
 
-# ---------------------------------------------------------------------------
 # Mission ownership (§11.9 hazards 1-3)
 #
 # The sim never asks "the local player's carrier" (_carrier_id differs per
@@ -3201,7 +847,6 @@ func _carrier_for(u: TUnit) -> TUnit:
 # owner (_carrier_for), or the mission owner — the commander whose designated
 # mission this instance is running (_mission_owner), else the lowest-id human
 # commander on the map. Single-player: both resolve to the one local carrier.
-# ---------------------------------------------------------------------------
 
 # Bots are registered with is_bot; anyone else (the local commander, a remote
 # human, an unregistered match peer) is human.
@@ -3321,76 +966,21 @@ func _wing_data_for(u: TUnit) -> WingData:
 # _wing_index. Slot order comes from the (identical-on-every-client) roster.
 func _peer_wing_offset(peer_id: int) -> int:
 	if _battle_roster != null and not _mp_skirmish():
-		return maxi(0, _battle_owner_ids().find(peer_id)) * PEER_WING_STRIDE
+		return maxi(0, _spawner._battle_owner_ids().find(peer_id)) * PEER_WING_STRIDE
 	if not _mp_skirmish():
 		return 0
 	var slot: int = NetManager.peer_ids().find(peer_id)
 	return maxi(0, slot) * PEER_WING_STRIDE
 
 
-func _spawn_carrier() -> void:
-	# Persistent: if the carrier already exists (sector reload), keep it — never
-	# re-mint. Position / facing are reset by _reset_carrier_for_arrival instead.
-	if _carrier_id in _units and _units[_carrier_id].hull > 0.0:
-		return
-	var u := TUnit.new()
-	u.id = _next_id; _next_id += 1
-	u.team = _local_team
-	_stamp_faction(u, GameManager.faction)
-	u.owner_peer_id = GameManager.local_peer_id   # player carrier — controlling peer (0 in SP)
-	u.ai_controlled = false                       # human-commanded, whichever side
-	u.unit_type = "carrier"
-	u.is_carrier = true
-	u.position = _carrier_spawn_anchor(u.team, GameManager.local_peer_id)
-	u.facing = 0.0 if u.team == 0 else PI
-	u.hull = GameManager.carrier_hull_pct
-	u.speed = 28.0
-	u.accel = 18.0
-	u.turn_rate = 0.32
-	# Pull attack/defense from the active carrier class — defense is the evasion
-	# stat, smaller carriers are tougher to hit than supercarriers.
-	var c_stats: Dictionary = GameManager.CARRIER_STATS[GameManager.carrier_class]
-	u.attack_power = float(c_stats.get("attack", 0.45))
-	u.defense = float(c_stats.get("defense", 0.10))
-	u.attack_range = 160.0
-	u.detect_range = 200.0
-	_apply_carrier_faction_stats(u)
-	u.initial_hull = u.hull
-	# One PD-curtain charge per mission. Reset implicitly — fresh TUnit per
-	# spawn means no save/load coupling needed.
-	u.pd_bubble_charges = 1
-	_populate_weapons(u)
-	_units[u.id] = u
-	_faction_spawned(u)
-	_carrier_id = u.id
-	_carrier_ids[u.owner_peer_id] = u.id
-
-
-# ---------------------------------------------------------------------------
-# Multiplayer fleets (Agent #5)
-# ---------------------------------------------------------------------------
-# Moved to scripts/ui/tactical/TacticalSpawner.gd. Kept here: state declarations
-# and forwarders for callers outside the helper (tests, other scripts).
-
+# Multiplayer fleets
 
 func _mp_active() -> bool:
 	return _spawner._mp_active()
 
 
-func _boot_campaign_instances() -> void:
-	_spawner._boot_campaign_instances()
-
-
 func _mp_skirmish() -> bool:
 	return _spawner._mp_skirmish()
-
-
-func _carrier_spawn_anchor(team: int, peer_id: int) -> Vector2:
-	return _spawner._carrier_spawn_anchor(team, peer_id)
-
-
-func _battle_owner_ids() -> Array:
-	return _spawner._battle_owner_ids()
 
 
 func begin_battle(spec) -> void:
@@ -3401,229 +991,63 @@ func _sync_co_located_battle() -> void:
 	_spawner._sync_co_located_battle()
 
 
-func _spawn_player_craft(wdata: WingData, wing_idx: int, type_key: String,
-		stats: Array, craft_idx: int, slot: int, total_slots: int,
-		carrier: TUnit, start_docked: bool) -> TUnit:
-	return _spawner._spawn_player_craft(wdata, wing_idx, type_key, stats, craft_idx, slot, total_slots, carrier, start_docked)
-
-
-func _scramble_ready_wings(pid: int) -> void:
-	_spawner._scramble_ready_wings(pid)
-
-
 func _launch_wing(wing: TUnit) -> void:
 	_spawner._launch_wing(wing)
-
-
-func _make_aggressive(u: TUnit) -> void:
-	_spawner._make_aggressive(u)
 
 
 func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TUnit:
 	return _spawner._new_enemy(type, pos, rng)
 
 
-func _max_weapon_range(u: TUnit) -> float:
-	return _spawner._max_weapon_range(u)
-
-
-# ---------------------------------------------------------------------------
-# Movement
-# ---------------------------------------------------------------------------
-
-const TacticalMovementScript = preload("res://scripts/ui/tactical/TacticalMovement.gd")
-var _tc_move: TacticalMovementScript = TacticalMovementScript.new(self)
-
-func _move_friendly(unit: TUnit, delta: float) -> void:
-	_tc_move._move_friendly(unit, delta)
-
-
-func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
-	return _tc_move._player_cluster_centroid(from, radius)
-
-
-func _nearest_in_range(from: Vector2, team: int, max_dist: float) -> TUnit:
-	return _tc_move._nearest_in_range(from, team, max_dist)
-
-
-func _move_enemy(unit: TUnit, delta: float) -> void:
-	_tc_move._move_enemy(unit, delta)
-
-
-func _resolve_logistic_strike(destroyed_real: int) -> void:
-	_tc_move._resolve_logistic_strike(destroyed_real)
-
-
-# ---------------------------------------------------------------------------
-# Enemy hangar (Phase 2 — carrier-launched wings)
-# ---------------------------------------------------------------------------
-
-const TacticalCombatScript = preload("res://scripts/ui/tactical/TacticalCombat.gd")
-var _tc_combat: TacticalCombatScript = TacticalCombatScript.new(self)
-
-# Friendly trigger range — once any team-0 unit gets this close, the parent
-# starts launching wings from its hangar at ENEMY_LAUNCH_INTERVAL.
-const ENEMY_LAUNCH_TRIGGER_RANGE := 1500.0
-
-
-func _launch_enemy_wing(wing: TUnit) -> void:
-	_tc_combat._launch_enemy_wing(wing)
-
-
-func _visible_to(wing: TUnit) -> Dictionary:
-	return _tc_combat._visible_to(wing)
-
-
-func _target_score(wing: TUnit, candidate: TUnit, base_d2: float) -> float:
-	return _tc_combat._target_score(wing, candidate, base_d2)
-
-
-func _apply_hazard_pushback(delta: float) -> void:
-	_tc_haz._apply_hazard_pushback(delta)
-
-
-# ---------------------------------------------------------------------------
 # Combat
-# ---------------------------------------------------------------------------
 
-func _update_weapons(delta: float) -> void:
-	_tc_combat._update_weapons(delta)
+func _variant_fx(variant_id: String) -> Dictionary:
+	return Style._variant_fx(variant_id)
+
+
+func _variant_tint(base: Color, fx: Dictionary) -> Color:
+	return Style._variant_tint(base, fx)
 
 
 func _in_arc(facing: float, from_pos: Vector2, target_pos: Vector2,
 		arc_center: float, arc_half: float) -> bool:
-	return _tc_combat._in_arc(facing, from_pos, target_pos, arc_center, arc_half)
+	return _targeting._in_arc(facing, from_pos, target_pos, arc_center, arc_half)
 
 
 func _weapon_can_fire(unit: TUnit, w: Dictionary) -> bool:
-	return _tc_combat._weapon_can_fire(unit, w)
+	return _weapons._weapon_can_fire(unit, w)
 
 
 func _find_target_for_weapon(attacker: TUnit, w: Dictionary) -> TUnit:
-	return _tc_combat._find_target_for_weapon(attacker, w)
+	return _targeting._find_target_for_weapon(attacker, w)
 
 
 func _fire_weapon(attacker: TUnit, w: Dictionary, target: TUnit) -> void:
-	_tc_combat._fire_weapon(attacker, w, target)
+	_weapons._fire_weapon(attacker, w, target)
 
 
 func _is_capital_target(target: TUnit) -> bool:
-	return _tc_combat._is_capital_target(target)
+	return _targeting._is_capital_target(target)
 
 
 func _spawn_projectile(attacker: TUnit, w: Dictionary, target: TUnit,
 		kind: String, speed: float, ttl: float) -> Dictionary:
-	return _tc_combat._spawn_projectile(attacker, w, target, kind, speed, ttl)
+	return _ordnance._spawn_projectile(attacker, w, target, kind, speed, ttl)
 
-
-# A bolt lives this many times its flight time to the aim point, so a shot the
-# target stepped out of visibly flies past before it fades.
-const BOLT_OVERFLY: float = 1.25
 
 func _spawn_bolt(attacker: TUnit, w: Dictionary, target: TUnit, speed: float) -> Dictionary:
-	return _tc_combat._spawn_bolt(attacker, w, target, speed)
+	return _ordnance._spawn_bolt(attacker, w, target, speed)
 
 
 func _advance_projectiles(delta: float) -> void:
-	_tc_combat._advance_projectiles(delta)
-
-
-func _enemy_projectiles_near(from: Vector2, radius: float) -> Array:
-	return _tc_combat._enemy_projectiles_near(from, radius)
-
-
-func _inbound_projectiles_near(observer_team: int, from: Vector2, radius: float) -> Array:
-	return _tc_combat._inbound_projectiles_near(observer_team, from, radius)
+	_ordnance._advance_projectiles(delta)
 
 
 func _hardpoint_world(unit: TUnit, w: Dictionary) -> Vector2:
-	return _tc_combat._hardpoint_world(unit, w)
+	return _weapons._hardpoint_world(unit, w)
 
 
-# Returns the role overlay for a variant_id, or {} for stock / unmapped.
-func _variant_fx(variant_id: String) -> Dictionary:
-	if variant_id == "":
-		return {}
-	var role: String = String(_VARIANT_ROLE.get(variant_id, ""))
-	match role:
-		"heavy": return _FX_HEAVY
-		"long":  return _FX_LONG
-		"rapid": return _FX_RAPID
-	return {}
-
-
-# Apply the role tint to a base team colour. HEAVY blends toward C_FLASH, RAPID
-# blends toward white, LONG lifts brightness in-hue. Returns base for stock.
-func _variant_tint(base: Color, fx: Dictionary) -> Color:
-	if fx.is_empty():
-		return base
-	var blend: float = float(fx.get("tint_blend", 0.0))
-	if fx == _FX_HEAVY:
-		var t := blend
-		return Color(
-			base.r + (C_FLASH.r - base.r) * t,
-			base.g + (C_FLASH.g - base.g) * t,
-			base.b + (C_FLASH.b - base.b) * t,
-			base.a)
-	if fx == _FX_RAPID:
-		var t := blend
-		return Color(
-			base.r + (1.0 - base.r) * t,
-			base.g + (1.0 - base.g) * t,
-			base.b + (1.0 - base.b) * t,
-			base.a)
-	# LONG — saturated team hue. Lift channels by +0.10, clamp.
-	return Color(
-		minf(base.r + 0.10, 1.0),
-		minf(base.g + 0.10, 1.0),
-		minf(base.b + 0.10, 1.0),
-		base.a)
-
-
-# Explosion flipbook sprite for one _explosions entry. Returns false when the
-# frames are missing (the procedural rings draw instead). Render only.
-func _draw_explosion_sprite(e: Dictionary, sp: Vector2, t: float, ekind: String) -> bool:
-	var capital: bool = bool(e.get("capital", false))
-	var size_px: float
-	match ekind:
-		"torpedo": size_px = 26.0
-		"missile": size_px = 16.0
-		_: size_px = ShipVisuals.scale_for_zoom(
-			float(e.get("size", 90.0 if capital else 34.0)), cam_zoom)
-	return FxVisuals.draw_explosion(self, sp, t, capital, size_px,
-		float(e.get("rot", 0.0)))
-
-
-func _jump_in(pos: Vector2) -> void:
-	_tc_combat._jump_in(pos)
-
-
-# ---------------------------------------------------------------------------
 # Factions (specs/factions.md §4 "As built")
-# ---------------------------------------------------------------------------
-# Moved to scripts/ui/tactical/TacticalFactions.gd. Kept here: state declarations
-# and forwarders for callers outside the helper (tests, other scripts).
-
-
-func _stamp_faction(u: TUnit, faction: int) -> void:
-	_factions._stamp_faction(u, faction)
-
-
-func _wing_stats(type_key: String, faction: int) -> Array:
-	return _factions._wing_stats(type_key, faction)
-
-
-func _npc_stats(unit_type: String, faction: int, fallback: String = "frigate") -> Array:
-	return _factions._npc_stats(unit_type, faction, fallback)
-
-
-func _apply_carrier_faction_stats(u: TUnit) -> void:
-	_factions._apply_carrier_faction_stats(u)
-
-
-func _faction_spawned(u: TUnit) -> void:
-	_factions._faction_spawned(u)
-
 
 func _dock_time(u: TUnit, damage: float) -> float:
 	return _factions._dock_time(u, damage)
@@ -3631,47 +1055,6 @@ func _dock_time(u: TUnit, damage: float) -> float:
 
 func _hull_label(u: TUnit) -> String:
 	return _factions._hull_label(u)
-
-
-func _populate_weapons(u: TUnit) -> void:
-	_factions._populate_weapons(u)
-
-
-# Difficulty 0 Recruit / 1 Veteran / 2 Elite. The existing supply-tier ladder
-# already expresses "how good are the enemy crews" (tier 4 conscripts … tier 1
-# veterans), so difficulty maps onto it rather than inventing a second axis.
-const COOP_DIFFICULTY_TIER: Array[int] = [4, 2, 1]
-# Fleet-size multiplier per difficulty, applied on top of the per-human scaling.
-const COOP_DIFFICULTY_SIZE: Array[float] = [0.7, 1.0, 1.4]
-# Hulls the AI fields per human player, before the difficulty multiplier.
-const COOP_FLEET_PER_HUMAN := {
-	"frigate":   2.0,
-	"destroyer": 1.0,
-	"cruiser":   0.5,
-}
-# The AI always fields at least one carrier so co-op has a hangar to fight and
-# a flagship to kill; a second arrives once the humans outnumber this.
-const COOP_SECOND_CARRIER_AT: int = 3
-
-
-func _coop_difficulty() -> int:
-	return _factions._coop_difficulty()
-
-
-func _enemy_tuning_tier() -> int:
-	return _factions._enemy_tuning_tier()
-
-
-func _any_ai_capital_alive() -> bool:
-	return _factions._any_ai_capital_alive()
-
-
-func _enemy_ai_tuning(tier: int) -> Dictionary:
-	return _factions._enemy_ai_tuning(tier)
-
-
-func _reset_weapon_cooldowns(u: TUnit) -> void:
-	_factions._reset_weapon_cooldowns(u)
 
 
 func _wing_is_dry(wing: TUnit) -> bool:
@@ -3686,30 +1069,12 @@ func _wing_is_dry(wing: TUnit) -> bool:
 	return true
 
 
-# ---------------------------------------------------------------------------
-# Mission check
-# ---------------------------------------------------------------------------
-# The mission check, schedulers, waves and queries live in
-# tactical/TacticalMissions.gd; resolution and debrief in
-# tactical/MissionResolver.gd. State stays here; the functions below are
-# forwarders for callers outside those helpers.
-const TacticalMissionsScript = preload("res://scripts/ui/tactical/TacticalMissions.gd")
-const MissionResolverScript = preload("res://scripts/ui/tactical/MissionResolver.gd")
-var _missions: TacticalMissionsScript = TacticalMissionsScript.new(self)
-var _mission_resolver: MissionResolverScript = MissionResolverScript.new(self)
-
-# ---------------------------------------------------------------------------
-# Team elimination (Agent #5)
-# ---------------------------------------------------------------------------
+# Team elimination
 # A side is eliminated when every carrier it owns is dead. The surviving side
 # wins; if both sides die on the same tick (mutual kill) the match is a draw and
 # _match_winner_team is set to DRAW_TEAM. Evaluated from sim state only, so every
 # client reaches the same verdict on the same tick with nothing on the wire.
 const DRAW_TEAM: int = 99
-
-
-func _write_battle_result(winning_team: int) -> void:
-	_mission_resolver._write_battle_result(winning_team)
 
 
 # ── Bot commanders (M4) ───────────────────────────────────────────────────
@@ -3730,7 +1095,7 @@ func _bot_owner_ids() -> Array:
 # The bot uses it only to ask "is any enemy alive at all"; where to go comes
 # from _bot_known_enemies (fog-respecting).
 func _bot_nearest_enemy(from: Vector2, target_team: int, max_dist: float) -> TUnit:
-	return _nearest_in_range(from, target_team, max_dist)
+	return _sensors.nearest_in_range(from, target_team, max_dist)
 
 
 # The opposing units side `team` can see — the side's sim visibility
@@ -3742,7 +1107,7 @@ func _bot_visible_enemies(team: int) -> Array:
 # Per-airframe target score for a bot wing — the enemy AI's own picker
 # (_target_score), so bot and AI wings share one notion of role preference.
 func _bot_target_score(wing: TUnit, candidate: TUnit, d2: float) -> float:
-	return _target_score(wing, candidate, d2)
+	return _targeting._target_score(wing, candidate, d2)
 
 
 # What side `team` KNOWS of its opponents, for bot movement (front, rally,
@@ -3793,79 +1158,11 @@ func _end_mission(label: String, success: bool, local_won: bool = success) -> vo
 	_missions._end_mission(label, success, local_won)
 
 
-func _tick_carrier_strike_reinforcements() -> void:
-	_missions._tick_carrier_strike_reinforcements()
-
-
-# Mechanism A — contact radius for the "mission went hot" latch. One radius
-# serves both the offensive (near-enemy) and DEFEND (near-station) tests; the
-# variation between them is small relative to the 8x map.
-const MISSION_ENGAGE_CONTACT_R := 2500.0
-
-
 func _check_mission() -> void:
 	_missions._check_mission()
 
 
-# ===========================================================================
-#  Mission resolution in place (Part 8) — see tactical/MissionResolver.gd
-# ===========================================================================
-
-
-func _resolve_mission_consequences() -> int:
-	return _mission_resolver._resolve_mission_consequences()
-
-
-func _resolve_mission() -> void:
-	_mission_resolver._resolve_mission()
-
-
-# ---------------------------------------------------------------------------
 # Drawing — world helpers
-# ---------------------------------------------------------------------------
-
-
-# Litany aegis: when the unit's shield points ("sh", Litany.K_SHIELD) drop
-# since the last frame, the shield_bubble sprite lights up around the hull for
-# SHIELD_HIT_FX seconds. Render only: reads the sim, writes render dicts.
-const SHIELD_HIT_FX: float = 0.35
-var _shield_seen: Dictionary = {}       # unit id → shield points last frame
-var _shield_hit_at: Dictionary = {}     # unit id → FxVisuals.now() of the hit
-
-
-# Far-zoom clutter control for the per-unit hull bar (render only):
-#   below HULL_BAR_FOLLOWER_ZOOM a wing follower draws none (its leader's
-#   bar stands for the wing); below HULL_BAR_DAMAGED_ZOOM only a damaged hull
-#   draws one. The selected unit always keeps its bar.
-const HULL_BAR_FOLLOWER_ZOOM: float = 0.30
-const HULL_BAR_DAMAGED_ZOOM: float = 0.10
-
-
-# Screen radius a click must land inside to pick `unit`: the old 24 px, or
-# half the drawn hull when that is bigger.
-func _unit_pick_px(unit: TUnit) -> float:
-	return maxf(24.0, _renderer._unit_draw_len(unit) * 0.5)
-
-
-# A hardpoint's offset from its hull's centre in the sim (world units), in the
-# hull's frame: Vector2(forward, right). Stamped on tracers and projectiles
-# for the muzzle flash; render only — the sim never reads it back.
-func _hp_local(unit: TUnit, muzzle: Vector2) -> Vector2:
-	var d: Vector2 = muzzle - unit.position
-	var fwd := Vector2(cos(unit.facing), sin(unit.facing))
-	return Vector2(d.dot(fwd), d.dot(Vector2(-fwd.y, fwd.x)))
-
-
-# NPC hull unit types that have a blip of their own, and the contact types a
-# fog-of-war ghost can show.
-const _NPC_HULL_TYPES: Array = [
-	"carrier", "support_carrier", "cruiser", "destroyer", "frigate"]
-# Below this zoom a ghost drops its "LAST KNOWN T-MM:SS" sublabel (a lost
-# fleet's labels otherwise stack into a wall of text); the "?" stays.
-const GHOST_LABEL_ZOOM: float = 0.20
-const _GHOST_HULL_TYPES: Array = [
-	"carrier", "support_carrier", "cruiser", "destroyer", "frigate",
-	"FIGHTER", "HEAVY_FIGHTER", "BOMBER"]
 
 
 # The procedural Federation blip for a hull — the last step of
@@ -3885,13 +1182,6 @@ func _draw_federation_ship(unit_type: String, carrier_class: int, pos: Vector2,
 
 const _SVG_S := 0.5
 
-# Capital sprites render 2× larger than small craft to make the size hierarchy
-# read at a glance. Applied by pre-scaling the (fwd, perp) basis vectors fed
-# into _svg_pt before drawing — every _svg_*-helper call inherits the scale.
-# draw_circle radii and dashed-poly dash widths in capital blip functions are
-# multiplied by this constant manually since they don't go through the basis.
-const _CAP_SPRITE_SCALE := 2.0
-
 
 # Map an SVG point into world space at center sp, given facing and forward/perp
 # basis vectors. SVG -y → +fwd; SVG +x → +perp.
@@ -3900,186 +1190,12 @@ func _svg_pt(sp: Vector2, fwd: Vector2, perp: Vector2,
 	return sp + perp * (sx * _SVG_S) - fwd * (sy * _SVG_S)
 
 
-# Capital ship blips
-#
-# Geometry mirrors the SVG sprite sheet. Capital ships use a fixed orientation
-# (no facing rotation) — fwd/perp are world-aligned.
-
-const _CAP_FWD  := Vector2(0, -1)   # SVG -y → world up
-const _CAP_PERP := Vector2(1,  0)   # SVG +x → world right
-
-
-# ---------------------------------------------------------------------------
-# HUD helpers
-# ---------------------------------------------------------------------------
-
-
-# Order rosette geometry (§16)
-const ROSETTE_R_OUT := 92.0
-const ROSETTE_R_IN  := 32.0
-const ROSETTE_SLICES := 6
-const ROSETTE_LABELS := ["ESCORT", "ATTACK", "STRIKE",
-	"PATROL", "RECALL", "RECON"]
-
-
-# ---------------------------------------------------------------------------
-# Queries
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# Resupply
-# ---------------------------------------------------------------------------
-
-# Commander `pid`'s supply run in this sector, or an empty Dictionary.
-func _resupply_run(pid: int) -> Dictionary:
-	return _resupply_runs.get(pid, {})
-
-
-func _can_call_resupply(pid: int = GameManager.local_peer_id) -> bool:
-	# One call per commander per sector visit (reset on sector load).
-	# Availability keys off the CURRENT sector, not a designated mission — a
-	# supply run can reach the carrier whenever it's in friendly space or
-	# adjacent to it. (Previously gated on the mission target sector, so it
-	# never fired in an ambient friendly sector.)
-	if _resupply_runs.has(pid):
-		return false
-	# Campaign-only: resupply draws on the strategic war state (a sector held
-	# by the caller's side, or adjacent to one). v1 skirmish has no supply layer
-	# (spec §8). The spawn key folds in the caller (_resupply_key), so two
-	# commanders calling on the same tick get distinct lanes.
-	if _mp_skirmish():
-		return false
-	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
-		return false
-	var held: int = _side_control(CampaignCmds.side_of(pid))
-	var here: SectorData = WarStateManager.sectors[_current_sector_idx]
-	if here.control == held:
-		return true
-	for adj: int in here.adjacent_indices:
-		if (WarStateManager.sectors[adj] as SectorData).control == held:
-			return true
-	return false
-
-
-# The SectorControl value that means "held by strategic side `side`" (0 the
-# friendly side, 1 the enemy side).
-func _side_control(side: int) -> int:
-	return SectorData.SectorControl.ENEMY if side == 1 \
-		else SectorData.SectorControl.FRIENDLY
-
-
-# SimRandom key for commander `pid`'s resupply spawn on this tick. The caller
-# is folded in only for a real peer id, so single-player (pid 0) keeps its
-# historical key — and its historical lanes.
-func _resupply_key(pid: int) -> int:
-	if pid == 0:
-		return SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick])
-	return SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick, pid])
-
-
-# Spawn commander `pid`'s supply transport (§11.9 hazard 3): stamped with the
-# caller's owner id and side, so it steers to and docks with THAT commander's
-# carrier (_carrier_for / the dock check in _sim_step) and refills THAT
-# commander's stores.
-func _call_resupply(pid: int = GameManager.local_peer_id) -> void:
-	# Deterministic (Agent #5): the transport's entry lane was a bare
-	# randf_range. CALL_RESUPPLY is a networked command, so the spawn must be a
-	# pure function of already-synchronized state — the sim tick it executes on.
-	var rs_key: int = _resupply_key(pid)
-	var spawn_pos := Vector2(40.0,
-		SimRand.randf_range_key(rs_key, WORLD_H * 0.25, WORLD_H * 0.75))
-
-	# Spawn transport unit
-	var owner_carrier: TUnit = _carrier_of(pid)
-	var t := TUnit.new()
-	t.id = _next_id; _next_id += 1
-	t.team = owner_carrier.team if owner_carrier != null else 0
-	t.faction = owner_carrier.faction if owner_carrier != null else 0
-	t.owner_peer_id = pid
-	t.unit_type = "transport"
-	t.position = spawn_pos
-	t.facing = 0.0
-	t.hull = 1.0
-	t.speed = 110.0
-	t.accel = 80.0
-	t.turn_rate = 1.0
-	t.attack_power = 0.0
-	t.defense = 0.30   # evasion — small unarmed transport, jinks under fire
-	t.attack_range = 0.0
-	t.detect_range = 200.0
-	_units[t.id] = t
-	_resupply_runs[pid] = {"transport": t.id, "done": false}
-	_jump_in(spawn_pos)
-	print("[Tactical] Resupply transport inbound.")
-
-	_maybe_spawn_interceptor(spawn_pos, t.id, pid)
-
-
-func _maybe_spawn_interceptor(spawn_pos: Vector2, transport_id: int,
-		pid: int = 0) -> void:
-	if _mission == null:
-		return
-	var target: SectorData = WarStateManager.sectors[_mission.target_sector_idx]
-	if target.control != SectorData.SectorControl.CONTESTED:
-		return
-	# Deterministic (Agent #5): the whole interceptor roll — fire/no-fire, class,
-	# offset, and the _new_enemy stat jitter — used global randf() plus an
-	# rng.randomize(), making it the single most desync-prone spawn in the file.
-	# All four now key off the same already-synchronized (sector, tick) tuple.
-	# 0.55 spawn chance — the original was `if randf() > 0.55: return`, i.e. it
-	# CONTINUED 55% of the time. Keep the probability on the continue side when
-	# inverting the guard. (docs/tactical-ui.md § Resupply states 55%.)
-	var ic_key: int = SimRand.mix([_resupply_key(pid), 1]) if pid != 0 \
-		else SimRand.mix([_SALT_RESUPPLY, _sector_seed(), _sim_tick, 1])
-	if not SimRand.chance(ic_key, 0.55):
-		return
-
-	var itype := "frigate" if SimRand.chance(SimRand.mix([ic_key, 2]), 0.6) \
-		else "destroyer"
-	var offset := Vector2(
-		SimRand.randf_range_key(SimRand.mix([ic_key, 3]), -80.0, 80.0),
-		SimRand.randf_range_key(SimRand.mix([ic_key, 4]), -80.0, 80.0))
-	var rng := RandomNumberGenerator.new()
-	rng.seed = SimRand.mix([ic_key, 5])
-	var interceptor := _new_enemy(itype, spawn_pos + offset, rng)
-	interceptor.ai_state = "pursue"
-	interceptor.target_id = transport_id
-	_jump_in(spawn_pos + offset)
-	print("[Tactical] Interceptor launched: %s" % itype)
-
-
-# Commander `pid`'s transport docked: refill THAT commander's stores (flat fields
-# for the local commander, its PlayerState otherwise). The status line is local
-# feedback for the local commander only.
-func _do_resupply(pid: int) -> void:
-	var run: Dictionary = _resupply_runs.get(pid, {})
-	run["done"] = true
-	_resupply_runs[pid] = run
-	var cmdr: Object = CampaignCmds.commander(pid)
-	if cmdr != null:
-		GameManager.resupply_for(pid,
-			1.0 - float(cmdr.fuel),
-			1.0 - float(cmdr.rockets),
-			1.0 - float(cmdr.torpedoes),
-			1.0 - float(cmdr.munitions))
-	var tid: int = int(run.get("transport", -1))
-	if tid in _units:
-		_units.erase(tid)
-	run["transport"] = -1
-	if pid == GameManager.local_peer_id:
-		_resupply_msg     = "RESUPPLY COMPLETE"
-		_resupply_msg_ttl = 3.0
-	print("[Tactical] Resupply complete — all resources restored.")
-
-
-# ---------------------------------------------------------------------------
-# Command layer (multiplayer Phase 0 seam)
+# Command layer
 #
 # Every state-MUTATING player action is expressed as a CommandData and routed
 # through submit_command() → _apply_command(). Local-only actions (selection,
 # camera, zoom, inspect, rosette, hover) stay direct in _input. See
 # scripts/net/CommandData.gd and specs/multiplayer-plan.md §2.
-# ---------------------------------------------------------------------------
 
 # Single entry point for all state-mutating player actions. In single-player
 # (no net session) it applies immediately. Under a live lockstep match the engine
@@ -4098,7 +1214,7 @@ func submit_command(cmd) -> void:
 
 # LockstepEngine apply entry — runs a remote/scheduled command's mutation on the
 # tick the engine has confirmed for it. Routes through the single _apply_command
-# mutation path so all clients reach identical state. (Agent #2 hook.)
+# mutation path so all clients reach identical state.
 func apply_command_external(cmd) -> void:
 	_apply_command(cmd)
 
@@ -4133,550 +1249,30 @@ func _notification(what: int) -> void:
 		_driver.on_instance_deleted(self)
 
 
-# Deterministic hash over the canonical sim state, exchanged every
-# STATE_HASH_INTERVAL ticks to catch desync. Folds, for every unit SORTED by id:
-# id, team, quantized position (rounded px), quantized hull (×1000), quantized
-# facing, plus the current _sim_tick; then the projectile-id counter and every
-# projectile in list order (pid, kind, target, rounded position). Excludes purely-cosmetic / per-client fields
-# (velocity, fog sets, render transients). Cheap rolling fold via SimRandom.mix.
-# All clients running the identical sim must produce the identical value. (Agent
-# #2 hook.)
 func compute_state_hash() -> int:
-	var ids: Array = _units.keys()
-	ids.sort()
-	# Quantize facing to 1/1000 rad brackets so float jitter below sim relevance
-	# doesn't trip a false desync, mirroring the position/hull quantization.
-	var h: int = SimRand.mix([_sim_tick, ids.size()])
-	for uid: int in ids:
-		var u: TUnit = _units[uid] as TUnit
-		if u == null:
-			continue
-		h = SimRand.mix([
-			h,
-			u.id,
-			u.team,
-			int(round(u.position.x)),
-			int(round(u.position.y)),
-			int(round(u.hull * 1000.0)),
-			int(round(u.facing * 1000.0)),
-			# Carrier in-system jump channel / cooldown (Agent #6) are sim state:
-			# a client that disagrees about when a fleet teleports has desynced
-			# even while every position still matches, so they must be hashed.
-			int(round(u.insys_jump_remaining * 100.0)),
-			int(round(u.insys_jump_cooldown * 100.0)),
-		])
-		# Faction and per-unit trait state. Folded only when there is any, so an
-		# all-Federation game adds no faction fold to the unit loop.
-		if u.faction != 0 or not u.fstate.is_empty():
-			h = SimRand.mix([h, u.faction, _fstate_hash(u.fstate)])
-	# Projectiles in flight are sim state too: a missile, torpedo or bolt that
-	# disagrees between peers decides later damage. Folded in list order (the
-	# list is built and pruned identically on every peer), position rounded to
-	# whole px like the units.
-	h = SimRand.mix([h, _proj_next_id, _projectiles.size()])
-	for p: Dictionary in _projectiles:
-		var ppos: Vector2 = p["pos"]
-		h = SimRand.mix([
-			h,
-			int(p["pid"]),
-			String(p["kind"]).hash(),
-			int(p["target_id"]),
-			int(round(ppos.x)),
-			int(round(ppos.y)),
-		])
-	return h
+	return StateHash.compute(_sim_tick, _units, _proj_next_id, _projectiles)
 
 
-# Order-independent-by-construction fold of a unit's trait state: keys sorted,
-# floats quantized to 1/1000 like the rest of the state hash.
-func _fstate_hash(fstate: Dictionary) -> int:
-	if fstate.is_empty():
-		return 0
-	var keys: Array = fstate.keys()
-	keys.sort()
-	var h: int = keys.size()
-	for k in keys:
-		var v: Variant = fstate[k]
-		var q: int = 0
-		if v is bool:
-			q = 1 if v else 0
-		elif v is int:
-			q = v
-		elif v is float:
-			q = int(round(float(v) * 1000.0))
-		else:
-			q = String(str(v)).hash()
-		h = SimRand.mix([h, String(k).hash(), q])
-	return h
-
-
-# Executes a command's mutation. MUST be the only place these mutations happen,
-# so all clients running the same command sequence reach identical state.
 func _apply_command(cmd) -> void:
-	var K := CommandDataScript.Kind
-
-	# Resupply has no target unit — handle before the unit lookup/gate.
-	if cmd.kind == K.CALL_RESUPPLY:
-		if _can_call_resupply(cmd.peer_id):
-			_call_resupply(cmd.peer_id)
-		queue_redraw()
-		return
-
-	# Campaign-surface commands (spec §11.5) carry no unit either. They act on
-	# the commander named by cmd.peer_id — GameManager's flat fields for the
-	# local commander, its PlayerState for anyone else — never implicitly on
-	# "the local player".
-	if CampaignCmds.handles(cmd.kind):
-		# DESIGNATE is a strategic-map pick, valid anywhere; every other
-		# campaign surface is a base service.
-		if cmd.kind == K.DESIGNATE_MISSION or _base_service_allowed(cmd.peer_id):
-			CampaignCmds.apply(cmd, cmd.peer_id, _sim_tick)
-		queue_redraw()
-		return
-	if cmd.kind == K.LOADOUT_COMMIT:
-		if _base_service_allowed(cmd.peer_id):
-			_reconcile_wings_to_loadout(cmd.peer_id)
-		queue_redraw()
-		return
-	if cmd.kind == K.DRYDOCK_REPAIR:
-		if _base_service_allowed(cmd.peer_id):
-			_commit_drydock(cmd.peer_id, cmd.f0)
-		queue_redraw()
-		return
-
-	var unit: TUnit = _units.get(cmd.unit_id) as TUnit
-	if unit == null:
-		return
-
-	# Ownership gate — skipped for local/single-player (peer_id 0). A networked
-	# command may only act on a unit the issuing peer owns.
-	if cmd.peer_id != 0 and unit.owner_peer_id != cmd.peer_id:
-		return
-
-	match cmd.kind:
-		K.SET_ORDER:
-			_assign_order(unit, cmd.i0)
-		K.SET_STRIKE_TARGET:
-			unit.waypoints.clear()
-			unit.order = WingOrder.STRIKE
-			unit.strike_target_id = cmd.i0
-		K.ADD_WAYPOINT:
-			unit.waypoints.append(cmd.v0)
-			if unit.is_wing:
-				unit.order = WingOrder.WAYPOINT
-		K.CLEAR_WAYPOINTS:
-			unit.waypoints.clear()
-			if unit.is_wing and unit.order == WingOrder.WAYPOINT:
-				unit.order = WingOrder.ESCORT
-		K.DELETE_WAYPOINT:
-			if cmd.i0 >= 0 and cmd.i0 < unit.waypoints.size():
-				unit.waypoints.remove_at(cmd.i0)
-				# Preserve legacy behavior: a wing whose last waypoint is removed
-				# drops back to ESCORT (matches the old _try_delete_waypoint).
-				if unit.is_wing and unit.waypoints.is_empty() \
-						and unit.order == WingOrder.WAYPOINT:
-					unit.order = WingOrder.ESCORT
-		K.STANCE_TOGGLE:
-			_stance_toggle(unit, cmd.s0)
-		K.LAUNCH_WING:
-			if unit.is_wing and unit.docked:
-				_launch_wing(unit)
-		K.CARRIER_JUMP:
-			_begin_insys_jump(unit, cmd.v0)
-		K.TRAVEL_JUMP:
-			_apply_travel_jump(unit, cmd.i0)
-	queue_redraw()
+	_commands._apply_command(cmd)
 
 
-# ---------------------------------------------------------------------------
-# Carrier In-System Jump (Agent #6) — replaces the removed time-acceleration
-# control. See the constant block near CARRIER_INSYS_JUMP_CHANNEL for the model.
-# ---------------------------------------------------------------------------
-
-# Clamp a requested destination onto the ability's reach. Pure function of two
-# world points — identical on every client, so it is safe to call BEFORE the
-# command is submitted (the clamped value is what travels on the wire).
 func _clamp_insys_jump_dest(src: Vector2, dest: Vector2) -> Vector2:
-	var d: Vector2 = dest - src
-	var l: float = d.length()
-	if l <= CARRIER_INSYS_JUMP_RANGE or l <= 0.001:
-		return Vector2(clampf(dest.x, 0.0, WORLD_W), clampf(dest.y, 0.0, WORLD_H))
-	var reached: Vector2 = src + d / l * CARRIER_INSYS_JUMP_RANGE
-	return Vector2(clampf(reached.x, 0.0, WORLD_W), clampf(reached.y, 0.0, WORLD_H))
+	return _commands._clamp_insys_jump_dest(src, dest)
 
 
-# CARRIER_JUMP command handler. Starts the uninterruptible channel on the issuing
-# peer's carrier. Runs inside _apply_command, so it executes on the SAME sim tick
-# on every client. Rejected (silently, like every other command gate) if the unit
-# is not a live carrier, is already channeling, or is on cooldown.
-func _begin_insys_jump(unit, dest: Vector2) -> void:
-	var u: TUnit = unit as TUnit
-	if u == null or not u.is_carrier or u.hull <= 0.0:
-		return
-	if u.insys_jump_remaining > 0.0 or u.insys_jump_cooldown > 0.0:
-		return
-	u.insys_jump_remaining = CARRIER_INSYS_JUMP_CHANNEL
-	u.insys_jump_dest = _clamp_insys_jump_dest(u.position, dest)
-	# Readability: the channel is visible to everyone (charge ring + chip), so the
-	# notification is not an information leak — it is the telegraph.
-	# Local-only cue + chip (Agent #8). The enemy's charge ring is the telegraph
-	# everyone sees; the audio confirm belongs to the player who pressed it.
-	if u.id == _carrier_id:
-		_notif("IN-SYSTEM JUMP CHARGING — %ds" % int(CARRIER_INSYS_JUMP_CHANNEL), 3.0)
-		SoundManager.jump_tone()
-
-
-# Per-tick channel + cooldown advance for every carrier. Called from _sim_step so
-# it only ever runs in whole SIM_DT steps (lockstep requirement). A carrier that
-# dies mid-channel is the ONLY cancel — handled here by the hull test rather than
-# in _apply_damage so the rule lives next to the timer it governs.
 func _tick_insys_jumps(delta: float) -> void:
-	for u: TUnit in _units.values():
-		if not u.is_carrier:
-			continue
-		if u.insys_jump_cooldown > 0.0:
-			u.insys_jump_cooldown = maxf(0.0, u.insys_jump_cooldown - delta)
-		if u.insys_jump_remaining <= 0.0:
-			continue
-		if u.hull <= 0.0:
-			# Death is the only cancel. No cooldown is charged — the carrier is gone.
-			u.insys_jump_remaining = -1.0
-			continue
-		u.insys_jump_remaining -= delta
-		if u.insys_jump_remaining <= 0.0:
-			u.insys_jump_remaining = -1.0
-			_resolve_insys_jump(u)
+	_commands._tick_insys_jumps(delta)
 
 
-# Teleport the carrier and EVERY unit it owns (wings / escorts, airborne or
-# docked) to the destination, preserving each unit's offset relative to the
-# carrier so the fleet rematerialises in formation. Offsets beyond
-# CARRIER_INSYS_JUMP_GATHER are collapsed onto that ring — a wing that was
-# halfway across the map arrives with the fleet instead of an equal distance from
-# the destination.
-func _resolve_insys_jump(carrier: TUnit) -> void:
-	var src: Vector2 = carrier.position
-	var dest: Vector2 = carrier.insys_jump_dest
-	spawn_jump_fx(src, "departure")
-
-	for u: TUnit in _units.values():
-		if u.hull <= 0.0:
-			continue
-		if u.id != carrier.id and not _jumps_with_carrier(u, carrier):
-			continue
-		var off: Vector2 = u.position - src
-		var l: float = off.length()
-		if l > CARRIER_INSYS_JUMP_GATHER:
-			off = off / l * CARRIER_INSYS_JUMP_GATHER
-		u.position = Vector2(
-			clampf(dest.x + off.x, 0.0, WORLD_W),
-			clampf(dest.y + off.y, 0.0, WORLD_H))
-		# Momentum does not survive a hyperspace hop; the trail would otherwise
-		# draw a map-long streak between origin and destination.
-		u.velocity = Vector2.ZERO
-		u.clear_trail()
-
-	carrier.insys_jump_cooldown = CARRIER_INSYS_JUMP_COOLDOWN
-	spawn_jump_fx(dest, "arrival")
-	if carrier.id == _carrier_id:
-		cam_pos = dest
-		_notif("IN-SYSTEM JUMP COMPLETE", 2.5)
-
-
-# Does this unit ride along on its carrier's in-system jump? Everything the same
-# peer owns on the same side: wings, escort capitals, docked craft. NPC allies and
-# mission props stay put — the ability redeploys YOUR fleet, not the sector.
-func _jumps_with_carrier(u: TUnit, carrier: TUnit) -> bool:
-	if u.team != carrier.team or u.owner_peer_id != carrier.owner_peer_id:
-		return false
-	return u.is_wing or u.is_carrier
-
-
-# ---------------------------------------------------------------------------
-
-func _assign_order(unit: TUnit, order: int) -> void:
-	# Orders always run on the leader; followers fly formation around it.
-	var lead: TUnit = _resolve_to_leader(unit)
-	if lead == null:
-		return
-	unit = lead
-	# Order-confirmation cue is LOCAL feedback, not sim state (Agent #8). Under
-	# lockstep every client replays every peer's commands, so an ungated cue
-	# would chirp whenever a teammate or opponent gave an order. Sim-identical
-	# either way — only the speaker differs.
-	if _is_local_unit(unit):
-		SoundManager.wing_order()
-	unit.waypoints.clear()
-	unit.order = order
-	match order:
-		WingOrder.STRIKE:
-			unit.strike_target_id = _primary_id
-		WingOrder.PATROL:
-			unit.patrol_center = unit.position
-			# Deterministic (Agent #3): _assign_order is reachable through the
-			# networked command path (SET_ORDER), so a replayed remote PATROL must
-			# pick the same start angle on every peer. Key on the sim tick + unit id.
-			unit.patrol_angle  = SimRand.randf_key(
-				SimRand.mix([_sim_tick, unit.id, _SALT_PATROL_ANGLE])) * TAU
-		WingOrder.RECALL:
-			unit.strike_target_id = -1
-		WingOrder.RECON:
-			unit.patrol_center = unit.position
-			unit.patrol_angle  = SimRand.randf_key(
-				SimRand.mix([_sim_tick, unit.id, _SALT_PATROL_ANGLE])) * TAU
-
-
-func _consume_carrier_ammo_on_dock(wing: TUnit) -> void:
-	if wing.max_missiles == 0 and wing.max_ammo == 0 and wing.max_torpedoes == 0:
-		return   # capital ship or shuttle — no carrier stores consumed
-	var m_frac := float(wing.max_missiles  - wing.missiles)  / float(maxi(wing.max_missiles,  1))
-	var a_frac := float(wing.max_ammo      - wing.ammo)      / float(maxi(wing.max_ammo,      1))
-	var t_frac := float(wing.max_torpedoes - wing.torpedoes) / float(maxi(wing.max_torpedoes, 1))
-	# Charge the wing's OWNER (Agent #8) — in a networked match each player burns
-	# their own stores. Routes back to the flat GameManager path for the local
-	# peer, so single-player is unchanged.
-	GameManager.consume_resources_for(
-		wing.owner_peer_id,
-		Weapons.FUEL_COST_RTB,
-		m_frac * Weapons.RELOAD_ROCKETS,
-		t_frac * Weapons.RELOAD_TORPS,
-		a_frac * Weapons.RELOAD_MUNITIONS
-	)
-
-
-func _nearest_enemy_to_carrier(carrier: TUnit, max_range: float) -> TUnit:
-	if carrier.team == 0:
-		return _bucket_nearest(carrier.position, 1, max_range, true)
-	# A team-1 commander's carrier (PvP / bot): nearest team-0 unit its side
-	# sees. _bucket_nearest's fog filter only knows team 0's view.
-	var best: TUnit = null
-	var best_d2 := INF
-	var seen: Dictionary = _vis_set_for(carrier.team)
-	for u: TUnit in _bucket_unit_candidates(carrier.position, 0, max_range):
-		if not seen.has(u.id):
-			continue
-		var d2 := carrier.position.distance_squared_to(u.position)
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
-
-
-# Nearest opponent visible to `team` (default 0 — the single-player player
-# side). Walks the per-side visible array rather than every unit in the sim:
-# this is called per craft per tick, so an O(all units) scan here cost ~10k
-# iterations a tick at match scale.
-func _nearest_visible_enemy(from: Vector2, prefer_types: Array,
-		team: int = 0) -> TUnit:
-	var best: TUnit = null
-	var best_d2 := INF
-	for u: TUnit in _vis_units_for(team):
-		if prefer_types.size() > 0 and not prefer_types.has(u.unit_type):
-			continue
-		var d2 := from.distance_squared_to(u.position)
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
-
-
-func _nearest_last_known_pos(from: Vector2, team: int, prefer_types: Array) -> Vector2:
-	var best_pos := Vector2.ZERO
-	var best_d2  := INF
-	var mem: Dictionary = _last_known_for(team)
-	for id: int in mem:
-		var u: TUnit = _units.get(id) as TUnit
-		if u != null and u.hull <= 0.0:
-			continue
-		var lk: Dictionary = mem[id]
-		if prefer_types.size() > 0 and not prefer_types.has(lk["type"] as String):
-			continue
-		var lp: Vector2 = lk["pos"] as Vector2
-		var d2 := from.distance_squared_to(lp)
-		if d2 < best_d2:
-			best_d2 = d2
-			best_pos = lp
-	return best_pos
-
-
-func _find_targets_in_range(attacker: TUnit) -> Array:
-	var result: Array = []
-	var r2 := attacker.attack_range * attacker.attack_range
-	for u: TUnit in _units.values():
-		if u.team == attacker.team or u.hull <= 0.0 or u.docked:
-			continue
-		if attacker.position.distance_squared_to(u.position) <= r2:
-			result.append(u)
-	return result
-
-
-func _nearest_enemy_in_range(from: Vector2, max_dist: float, prefer_types: Array) -> TUnit:
-	var best: TUnit = null
-	var max_d2 := max_dist * max_dist
-	var best_d2 := max_d2
-	for u: TUnit in _units.values():
-		if u.team != 1 or u.hull <= 0.0:
-			continue
-		if prefer_types.size() > 0 and not prefer_types.has(u.unit_type):
-			continue
-		var d2 := from.distance_squared_to(u.position)
-		if d2 > max_d2:
-			continue
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
-
-
-func _nearest_enemy_to_pos(from: Vector2, max_dist: float) -> TUnit:
-	# Mirror of _nearest_friendly_in_range for team-0 NPC capitals — finds the
-	# closest live team-1 unit within range. Ignores fog (NPC capitals don't
-	# share the player's sensor restrictions).
-	return _bucket_nearest(from, 1, max_dist, false)
-
-
-func _nearest_team_unit(from: Vector2, team: int) -> TUnit:
-	# Closest live undocked unit on the given team (no range cap) — used by
-	# the hunter ai_state to vector toward the player. Walks the per-tick team
-	# roster (_team_roster) instead of all of _units; same _units order and the
-	# same strict-< first-minimum, so the pick is identical.
-	var best: TUnit = null
-	var best_d2 := INF
-	for u: TUnit in _team_roster(team):
-		if u.hull <= 0.0 or u.docked:
-			continue
-		var d2 := from.distance_squared_to(u.position)
-		if d2 < best_d2:
-			best_d2 = d2
-			best = u
-	return best
-
-
-# Every unit of `team` in _units iteration order, rebuilt lazily once per tick.
-# hull / docked / position are NOT snapshotted — callers read them live — so
-# only membership and order are cached. The key also carries _units.size() and
-# _next_id: any spawn (fresh id) or erase in between rebuilds it, so the list
-# always matches what a fresh `_units.values()` walk would visit. team is only
-# written at spawn, before a unit enters _units.
-var _team_roster_cache: Array = [[], []]
-var _team_roster_key: Array = [Vector3i(-1, -1, -1), Vector3i(-1, -1, -1)]
-
-func _team_roster(team: int) -> Array:
-	var key := Vector3i(_sim_tick, _units.size(), _next_id)
-	if _team_roster_key[team] != key:
-		var arr: Array = []
-		for u: TUnit in _units.values():
-			if u.team == team:
-				arr.append(u)
-		_team_roster_cache[team] = arr
-		_team_roster_key[team] = key
-	return _team_roster_cache[team]
-
-
-func _scan_nodes_centroid() -> Vector2:
-	if _scan_nodes.is_empty():
-		return Vector2(WORLD_W * 0.5, WORLD_H * 0.5)
-	var sum := Vector2.ZERO
-	for node in _scan_nodes:
-		sum += node["center"] as Vector2
-	return sum / float(_scan_nodes.size())
-
-
-func _nodes_done() -> int:
-	var n := 0
-	for node in _scan_nodes:
-		if node["done"]:
-			n += 1
-	return n
-
-
-# RECON node reveal pass — runs every frame while scan is active. Hidden nodes
-# are surfaced by any of:
-#   1. Any friendly unit physically entering the node's scan radius (touch).
-#   2. A friendly sensor lead (detect_range > 700 — Scout 1000 / Stealth Fighter
-#      800) crossing within its detect_range of the node.
-#   3. An Active Ping ring whose centre is within PING_RADIUS of the node.
-# Reveal is permanent; once revealed, the small "?" cleared and the standard
-# scan-zone overlay draws.
-const SCAN_REVEAL_DETECT_THRESHOLD := 700.0
-# Sensor leads (Scout / Stealth Fighter) surface nodes from this range — wider
-# than their raw detect_range so the now-further-apart (ring 2400) nodes stay
-# findable by sweeping a lead near them.
-const SCAN_REVEAL_DETECT_RADIUS := 1400.0
-
-
-func _update_scan_node_reveals() -> void:
-	if _scan_nodes.is_empty():
-		return
-	for node in _scan_nodes:
-		if bool(node.get("revealed", false)):
-			continue
-		var npos: Vector2 = node["center"]
-		var nradius: float = float(node.get("radius", SCAN_NODE_RADIUS))
-		var found := false
-		# Reveal triggers, in priority order:
-		#   1. Any friendly unit physically touching the node (within scan radius).
-		#   2. A sensor lead with detect_range > 700 (Scout / Stealth Fighter).
-		for u: TUnit in _units.values():
-			if u.team != 0 or u.hull <= 0.0 or u.docked:
-				continue
-			var d: float = u.position.distance_to(npos)
-			if d <= nradius:
-				found = true
-				break
-			if u.detect_range > SCAN_REVEAL_DETECT_THRESHOLD \
-					and d <= maxf(u.detect_range, SCAN_REVEAL_DETECT_RADIUS):
-				found = true
-				break
-		# Active Ping reveal — any live ping whose centre is within PING_RADIUS
-		# of the node force-reveals it permanently.
-		if not found and not _pings.is_empty():
-			var pr2: float = PING_RADIUS * PING_RADIUS
-			for ping: Dictionary in _pings:
-				var ppos: Vector2 = ping["pos"]
-				if ppos.distance_squared_to(npos) <= pr2:
-					found = true
-					break
-		if found:
-			node["revealed"] = true
-			_notif("NODE LOCATED", 2.0)
-
-
-func _nearest_friendly_in_range(from: Vector2, max_dist: float) -> TUnit:
-	return _bucket_nearest(from, 0, max_dist, false)
-
-
-# The pick radius follows each hull's drawn size (_unit_pick_px).
-func _unit_at(world_pos: Vector2, team: int) -> TUnit:
-	for u: TUnit in _units.values():
-		if u.team != team or u.hull <= 0.0 or u.docked:
-			continue
-		var hit_r: float = _unit_pick_px(u) / cam_zoom
-		if u.position.distance_squared_to(world_pos) <= hit_r * hit_r:
-			return u
-	return null
-
-
-# ---------------------------------------------------------------------------
 # Utilities
-# ---------------------------------------------------------------------------
 
 func w2s(world_pos: Vector2) -> Vector2:
-	return (world_pos - cam_pos) * cam_zoom + Vector2(HALF_W, HALF_H)
+	return (world_pos - cam_pos) * cam_zoom + Vector2(Style.HALF_W, Style.HALF_H)
 
 
 func s2w(screen_pos: Vector2) -> Vector2:
-	return (screen_pos - Vector2(HALF_W, HALF_H)) / cam_zoom + cam_pos
-
-
-func _minimap_rect() -> Rect2:
-	return Rect2(MM_X, MM_Y, MM_W, MM_H)
-
-
-func _minimap_to_world(p: Vector2) -> Vector2:
-	var wx: float = clampf((p.x - MM_X) / MM_W * WORLD_W, 0.0, WORLD_W)
-	var wy: float = clampf((p.y - MM_Y) / MM_H * WORLD_H, 0.0, WORLD_H)
-	return Vector2(wx, wy)
+	return (screen_pos - Vector2(Style.HALF_W, Style.HALF_H)) / cam_zoom + cam_pos
 
 
 func _on_screen(sp: Vector2, margin: float) -> bool:
@@ -4684,58 +1280,14 @@ func _on_screen(sp: Vector2, margin: float) -> bool:
 		and sp.y > -margin and sp.y < 720.0 + margin
 
 
-# Render cull margin (px) for shots: head sprite, trail and launch flash.
-const PROJ_CULL_MARGIN: float = 48.0
-
-# True when the screen segment a-b cannot touch the (margin-grown) viewport:
-# both ends lie past the same edge. Conservative — never drops a crossing beam.
-func _segment_off_screen(a: Vector2, b: Vector2, margin: float) -> bool:
-	return (a.x < -margin and b.x < -margin) or (a.y < -margin and b.y < -margin) \
-		or (a.x > 1280.0 + margin and b.x > 1280.0 + margin) \
-		or (a.y > 720.0 + margin and b.y > 720.0 + margin)
-
-
-# The nearest unit whose pick radius (_unit_pick_px) holds the point.
-func _unit_at_any_team(world_pos: Vector2) -> TUnit:
-	var best: TUnit = null
-	var best_d: float = INF
-	for unit: TUnit in _units.values():
-		if unit.hull <= 0.0 or unit.docked:
-			continue
-		if _fog_hidden(unit):
-			continue
-		var d: float = world_pos.distance_to(unit.position)
-		if d < best_d and d <= _unit_pick_px(unit) / cam_zoom:
-			best_d = d
-			best   = unit
-	return best
-
-
-func _pan_dir() -> Vector2:
-	var d := Vector2.ZERO
-	if _held_keys.get(KEY_W, false) or _held_keys.get(KEY_UP, false):    d.y -= 1.0
-	if _held_keys.get(KEY_S, false) or _held_keys.get(KEY_DOWN, false):  d.y += 1.0
-	if _held_keys.get(KEY_A, false) or _held_keys.get(KEY_LEFT, false):  d.x -= 1.0
-	if _held_keys.get(KEY_D, false) or _held_keys.get(KEY_RIGHT, false): d.x += 1.0
-	return d.normalized()
-
-
-func _pct_col(pct: float) -> Color:
-	if pct > 0.6: return C_ACCENT
-	if pct > 0.3: return C_WARN
-	return C_DANGER
-
-
-# ---------------------------------------------------------------------------
 # Mission spawn helpers
-# ---------------------------------------------------------------------------
 
 # Deterministic RandomNumberGenerator for anything built per sector-load
 # (mission layouts, hazards, garrisons, jump points). Seeded from the sector
 # index + the match seed + a per-purpose salt, so every lockstep peer builds the
 # identical battlefield and a replay of the same sector is stable. Replaces the
 # rng.randomize() calls these builders used to make — see
-# specs/multiplayer-plan.md §3. (Agent #5 / #7.)
+# specs/multiplayer-plan.md §3.
 func _sector_rng(salt: int) -> RandomNumberGenerator:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = SimRand.mix([_sector_seed(), salt])
@@ -4756,24 +1308,7 @@ func _sector_seed() -> int:
 		WarStateManager.campaign_seed, tgt, _current_sector_idx])
 
 
-func _setup_jump_points() -> void:
-	_missions._setup_jump_points()
-
-
-func _next_hop_toward(target: int) -> int:
-	return _missions._next_hop_toward(target)
-
-
-func _setup_travel_jps() -> void:
-	_missions._setup_travel_jps()
-
-
-# ---------------------------------------------------------------------------
 # Starfield background
-# ---------------------------------------------------------------------------
-
-func _generate_starfield() -> void:
-	_renderer._generate_starfield()
 
 
 # Painted backdrop hook (scripts/render/SpaceBackdrop.gd). Render only: the
@@ -4786,16 +1321,7 @@ func _backdrop_view() -> bool:
 	return _backdrop.update_view(cam_pos, cam_zoom, _current_sector_idx)
 
 
-# ---------------------------------------------------------------------------
 # Hazards (nebulas + asteroid fields)
-# ---------------------------------------------------------------------------
-
-const TacticalHazardsScript = preload("res://scripts/ui/tactical/TacticalHazards.gd")
-var _tc_haz: TacticalHazardsScript = TacticalHazardsScript.new(self)
-
-func _spawn_hazards() -> void:
-	_tc_haz._spawn_hazards()
-
 
 func _in_nebula(pos: Vector2) -> bool:
 	return _tc_haz._in_nebula(pos)
@@ -4813,524 +1339,40 @@ func _decay_ttl_list(list: Array, delta: float) -> void:
 			item["ttl"] = t
 
 
-# ===========================================================================
-#  Overlay manager (Part 10)
-#  Hosts an existing screen (WarMapDisplay / LoadoutScreen / DebriefScreen) as
-#  a child CanvasLayer node added on open and freed on close (decision #4).
-#  One overlay at a time; opening freezes the sim and dims the world.
-# ===========================================================================
+func spawn_jump_fx(world_pos: Vector2, kind: String) -> void:
+	_effects.spawn_jump_fx(world_pos, kind)
 
+
+func _notif(msg: String, ttl: float) -> void:
+	_feedback._notif(msg, ttl)
+
+
+# Overlay entry points for the scene, mission resolver and input handler.
 func _overlay_active() -> bool:
-	return _overlay_kind != OverlayKind.NONE
+	return _overlays._overlay_active()
 
 
-# Open an overlay of the given kind, hosting `scene_or_node`. Accepts either a
-# PackedScene / scene-path String to instantiate, or an already-built Node to
-# host directly. Closes any open overlay first, then parents the hosted node
-# under a fresh CanvasLayer (layer 50, below Main's fade layer 100), forces the
-# sim to pause (saving the prior pause state), and plays the UI click.
-# In a networked match the overlay does NOT pause (spec §11.5): one peer pausing
-# would stall the lockstep barrier for everyone. Every overlay mutation is a
-# command, so a non-pausing overlay stays deterministic.
 func open_overlay(kind: int, scene_or_node) -> void:
-	if kind == OverlayKind.NONE:
-		return
-	# A hidden instance never surfaces an overlay: its CanvasLayer would draw over
-	# the visible sector. Free a caller-built panel so it doesn't leak.
-	if _hidden:
-		if scene_or_node is Node:
-			(scene_or_node as Node).queue_free()
-		return
-	if _overlay_active():
-		close_overlay()
-
-	var node: Node = null
-	if scene_or_node is PackedScene:
-		node = (scene_or_node as PackedScene).instantiate()
-	elif scene_or_node is String:
-		var ps: PackedScene = load(scene_or_node) as PackedScene
-		if ps != null:
-			node = ps.instantiate()
-	elif scene_or_node is Node:
-		node = scene_or_node as Node
-	if node == null:
-		return
-
-	_overlay_layer = CanvasLayer.new()
-	_overlay_layer.layer = 50
-	add_child(_overlay_layer)
-	_overlay_layer.add_child(node)
-	_overlay_node = node
-	_overlay_kind = kind
-
-	_was_paused_before_overlay = _paused
-	if _overlay_pauses_sim():
-		_paused = true
-	if SoundManager:
-		SoundManager.ui_click()
-	queue_redraw()
+	_overlays.open_overlay(kind, scene_or_node)
 
 
-# Tear down the open overlay: free the hosted node + its CanvasLayer, reset the
-# overlay kind, and restore the pause state that was in effect before opening.
 func close_overlay() -> void:
-	if not _overlay_active():
-		return
-	if _overlay_layer != null:
-		_overlay_layer.queue_free()
-	_overlay_layer = null
-	_overlay_node = null
-	_overlay_kind = OverlayKind.NONE
-	_paused = _was_paused_before_overlay
-	queue_redraw()
+	_overlays.close_overlay()
 
-
-# Overlays force-pause the sim in single-player only (see open_overlay).
-func _overlay_pauses_sim() -> bool:
-	return not _mp_active()
-
-
-# Build and host the strategic-map overlay (Part 3). Constructs a
-# StrategicOverlay (which mounts its own WarMapDisplay + regenerates the 3
-# mission candidates in _ready), wires DESIGNATE → GameManager.designate_mission
-# + close, and CLOSE/dismissed → close_overlay. No scene transition — the player
-# flies to the designated target via travel jump points.
-#
-# StrategicOverlay replaced the old BaseScreen as the mission-designation
-# surface (the pre-hub BASE → BRIEFING scene chain was removed).
-const StrategicOverlayScene = preload("res://scripts/ui/StrategicOverlay.gd")
-const DrydockOverlayScene = preload("res://scripts/ui/DrydockOverlay.gd")
-
-func _open_strategic_overlay() -> void:
-	var panel := StrategicOverlayScene.new()
-	panel.designated.connect(_on_strategic_designated)
-	panel.dismissed.connect(close_overlay)
-	panel.quit_to_menu.connect(_on_strategic_quit_to_menu)
-	open_overlay(OverlayKind.STRATEGIC, panel)
-
-
-# SAVE & QUIT TO MENU handler — persist the campaign at the strategic overlay
-# (a settled, mission-not-mid-resolution state), then exit to MainMenu. Mirrors
-# the auto-save points (jump / drydock / shop / resolution) but here it's an
-# explicit player-driven checkpoint before leaving the session.
-func _on_strategic_quit_to_menu() -> void:
-	SaveManager.save_game()   # no-op in a networked match
-	close_overlay()
-	if _mp_active():
-		NetManager.leave()
-	get_node("/root/Main").go_to(GameManager.State.MENU)
-
-
-# DESIGNATE handler — submit the pick as a DESIGNATE_MISSION command (the
-# apply path regenerates the same candidate set from the synced war state and
-# stamps it on the issuing commander), then close the overlay. Objective
-# resolution happens on arrival (see _load_sector handoff).
-func _on_strategic_designated(mission: MissionData) -> void:
-	submit_command(CommandDataScript.designate_mission(
-		mission.target_sector_idx, int(mission.mission_type)))
-	close_overlay()
-	queue_redraw()
-
-
-# ===========================================================================
-#  Base services (Part 6) — SHOP + DRYDOCK overlays
-#  Reachable only while the carrier is docked at a friendly base. SHOP hands off
-#  to the loadout/shop overlay (Part 7) when that landing exists, else a thin
-#  placeholder. DRYDOCK repairs the carrier hull at the cost of war ticks.
-# ===========================================================================
-
-# SHOP — open the loadout/shop overlay (Part 7) if present, else a placeholder.
-# Thin wrapper so the Part 6 button works before Part 7 lands.
-func _open_shop_overlay() -> void:
-	if has_method("open_loadout_overlay"):
-		call("open_loadout_overlay")
-		return
-	# Placeholder Control until Part 7 wires the real LoadoutScreen overlay.
-	var ph := Control.new()
-	ph.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ph.mouse_filter = Control.MOUSE_FILTER_STOP
-	var lbl := Label.new()
-	lbl.text = "SHOP — (Part 7)\n\nEsc to close"
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.set_anchors_preset(Control.PRESET_CENTER)
-	lbl.add_theme_color_override("font_color", C_ACCENT)
-	ph.add_child(lbl)
-	open_overlay(OverlayKind.SHOP, ph)
-
-
-# ===========================================================================
-#  Loadout / shop / armory overlay (Part 7)
-#  Reuses the existing full-screen LoadoutScreen verbatim (loadout / buy /
-#  armory / carrier-upgrade), hosted as a child CanvasLayer via the overlay
-#  manager. The screen reads GameManager state and routes every write through
-#  submit_command (command_sink); LAUNCH submits LOADOUT_COMMIT, which
-#  reconciles the LIVE sector's player TUnits to the edited deploy/reserve
-#  selection. Healing is NOT done here — base-docking already replenished
-#  wings (Part 6); the overlay is loadout/buy/armory/upgrade only.
-# ===========================================================================
-const LoadoutScreenScene = preload("res://scenes/LoadoutScreen.tscn")
-const DebriefScreenScene = preload("res://scenes/DebriefScreen.tscn")
 
 func open_loadout_overlay() -> void:
-	var panel := LoadoutScreenScene.instantiate()
-	panel.command_sink = submit_command
-	panel.closed.connect(_on_loadout_closed)
-	open_overlay(OverlayKind.SHOP, panel)
+	_overlays.open_loadout_overlay()
 
 
-# closed(launched): LAUNCH commits the loadout (LOADOUT_COMMIT reconciles live
-# wings to match), BACK cancels (no reconcile). Either way the overlay tears down.
-func _on_loadout_closed(launched: bool) -> void:
-	if launched:
-		submit_command(CommandDataScript.loadout_commit())
-	close_overlay()
-	queue_redraw()
-
-
-# LOADOUT_COMMIT handler. Reconcile commander `pid`'s live wing TUnits to its
-# persistent loadout (deployed_wing_indices / reserve_wing_indices on its
-# commander target — GameManager for the local commander, else its PlayerState)
-# after it edited the loadout / bought wings in the overlay. Robust to: wings already
-# airborne (leave them), wings just bought (spawn their craft), and the carrier
-# being mid-sector. Counts only ever grow (carrier upgrade adds bays) so no
-# unit is stranded.
-#
-#   DEPLOY  — ensure craft exist (spawn airborne if freshly bought), and launch
-#             any that are docked + ready.
-#   RESERVE — ensure craft exist (spawn docked if freshly bought) and dock them.
-#   STANDBY — (index in neither list) if live craft exist, dock them; never
-#             spawn. STANDBY == docked + not auto-scrambled — same on-map state
-#             as RESERVE, distinguished only by exclusion from the deploy set.
-func _reconcile_wings_to_loadout(pid: int) -> void:
-	var target: Object = CampaignCmds.commander(pid)
-	var carrier: TUnit = _commander_carrier(pid)
-	if target == null or carrier == null:
-		return
-	var roster: Array  = target.wings
-	var deploy: Array  = target.deployed_wing_indices
-	var reserve: Array = target.reserve_wing_indices
-	# Roster index -> live wing_idx: in a networked match each player's wings
-	# are offset so two players' indices don't collide (Agent #5). Both are 0 in
-	# single-player. The side is the carrier's own — never _local_team, which is
-	# view-only and would desync a remote commander's reconcile.
-	var w_off: int = _peer_wing_offset(pid)
-	var team: int = carrier.team
-
-	for i in roster.size():
-		var wdata: WingData = roster[i]
-		if not wdata.is_operational():
-			continue
-		var in_deploy: bool  = deploy.has(i)
-		var in_reserve: bool = reserve.has(i)
-		var live: Array = _wing_craft(i + w_off, team)
-
-		if live.is_empty():
-			# No live TUnits yet — freshly bought (or never spawned) wing.
-			# STANDBY wings are not spawned. DEPLOY spawns airborne, RESERVE
-			# spawns docked.
-			if not in_deploy and not in_reserve:
-				continue
-			_spawn_wing_craft_for_loadout(i, wdata, not in_deploy, carrier)
-			continue
-
-		# Wing already has live craft on the map.
-		if in_deploy:
-			# Launch any docked + ready craft; leave airborne craft alone.
-			var leader: TUnit = _wing_leader(i + w_off, team)
-			if leader != null and leader.docked \
-					and _wing_all_ready_to_launch(i + w_off, team):
-				_launch_wing(leader)
-		else:
-			# RESERVE or STANDBY — dock every airborne craft so it sits in the
-			# bay. Dead craft are skipped by _wing_craft (hull > 0 filter).
-			for c: TUnit in live:
-				if not c.docked:
-					_dock_wing_craft_for_loadout(c)
-
-
-# Commander `pid`'s carrier on this map, or null. Resolved through _carrier_ids
-# (never _carrier_id, which in a bot-only instance anchors on a bot's carrier).
-func _commander_carrier(pid: int) -> TUnit:
-	return _carrier_of(pid)
-
-
-# Mint the TUnits for a wing that has no live craft yet (freshly bought in the
-# overlay). Mirrors the per-craft mint loop in _spawn_wings. `start_docked`
-# spawns the flight in the bay (RESERVE / STANDBY); otherwise airborne (DEPLOY).
-# Side and owner come from `carrier`.
-func _spawn_wing_craft_for_loadout(wing_idx: int, wdata: WingData,
-		start_docked: bool, carrier: TUnit) -> void:
-	var type_key: String = WingData.WingType.keys()[wdata.wing_type]
-	var stats: Array = _wing_stats(type_key, wdata.faction)
-	wdata.mission_iron_gut_used = false
-	var craft_n: int = maxi(1, wdata.craft_count)
-	for ci in craft_n:
-		var u := _spawn_player_craft(wdata, wing_idx, type_key, stats, ci,
-			0, 1, carrier, start_docked)
-		_units[u.id] = u
-		_register_wing_craft(u)
-
-
-# Park a single airborne craft back in the bay — mirror the RTB dock landing so
-# the craft becomes immediately relaunchable (no rearm penalty: the loadout edit
-# is a between-engagement refit, not a combat RTB). Hull/ordnance already topped
-# at base; just reset combat/momentum state.
-func _dock_wing_craft_for_loadout(c: TUnit) -> void:
-	c.docked = true
-	c.dock_timer = 0.0
-	c.repair_rate = 0.0
-	c.velocity = Vector2.ZERO
-	c.order = WingOrder.ESCORT
-	c.strike_target_id = -1
-
-
-# DRYDOCK — open the hull-repair overlay. CONFIRM raises the hull and advances
-# the war; CANCEL / Esc just closes.
-func _open_drydock_overlay() -> void:
-	var panel := DrydockOverlayScene.new()
-	panel.confirmed.connect(_on_drydock_confirmed)
-	panel.dismissed.connect(close_overlay)
-	open_overlay(OverlayKind.DRYDOCK, panel)
-
-
-func _on_drydock_confirmed(target_hull: float) -> void:
-	close_overlay()
-	submit_command(CommandDataScript.drydock_repair(target_hull))
-	queue_redraw()
-
-
-# DRYDOCK_REPAIR handler. Repair commander `pid`'s carrier to target_hull and
-# advance the war in proportion to the hull restored (decision #7 — drydock is
-# the ONLY carrier repair path, and it costs war time — a shared resource, which
-# is why this is a command). Surfaces a "+N TICKS — DRYDOCK" note for the local
-# commander; sector-flip chips fire automatically off the war_advanced
-# subscription (Part 10). Saves after commit (advance_war does not save on its
-# own).
-func _commit_drydock(pid: int, target_hull: float) -> void:
-	var target: Object = CampaignCmds.commander(pid)
-	if target == null:
-		return
-	target_hull = minf(target_hull, 1.0)
-	var before: float = float(target.carrier_hull_pct)
-	if target_hull <= before + 0.0001:
-		return
-	var ticks: int = WarStateManager.ticks_for_repair(before, target_hull)
-	target.carrier_hull_pct = target_hull
-	CampaignCmds.sync_local(target)
-	var carrier: TUnit = _commander_carrier(pid)
-	if carrier != null:
-		carrier.hull = target_hull
-	WarStateManager.advance_war(ticks, "drydock")
-	# Local feedback and the autosave only — every client applies every peer's
-	# repair. (SaveManager itself writes nothing in a networked match.)
-	if pid != GameManager.local_peer_id:
-		return
-	SaveManager.save_game()
-	_notif("HULL REPAIRED %.0f%% — WAR +%d TICK%s" % [
-		target_hull * 100.0, ticks, ("" if ticks == 1 else "S")], 3.5)
-	if SoundManager:
-		SoundManager.success()
-
-
-# ===========================================================================
-#  Jump FX (Part 10) — world-anchored hyperspace burst
-#  Reuses JumpTransition's radial-streak idea as a lightweight TTL transient.
-# ===========================================================================
-
-# Spawn a jump FX burst at a world position. kind="departure" (carrier leaving)
-# or "arrival" (carrier dropping in). Plays the shared jump tone.
-func spawn_jump_fx(world_pos: Vector2, kind: String) -> void:
-	_jump_fx.append({
-		"pos": world_pos,
-		"ttl": JUMP_FX_LIFE,
-		"life": JUMP_FX_LIFE,
-		"kind": kind,
-	})
-	if SoundManager:
-		SoundManager.jump_tone()
-
-
-# Radial streak burst + expanding ring, world-anchored and scaled by cam_zoom.
-# Mirrors the JumpTransition streak field (rays from a small central radius);
-# arrival converges inward, departure flies outward. Drawn from _draw_world.
-func _draw_jump_fx() -> void:
-	for fx in _jump_fx:
-		var sp := w2s(fx["pos"] as Vector2)
-		if not _on_screen(sp, 220.0):
-			continue
-		var t: float = clampf(float(fx["ttl"]) / float(fx["life"]), 0.0, 1.0)  # 1→0
-		var prog := 1.0 - t                                                    # 0→1
-		var kind := String(fx["kind"])
-		var col := C_ACCENT
-		var z := cam_zoom
-		# The jump_flash sprite under the streaks: a burst that blooms and fades.
-		FxVisuals.draw_jump_flash(self, sp,
-			maxf(36.0, 300.0 * z) * (0.55 + 0.6 * prog), t * t)
-		# Radial streaks — 24 rays. Departure: streaks fly outward as prog rises.
-		# Arrival: streaks rush inward (start far, converge on the point).
-		var rays := 24
-		var swirl := prog * 0.6
-		for i in rays:
-			var ang: float = (float(i) / float(rays)) * TAU + swirl
-			var dir := Vector2(cos(ang), sin(ang))
-			var inner_r: float
-			var outer_r: float
-			if kind == "arrival":
-				# Rush in: outer edge collapses toward the centre.
-				inner_r = (60.0 + (1.0 - prog) * 520.0) * z
-				outer_r = inner_r + (140.0 * t + 30.0) * z
-			else:
-				# Fly out: streaks extend away from the centre.
-				inner_r = (40.0 + prog * 420.0) * z
-				outer_r = inner_r + (160.0 * t + 30.0) * z
-			var a: float = t * (0.16 + float(i % 4) * 0.12)
-			var p1 := sp + dir * inner_r
-			var p2 := sp + dir * outer_r
-			draw_line(p1, p2, Color(col.r, col.g, col.b, a), maxf(0.8, 1.4 * z * 6.0))
-		# Expanding ring — bright early, fades out.
-		var ring_r: float = (24.0 + prog * 220.0) * z
-		draw_arc(sp, ring_r, 0.0, TAU, 40,
-			Color(col.r, col.g, col.b, 0.55 * t), maxf(0.8, 1.2))
-		# White core flash, strongest at spawn.
-		draw_circle(sp, maxf(2.0, 14.0 * z) * (0.4 + t * 0.6),
-			Color(1, 1, 1, 0.5 * t))
-
-
-# ===========================================================================
-#  War-tick feedback (Part 10)
-#  Buffer sector control flips during a tick; flush a chip stack when the war
-#  advances. Chips decay on the standard TTL path and stack below the top bar.
-# ===========================================================================
-
-func _on_sector_control_changed(sector_idx: int, new_control: int) -> void:
-	if _hidden:
-		return
-	# Mid-fight flip of the OCCUPIED sector during an active mission (e.g.
-	# SWEEP / INTERCEPT streaming capital kills soften the sector) — surface it
-	# immediately with a (COMBAT) chip instead of buffering for the next
-	# war-advance, so the player reads why the sector changed underfoot.
-	# (Flip-suppressed missions never reach here on the occupied sector — their
-	# flip is deferred to resolution.)
-	if sector_idx == _current_sector_idx and _mission_state == "active":
-		var name := "SECTOR"
-		if sector_idx >= 0 and sector_idx < WarStateManager.sectors.size():
-			name = String(WarStateManager.sectors[sector_idx].sector_name).to_upper()
-		_push_wartick_chip("%s -> %s (COMBAT)" % [name, _control_label(new_control)],
-			_control_color(new_control))
-		return
-	_wartick_pending_flips.append({"idx": sector_idx, "control": new_control})
-
-
-func _on_war_advanced(count: int, reason: String) -> void:
-	if _hidden:
-		return
-	var col := C_WARN
-	var reason_lbl: String = reason.to_upper() if reason != "" else "WAR"
-	_push_wartick_chip("WAR ADVANCED (%s)" % reason_lbl, col)
-
-	# Up to WARTICK_FLIP_CHIPS explicit per-sector flip chips, then "+N more".
-	var flips := _wartick_pending_flips
-	var shown: int = mini(flips.size(), WARTICK_FLIP_CHIPS)
-	for i in shown:
-		var f: Dictionary = flips[i]
-		var idx: int = int(f["idx"])
-		var name := "SECTOR"
-		if idx >= 0 and idx < WarStateManager.sectors.size():
-			name = String(WarStateManager.sectors[idx].sector_name).to_upper()
-		var ctrl_lbl := _control_label(int(f["control"]))
-		var ctrl_col := _control_color(int(f["control"]))
-		_push_wartick_chip("%s -> %s" % [name, ctrl_lbl], ctrl_col)
-	if flips.size() > shown:
-		_push_wartick_chip("+%d MORE SECTOR CHANGES" % (flips.size() - shown), C_DIM)
-	_wartick_pending_flips.clear()
-	if SoundManager:
-		SoundManager.wave_alarm()
-	queue_redraw()
-
-
-func _push_wartick_chip(msg: String, col: Color) -> void:
-	_wartick_chips.append({
-		"msg": msg,
-		"ttl": WARTICK_CHIP_LIFE,
-		"life": WARTICK_CHIP_LIFE,
-		"col": col,
-	})
-	# Cap the buffer so a flood doesn't accumulate; keep the most recent.
-	while _wartick_chips.size() > WARTICK_CHIP_MAX_VISIBLE:
-		_wartick_chips.remove_at(0)
-
-
-func _control_label(control: int) -> String:
-	match control:
-		SectorData.SectorControl.FRIENDLY:  return "FRIENDLY"
-		SectorData.SectorControl.CONTESTED: return "CONTESTED"
-		SectorData.SectorControl.ENEMY:     return "ENEMY"
-	return "UNKNOWN"
-
-
-func _control_color(control: int) -> Color:
-	match control:
-		SectorData.SectorControl.FRIENDLY:  return C_FRIENDLY
-		SectorData.SectorControl.ENEMY:     return C_ENEMY
-	return C_WARN
-
-
-# War-tick chip stack — drawn below the top bar (and below the existing
-# notification chips). Reuses the §11 chip chrome (slab + left stripe + text).
-func _draw_wartick_chips(font: Font) -> void:
-	if _wartick_chips.is_empty():
-		return
-	var y := 102.0   # below the general-notification chip band (76..98)
-	# Visible cap: show the most-recent WARTICK_CHIP_VISIBLE chips, then roll the
-	# remainder into a single "+N MORE" chip so the stack can't run off-screen.
-	var total: int = _wartick_chips.size()
-	var visible: int = mini(total, WARTICK_CHIP_VISIBLE)
-	var start: int = total - visible
-	for ci in range(start, total):
-		var chip: Dictionary = _wartick_chips[ci]
-		var a: float = clampf(float(chip["ttl"]) / float(chip["life"]), 0.0, 1.0)
-		var col: Color = chip["col"]
-		var msg: String = chip["msg"]
-		_draw_chip(font, Vector2(640.0, y), msg, col, a, 12)
-		y += 24.0
-	if total > visible:
-		var more := "+%d MORE" % (total - visible)
-		_draw_chip(font, Vector2(640.0, y), more, C_DIM, 1.0, 11)
-
-
-# Shared chip primitive — slab + 3px left accent stripe + centred label.
-# `center_x` is the chip's horizontal centre; `y` its top.
-func _draw_chip(font: Font, top_center: Vector2, msg: String, col: Color,
-		a: float, size: int) -> void:
-	var sz := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, size)
-	var w := sz.x + 30.0
-	var x := top_center.x - w * 0.5
-	var y := top_center.y
-	draw_rect(Rect2(x, y, w, 20), Color(0.039, 0.086, 0.125, 0.88 * a))
-	draw_rect(Rect2(x, y, w, 20), Color(col.r, col.g, col.b, a), false, 1.0)
-	draw_rect(Rect2(x, y, 3.0, 20), Color(col.r, col.g, col.b, a))
-	draw_string(font, Vector2(x + 16, y + 14), msg,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(col.r, col.g, col.b, a))
-
-
-# ---------------------------------------------------------------------------
 # Wing-as-flight helpers — small-craft wings spawn as N craft per WingData
-# ---------------------------------------------------------------------------
-# Moved to scripts/ui/tactical/WingFlights.gd. Kept here: state declarations
-# and forwarders for callers outside the helper (tests, other scripts).
 # _formation_offset, _wing_craft, _wing_leader, _resolve_to_leader,
 # _is_capital and _compute_is_capital stay here: combat and movement call them
 # per craft per tick, and a forwarder would double the call cost.
 
-
 func _formation_offset(craft_idx: int) -> Vector2:
-	if craft_idx < 0 or craft_idx >= _FORMATION_V.size():
+	if craft_idx < 0 or craft_idx >= Balance._FORMATION_V.size():
 		return Vector2.ZERO
-	return _FORMATION_V[craft_idx]
-
-
-func _register_wing_craft(u: TUnit) -> void:
-	_wing_flights._register_wing_craft(u)
+	return Balance._FORMATION_V[craft_idx]
 
 
 # Live craft of a wing on the given team. For player wings pass team=0 +
@@ -5379,16 +1421,8 @@ func _resolve_to_leader(u: TUnit) -> TUnit:
 	return lead if lead != null else u
 
 
-func _wing_mean_hull(wing_idx: int, team: int) -> float:
-	return _wing_flights._wing_mean_hull(wing_idx, team)
-
-
 func _wing_max_dock_timer(wing_idx: int, team: int) -> float:
 	return _wing_flights._wing_max_dock_timer(wing_idx, team)
-
-
-func _wing_max_dock_total(wing_idx: int, team: int) -> float:
-	return _wing_flights._wing_max_dock_total(wing_idx, team)
 
 
 func _wing_all_ready_to_launch(wing_idx: int, team: int) -> bool:
@@ -5421,140 +1455,20 @@ func _compute_is_capital(u: TUnit) -> bool:
 	return false
 
 
-# ---------------------------------------------------------------------------
-# Mission spawn layouts (intercept, sweep, defend, recon, battle, relieve,
-# escort, logistic strike)
-# ---------------------------------------------------------------------------
-# Moved to scripts/ui/tactical/TacticalMissionSpawns.gd. Kept here: state declarations
-# and forwarders for callers outside the helper (tests, other scripts).
-
-
-func _intercept_frigate_escape(unit: TUnit) -> void:
-	_mission_spawns._intercept_frigate_escape(unit)
-
-# SWEEP ambush acquisition floor — the in-cloud destroyer springs when a
-# friendly closes within this range (or its own detect_range, whichever is
-# larger). Wider than knife distance so the trap reads on the 8x map.
-const SWEEP_AMBUSH_ACQUIRE := 600.0
-
-
-func _wake_co_nebula_ambushers(trigger: TUnit, target_id: int) -> void:
-	_mission_spawns._wake_co_nebula_ambushers(trigger, target_id)
-
-# BATTLE archetype values (mirror MissionGenerator._try_battle classification):
-#   BATTLE_MIXED_SCRAP (0) — fallback layout, mid-arena clash
-#   BATTLE_CARRIER_DUEL (1) — both sides field a full carrier; long-range stage
-#       so each carrier can launch its hangar before the lines meet. Primary
-#       target is forced to the enemy carrier.
-#   BATTLE_CRUISER_LINE (2) — no carriers, both sides ≥ 2 cruisers. Capitals
-#       stack abreast (perpendicular to engagement axis) with frigates pushed
-#       forward 400 px as outriders. Mid-range opening.
-const BATTLE_MIXED_SCRAP := 0
-const BATTLE_CARRIER_DUEL := 1
-const BATTLE_CRUISER_LINE := 2
-
-
-# Per-side ship cap on populated sector maps (BATTLE missions and ambient
-# sector garrisons alike). Sector fleets can climb past 40 in a long campaign;
-# spawning all of them turns a 30-fps tactical scene into a slideshow and drowns
-# the player's intent. Cap each side at 40 ships, preserving capitals first
-# (heaviest → lightest) and trimming the frigate swarm to fit. Win/loss
-# conditions still key off the capital roster, so the strategic layer's
-# bookkeeping is unaffected.
-const SECTOR_FLEET_CAP := 40
-
-
-# ---------------------------------------------------------------------------
-# Wave / encounter helpers
-# ---------------------------------------------------------------------------
-
+# Sector navigation and logistics
 
 func _clamp_world(p: Vector2) -> Vector2:
 	return p.clamp(Vector2(285, 285), Vector2(WORLD_W - 285, WORLD_H - 285))
 
 
-func _spawn_next_wave() -> void:
-	_missions._spawn_next_wave()
+# Base services and supply runs
+
+func _can_call_resupply(pid: int = GameManager.local_peer_id) -> bool:
+	return _logistics._can_call_resupply(pid)
 
 
-func _maybe_stealth_encounter() -> void:
-	_missions._maybe_stealth_encounter()
-
-
-# ---------------------------------------------------------------------------
-# Mission query helpers
-# ---------------------------------------------------------------------------
-
-
-# Friendly-base anchor for the current sector (Part 6). When the current sector
-# has_friendly_base(), place a dockable base near the friendly map edge.
-# Cleared (ZERO) on non-friendly sectors so _carrier_at_friendly_base() reads
-# false. Called from _spawn_sector_contents on every sector load.
-func _spawn_friendly_base() -> void:
-	_base_pos = Vector2.ZERO
-	_docked_at_base.clear()
-	if _current_sector_idx < 0 or _current_sector_idx >= WarStateManager.sectors.size():
-		return
-	var sec: SectorData = WarStateManager.sectors[_current_sector_idx]
-	if not sec.has_friendly_base():
-		return
-	# Near the friendly map edge, in from the carrier arrival lane.
-	_base_pos = Vector2(900.0, WORLD_H * 0.5)
-
-
-# True when the LOCAL commander's own carrier is parked within DOCK_RADIUS of
-# the friendly base. Gate for the SHOP / DRYDOCK context buttons + the free
-# wing-replenish dock, all of which act on the local commander's flat state.
-# Resolved through _carrier_of, not _carrier_id: in a bot-only instance
-# _carrier_id anchors on a bot's carrier, whose docking must not replenish the
-# local roster (§11.9 hazard 3).
-func _carrier_at_friendly_base() -> bool:
-	return _commander_at_friendly_base(GameManager.local_peer_id)
-
-
-# True when commander `pid`'s own carrier is parked within DOCK_RADIUS of the
-# friendly base. The sim-side form of the gate: the dock replenish and the
-# base-service commands (§11.9 hazard 7) evaluate it for the commander that
-# issued them, so it reads only synchronized state. The base belongs to the
-# friendly side (SectorData.has_friendly_base), so an enemy-side commander
-# never docks at it.
 func _commander_at_friendly_base(pid: int) -> bool:
-	if _base_pos == Vector2.ZERO:
-		return false
-	if CampaignCmds.side_of(pid) != 0:
-		return false
-	var c: TUnit = _carrier_of(pid)
-	if c == null or c.hull <= 0.0:
-		return false
-	return c.position.distance_to(_base_pos) <= DOCK_RADIUS
-
-
-# Free base-dock wing replenish for commander `pid` (its own roster — the flat
-# GameManager fields for the local commander, its PlayerState for anyone else).
-# Replacement pilots draw from a SimRandom key over synchronized state (match /
-# campaign seed, sim tick, commander), so every lockstep client mints the same
-# pilot. The notification is local feedback for the local commander only.
-func _replenish_commander_at_base(pid: int) -> void:
-	var target: Object = CampaignCmds.commander(pid)
-	if target == null:
-		return
-	var key: int = SimRand.mix([_SALT_BASE_DOCK, NetManager.match_seed,
-		WarStateManager.campaign_seed, _current_sector_idx, _sim_tick, pid])
-	GameManager.replenish_roster_at_base(target.wings, key)
-	CampaignCmds.sync_local(target)
-	if pid == GameManager.local_peer_id:
-		_notif("WINGS REPLENISHED — DOCK AT DRYDOCK TO REPAIR HULL", 3.0)
-
-
-# Base-service commands (shop, loadout, armory, upgrade, drydock) re-check, on
-# the tick they execute, that the issuing commander's carrier is docked at the
-# friendly base (§11.9 hazard 7). The UI gate is client-local and a command
-# lands a few ticks after the click, so in a networked match the sim decides.
-# Single-player keeps the UI gate alone (the command applies on the click).
-func _base_service_allowed(pid: int) -> bool:
-	if not _mp_active():
-		return true
-	return _commander_at_friendly_base(pid)
+	return _logistics._commander_at_friendly_base(pid)
 
 
 # Travel/navigation gate (Part 8). Jumping between sectors is allowed while a
@@ -5578,7 +1492,7 @@ func _carrier_on_travel_jp() -> int:
 		return -1
 	for jp in _travel_jps:
 		var jp_pos: Vector2 = jp["pos"]
-		if c.position.distance_to(jp_pos) <= TRAVEL_JP_RADIUS:
+		if c.position.distance_to(jp_pos) <= Balance.TRAVEL_JP_RADIUS:
 			return int(jp["neighbor_idx"])
 	return -1
 
@@ -5587,14 +1501,14 @@ func _carrier_on_travel_jp() -> int:
 # enemy red. Used to colour travel jump-point blips by destination.
 func _sector_control_color(idx: int) -> Color:
 	if idx < 0 or idx >= WarStateManager.sectors.size():
-		return C_DIM
+		return Style.C_DIM
 	match WarStateManager.sectors[idx].control:
 		SectorData.SectorControl.FRIENDLY:
-			return C_FRIENDLY
+			return Style.C_FRIENDLY
 		SectorData.SectorControl.CONTESTED:
-			return C_WARN
+			return Style.C_WARN
 		_:
-			return C_ENEMY
+			return Style.C_ENEMY
 
 
 # Display name for a sector index (fallback when out of range).
@@ -5602,19 +1516,3 @@ func _sector_name_for(idx: int) -> String:
 	if idx < 0 or idx >= WarStateManager.sectors.size():
 		return "???"
 	return WarStateManager.sectors[idx].sector_name
-
-
-func _depots_lost() -> int:
-	return _missions._depots_lost()
-
-
-func _notif(msg: String, ttl: float) -> void:
-	if _hidden:
-		return
-	_notif_msg = msg
-	_notif_ttl = ttl
-	if msg.begins_with("WAVE") or msg.begins_with("UNIDENTIFIED"):
-		SoundManager.wave_alarm()
-	elif msg.begins_with("SCAN COMPLETE"):
-		SoundManager.scan_complete()
-

@@ -90,7 +90,7 @@ Carrier-class hulls (`carrier`, `support_carrier`) ship into a mission with a fi
 | Carrier         | 6    | 2 / 1 / 1                | 6 |
 | Support Carrier | 4    | 2 / 1 / 0                | 4 |
 
-Roster lives in `ENEMY_HANGAR_COMPOSITION` (`TacticalView.gd`); populated in `_spawn_enemy_hangar(parent)` whenever `_new_enemy()` mints a carrier-class hull.
+Roster lives in `ENEMY_HANGAR_COMPOSITION` (`TacticalBalance.gd`); populated in `_spawn_enemy_hangar(parent)` whenever `_new_enemy()` mints a carrier-class hull.
 
 **Launch cadence** — `_tick_enemy_hangar(parent, delta)` runs each frame from `_move_enemy`. Once any team-0 unit is within `ENEMY_LAUNCH_TRIGGER_RANGE = 1500 px` of the parent, the parent launches one ready wing every `ENEMY_LAUNCH_INTERVAL = 3.0 s`. Wings start docked with a `0.4 s × slot_index` stagger so the first wave drips out instead of arriving in one burst.
 

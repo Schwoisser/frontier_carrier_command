@@ -62,7 +62,7 @@ Capital wings (`FRIGATE` / `DESTROYER` / `CRUISER`) get a **captain** — manage
 - **Veteran Crew** (rank 4) — first hit each mission deals 0 damage. Rank-4 lifesaver. (Distinct from the pilot **Veteran** perk, which gives +15% cannon hit chance — different name pool.)
 - **Steady Hand** (rank 5) — +20% range on all weapons.
 
-Applied at spawn in `_apply_capital_perks(u, wd)` (TacticalView.gd). Mirrors `_apply_wing_perks` plumbing — flags or stat tweaks baked onto the TUnit so combat hooks don't re-read GameManager every frame.
+Applied at spawn in `_apply_capital_perks(u, wd)` (TacticalFactions.gd). Mirrors `_apply_wing_perks` plumbing — flags or stat tweaks baked onto the TUnit so combat hooks don't re-read GameManager every frame.
 
 ## Capital Armory
 
@@ -80,4 +80,4 @@ Per-airframe slot mapping in `WING_SLOT_CLASS`:
 - `DESTROYER` — 2× CAP_CANNON_MEDIUM + 2× CAP_CANNON_LIGHT + 4× CAP_TORPEDO_LR
 - `CRUISER`   — 3× CAP_CANNON_HEAVY + 2× CAP_CANNON_MEDIUM + 2× CAP_MISSILE
 
-Variants are applied in `_apply_weapon_variants` (TacticalView.gd) — the existing path keys off `unit_type` and walks `WING_SLOT_CLASS`, so capitals plug in without new code. Frame mods (`MOD_DEFS`) are also slottable on capitals via the same shared path.
+Variants are applied in `_apply_weapon_variants` (TacticalFactions.gd) — the existing path keys off `unit_type` and walks `WING_SLOT_CLASS`, so capitals plug in without new code. Frame mods (`MOD_DEFS`) are also slottable on capitals via the same shared path.

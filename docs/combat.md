@@ -20,7 +20,7 @@ Every shot resolves in two phases: a **hit-chance gate** (defense as evasion) an
                        CANNON_HIT_MIN, CANNON_HIT_MAX)
     ```
 
-    Constants in `TacticalView.gd`: `CANNON_HIT_BASE = 0.75`, `EVASION_SCALE = 0.6`, `CANNON_HIT_MIN = 0.10`, `CANNON_HIT_MAX = 0.99`. The VETERAN pilot perk adds `cannon_hit_bonus = 0.15` on top. A miss draws an overshoot tracer and stops; no damage roll happens.
+    `TacticalBalance.gd` defines `CANNON_HIT_BASE = 0.75`, `EVASION_SCALE = 0.6`, `CANNON_HIT_MIN = 0.10`, `CANNON_HIT_MAX = 0.99`. The VETERAN pilot perk adds `cannon_hit_bonus = 0.15` on top. A miss draws an overshoot tracer and stops; no damage roll happens.
 
 - **Missiles / torpedoes** (`_advance_projectiles`): a guided projectile reaches its target's hit radius (constant 14 px for missiles; size-scaled for torpedoes via `_torpedo_hit_radius`), then rolls evasion:
 
@@ -116,7 +116,7 @@ Every spawned unit (wing, capital, station, enemy) populates its `weapons: Array
 
 `WING_SLOT_CLASS` (`Weapons.gd`) declares which class each hardpoint accepts, in the same order as `WEAPONS_TABLE`. Each class has 1 stock variant (cost 0, all multipliers 1.0) plus 2 paid variants in `WEAPON_VARIANTS`. Variants overlay multiplicative tweaks: `range_mul`, `cd_mul`, `damage_mul`, optional `bias_capital_mul` / `bias_fighter_mul`. Stock variants are free; non-stock variants unlock once globally per `(slot_class, variant_id)` into `GameManager.owned_variants`, then equip freely.
 
-Variants are applied at spawn in `_apply_weapon_variants` (player wings only — enemies always fly stock). The same function stamps `variant_id` and `slot_class` onto each hardpoint dict so the render layer can give each variant a distinct in-flight tell (warm/long/rapid roles, cannon class width). Visual mapping lives entirely in `TacticalView.gd` — see `rendering.md` § Weapon FX.
+Variants are applied at spawn in `_apply_weapon_variants` (player wings only — enemies always fly stock). The same function stamps `variant_id` and `slot_class` onto each hardpoint dict so the render layer can give each variant a distinct in-flight tell (warm/long/rapid roles, cannon class width). See `TacticalStyle.gd` for the visual mapping and `rendering.md` § Weapon FX for examples.
 
 | Class | Used by | Tier role |
 |---|---|---|
@@ -160,7 +160,7 @@ All constants live at the top of `Weapons.gd`.
 
 All units carry momentum. Each `TUnit` has `velocity: Vector2`, `accel: float` (units/s²), and `turn_rate: float` (rad/s). `_steer_toward(unit, dest, delta)` rotates `facing` toward the destination at most `turn_rate * delta`, ramps `velocity` toward `Vector2.RIGHT.rotated(facing) * speed` at `accel * delta`, then integrates `position`. Every facing change goes through `_rotate_toward` — there is no instant-snap path.
 
-Per-class `accel` and `turn_rate` are read from `WING_STATS` and `ENEMY_STATS` (`TacticalView.gd`). Wings turn fast (2.0–4.2 rad/s; Bomber slowest, Stealth Fighter fastest); capitals are sluggish (Frigate 0.90, Destroyer 0.55, Cruiser 0.35; enemy carrier 0.15). Stations and idle escort targets have `speed = accel = 0` and don't move.
+Per-class `accel` and `turn_rate` are read from `WING_STATS` and `ENEMY_STATS` (`TacticalBalance.gd`). Wings turn fast (2.0–4.2 rad/s; Bomber slowest, Stealth Fighter fastest); capitals are sluggish (Frigate 0.90, Destroyer 0.55, Cruiser 0.35; enemy carrier 0.15). Stations and idle escort targets have `speed = accel = 0` and don't move.
 
 `_apply_hazard_pushback(delta)` runs once per frame after movement and applies asteroid-field repulsion to capitals (small craft fly through unimpeded). Push is capped at `speed * 2.4 * delta` so it never dwarfs intended motion.
 

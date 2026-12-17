@@ -2,13 +2,34 @@
 
 Control surfaces, HUD layout, panels, and audio for the in-mission tactical view (`TacticalView.gd`). Mechanics that *generate* UI state (wing orders, hangar dock cycle, fog rules) live in `wings-overview.md`, `wing-abilities.md`, and `combat.md`.
 
+[TacticalView.gd](../scripts/ui/TacticalView.gd) owns each sector’s shared state and runs the simulation in `_sim_step()`. Its [tactical helpers](../scripts/ui/tactical/) divide the work by responsibility.
+
+| To trace | Start in |
+|---|---|
+| Input, overlay signals and command scheduling | `TacticalInput.gd`, `TacticalOverlays.gd`, then `TacticalView.submit_command()` |
+| Selection, pointer gestures and HUD hit regions | `TacticalUiState.gd` |
+| Command ownership, orders and in-system jumps | `TacticalCommands.gd` |
+| Unit state, stance triggers and ability timers | `TacticalUnit.gd` and `TacticalAbilities.gd` |
+| Ship stats, weapon tuning and mission timers | `TacticalBalance.gd` |
+| Wing behavior, engagement and carrier launches | `TacticalCombat.gd` |
+| Firing order, candidate selection and arcs | `TacticalWeapons.gd` and `TacticalTargeting.gd` |
+| Projectile flight, impact rolls and losses | `TacticalProjectiles.gd` and `TacticalDamage.gd` |
+| Fog of war, contact memory and nearby units | `TacticalSensors.gd` |
+| Base docking, loadout changes, resupply and repairs | `TacticalLogistics.gd` |
+| Objective timers, recon nodes and mission outcomes | `TacticalMissions.gd` and `MissionResolver.gd` |
+| Palette, visual effects and notifications | `TacticalStyle.gd`, `TacticalEffects.gd` and `TacticalFeedback.gd` |
+| F3 timing overlay and F11 performance report | `TacticalProfiler.gd` |
+| Multiplayer desync checks | `TacticalStateHash.gd` |
+
+Each sector has its own UI state, effects and notifications. Scout pings affect detection, so the simulation expires them before the visibility update. The lockstep hash takes the tick, units, projectile counter and projectiles as inputs.
+
 ## Pause
 
 - **Space** toggles pause (`_paused` bool in `TacticalView`).
 - While paused: all simulation stops — movement, combat, timers, dock/repair, hazard pushback.
 - Camera pan and zoom remain active while Space-paused (so you can survey the map).
 - Semi-transparent "— PAUSED —" overlay drawn centre-screen with a "SPACE to resume" hint.
-- **Overlays also pause the sim.** Opening any overlay (see § Overlays) force-sets `_paused = true` (saving the prior pause state, restored on close) and dims the world + HUD behind a scrim (`C_BG` at 0.82 alpha, drawn last in `_draw`). This is distinct from Space-pause: while an overlay owns the screen, camera pan/zoom are *also* frozen and all world input is captured. **Esc** closes the open overlay (Space-pause behaviour is unchanged).
+- In single-player, overlays pause the simulation and restore its previous pause state on close. Networked matches keep running while a player has an overlay open.
 
 ## World
 
@@ -71,8 +92,7 @@ The PRIMARY target tag (mission type → target name + inline hull bar) is shown
 
 The carrier's tactical redeploy, and the **replacement for the removed movement
 time-acceleration control** (which could not survive lockstep — every client has
-to advance the sim at the same rate). Constants and state live in
-`TacticalView.gd`; the full design rationale is `specs/multiplayer-plan.md` §4.
+to advance the sim at the same rate). The jump constants live in `TacticalBalance.gd`. Each carrier stores its channel and cooldown in `TacticalUnit.gd`, and `TacticalCommands.gd` advances both before movement. See `specs/multiplayer-plan.md` §4 for the design rationale.
 
 | | |
 |---|---|
@@ -97,13 +117,9 @@ also sees the reach envelope and a preview marker at the clamped destination.
 
 ## Overlays
 
-The persistent-hub refactor folds the former standalone screens (strategic map, loadout/shop, drydock, debrief) into **in-tactical overlays**. `TacticalView` is the single persistent scene; overlays are hosted on a child `CanvasLayer` (layer 50, below Main's fade layer 100) by a small overlay manager:
+`TacticalView.open_overlay(kind, scene_or_node)` delegates to `TacticalOverlays.gd`. The manager accepts a packed scene, scene path or node. It closes the current overlay before mounting the next one on a child `CanvasLayer` at layer 50, below Main’s fade layer. Hidden sectors never display overlays.
 
-- `open_overlay(kind, scene_or_node)` — accepts a `PackedScene`, scene-path `String`, or an already-built `Node`. Closes any open overlay first (**one overlay at a time**), parents the hosted node under a fresh `CanvasLayer`, force-pauses the sim (saving the prior pause state), and plays `ui_click`.
-- `close_overlay()` — frees the hosted node + its `CanvasLayer` and restores the pre-overlay pause state.
-- `_overlay_active()` — true while `_overlay_kind != OverlayKind.NONE` (`enum OverlayKind { NONE, STRATEGIC, SHOP, DRYDOCK, DEBRIEF }`).
-
-While an overlay is open: the world + HUD are dimmed behind a scrim; the sim is paused; camera pan/zoom and all world selection/rosette input are suppressed (`_input` swallows everything except Esc); the periodic war tick is gated off. **Esc** closes the overlay (the DEBRIEF overlay routes Esc through `_on_debrief_dismissed` so the resolved mission is cleared, not just the panel torn down).
+While `_overlay_active()` is true, the screen dims and `TacticalInput` blocks world input, including camera controls. **Esc** calls `close_overlay()` to free the layer and its children. The debrief is display-only because the simulation has already resolved and cleared the mission.
 
 | Overlay | Host | Purpose |
 |---|---|---|
@@ -150,7 +166,7 @@ The panel also shows ability charge / cooldown state via the inspect tooltip whe
 
 Right-click on a friendly wing opens a 6-slice radial menu at the cursor (slice indices match `WingOrder` enum, labels arc clockwise from top: ESCORT / ATTACK / STRIKE / PATROL / RECALL / RECON). Drag onto a slice and release to issue. Esc cancels. Hotkeys 1–6 still bound and commit immediately, closing the rosette if open.
 
-Right-click on an enemy unit opens the inspect tooltip (no rosette). Right-click on empty space starts a camera pan (`_drag_active`). The rosette opens only on a friendly-wing right-click. Hit-test logic in `TacticalView.gd:1758-1791`.
+Right-click on an enemy unit opens the inspect tooltip (no rosette). Right-click on empty space starts a camera pan (`_drag_active`). The rosette opens only on a friendly-wing right-click. See `TacticalInput.handle_input()` for hit testing.
 
 ## Inspect Tooltip
 

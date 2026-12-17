@@ -6,6 +6,7 @@ extends RefCounted
 # forwarders on TacticalView; every function reads and writes view state
 # via `tv`. Sim path: keep RNG draws and iteration order unchanged.
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 const TUnit = TV.TUnit
 const SimRand = preload("res://scripts/net/SimRandom.gd")
@@ -39,7 +40,7 @@ func _check_team_elimination() -> void:
 	# verdict can't fire on the empty frame before _spawn_coop_ai_fleet runs.
 	var dead_0: bool = bool(present[0]) and not bool(alive[0])
 	var dead_1: bool = bool(present[1]) and not bool(alive[1])
-	if NetManager.is_coop() and tv._coop_ai_deployed and not tv._any_ai_capital_alive():
+	if NetManager.is_coop() and tv._coop_ai_deployed and not tv._factions._any_ai_capital_alive():
 		dead_1 = true
 	if not dead_0 and not dead_1:
 		return
@@ -72,7 +73,7 @@ func _check_battle_outcome() -> void:
 		tv._local_carrier_lost = true
 		tv._notif("YOUR CARRIER IS LOST — ALLIED FLEET FIGHTS ON", 6.0)
 	var alive := {0: false, 1: false}
-	for pid: int in tv._battle_owner_ids():
+	for pid: int in tv._spawner._battle_owner_ids():
 		var c: TUnit = units.get(int(tv._carrier_ids.get(pid, -1))) as TUnit
 		if c != null and c.hull > 0.0 and (c.team == 0 or c.team == 1):
 			alive[c.team] = true
@@ -105,13 +106,13 @@ func _battle_winning_team(alive0: bool, alive1: bool) -> int:
 func _end_mission(label: String, success: bool, local_won: bool = success) -> void:
 	# Mechanism B: capture flip-suppression while the mission is still "active",
 	# then settle the occupied sector's control once from the final rosters.
-	var was_flip_suppressed := tv._flip_suppressed_for_mission()
+	var was_flip_suppressed := tv._sector_lifecycle._flip_suppressed_for_mission()
 	tv._mission_state = "success" if success else "failure"
 	tv._end_label     = label
 	tv._end_local_won = local_won
 	tv._end_timer     = 2.8
 	if was_flip_suppressed:
-		tv._settle_occupied_flip()
+		tv._sector_lifecycle._settle_occupied_flip()
 	print("[Tactical] %s" % label)
 	if local_won:
 		SoundManager.success()
@@ -127,9 +128,9 @@ func _end_mission(label: String, success: bool, local_won: bool = success) -> vo
 func _tick_carrier_strike_jump_out(carrier: TUnit) -> void:
 	if not carrier.jump_out_threshold_triggered \
 			and carrier.hull > 0.0 \
-			and carrier.hull < TV.CARRIER_JUMP_THRESHOLD:
+			and carrier.hull < Balance.CARRIER_JUMP_THRESHOLD:
 		carrier.jump_out_threshold_triggered = true
-		carrier.jump_out_until = tv._mission_time + TV.CARRIER_JUMP_DURATION
+		carrier.jump_out_until = tv._mission_time + Balance.CARRIER_JUMP_DURATION
 		tv._notif("ENEMY CARRIER CHARGING JUMP DRIVE", 3.0)
 		SoundManager.wave_alarm()
 	# Freeze the countdown while the carrier is under sustained fire from in-range
@@ -138,7 +139,7 @@ func _tick_carrier_strike_jump_out(carrier: TUnit) -> void:
 	# player lets up. Reads as "it escapes only if you stop shooting it."
 	if carrier.jump_out_threshold_triggered \
 			and carrier.jump_out_until > 0.0 \
-			and (tv._mission_time - carrier.last_damaged_mission_time) < TV.CARRIER_JUMP_FIRE_GRACE:
+			and (tv._mission_time - carrier.last_damaged_mission_time) < Balance.CARRIER_JUMP_FIRE_GRACE:
 		carrier.jump_out_until += tv.get_process_delta_time()
 	if carrier.jump_out_threshold_triggered \
 			and carrier.jump_out_until > 0.0 \
@@ -152,15 +153,15 @@ func _tick_carrier_strike_jump_out(carrier: TUnit) -> void:
 		# Part 4: this is an ERASE, not a kill — the carrier never died in
 		# _apply_damage, so it was never appended to _pending_war_kills and is
 		# never streamed to the war state. Nothing to roll back here.
-		if carrier.is_primary_target and TV._ENEMY_TYPE_TO_CLASS.has(carrier.unit_type):
-			var k: String = TV._ENEMY_TYPE_TO_CLASS[carrier.unit_type]
+		if carrier.is_primary_target and Balance._ENEMY_TYPE_TO_CLASS.has(carrier.unit_type):
+			var k: String = Balance._ENEMY_TYPE_TO_CLASS[carrier.unit_type]
 			var cur: int = int(tv._enemy_killed_by_class.get(k, 0))
 			if cur > 0:
 				tv._enemy_killed_by_class[k] = cur - 1
 		# Clear the carrier from _units so it doesn't keep firing /
 		# rendering during the end-of-mission overlay; spawn a jump flash
 		# at its last position to read the escape on screen.
-		tv._jump_flashes.append({"pos": carrier.position, "ttl": 1.4, "life": 1.4})
+		tv._effects.jump_flashes.append({"pos": carrier.position, "ttl": 1.4, "life": 1.4})
 		SoundManager.jump_tone()
 		tv._units.erase(carrier.id)
 		if tv._mission:
@@ -180,12 +181,12 @@ func _tick_carrier_strike_reinforcements() -> void:
 		return
 	if tv._mission.mission_type != MissionData.MissionType.CARRIER_STRIKE:
 		return
-	if tv._carrier_strike_reinforce_idx >= TV.CARRIER_STRIKE_REINFORCEMENT_TIMES.size():
+	if tv._carrier_strike_reinforce_idx >= Balance.CARRIER_STRIKE_REINFORCEMENT_TIMES.size():
 		return
 	# Mechanism A: schedule counts from first contact, not sector-load.
 	if tv._mission_engaged_time < 0.0:
 		return
-	var next_t: float = TV.CARRIER_STRIKE_REINFORCEMENT_TIMES[tv._carrier_strike_reinforce_idx]
+	var next_t: float = Balance.CARRIER_STRIKE_REINFORCEMENT_TIMES[tv._carrier_strike_reinforce_idx]
 	if (tv._mission_time - tv._mission_engaged_time) < next_t:
 		return
 	# Time hit — try to spawn. Whether or not a wave actually spawns,
@@ -226,7 +227,7 @@ func _spawn_carrier_strike_reinforcement(src_name: String) -> void:
 	var ref_carrier: TUnit = tv._mission_owner_carrier()
 	var ref_pos: Vector2 = ref_carrier.position if ref_carrier != null \
 		else Vector2(TV.WORLD_W * 0.5, TV.WORLD_H * 0.5)
-	var centroid := tv._player_cluster_centroid(ref_pos, 6000.0)
+	var centroid := tv._tc_move._player_cluster_centroid(ref_pos, 6000.0)
 	if centroid == Vector2.INF:
 		centroid = ref_pos
 	var side: float = 1.0 if rng.randf() < 0.5 else -1.0
@@ -234,15 +235,15 @@ func _spawn_carrier_strike_reinforcement(src_name: String) -> void:
 	anchor.x = clampf(anchor.x, 1130.0, TV.WORLD_W - 1130.0)
 	anchor.y = clampf(anchor.y, 1130.0, TV.WORLD_H - 1130.0)
 	# Jump-in flash for visual punch (matches stealth-encounter spawns).
-	tv._jump_flashes.append({"pos": anchor, "ttl": 1.4, "life": 1.4})
+	tv._effects.jump_flashes.append({"pos": anchor, "ttl": 1.4, "life": 1.4})
 	var d := tv._new_enemy("destroyer", anchor, rng)
-	tv._make_aggressive(d)
+	tv._spawner._make_aggressive(d)
 	var f1 := tv._new_enemy("frigate", anchor + Vector2(rng.randf_range(120.0, 220.0),
 		rng.randf_range(-120.0, 120.0)), rng)
-	tv._make_aggressive(f1)
+	tv._spawner._make_aggressive(f1)
 	var f2 := tv._new_enemy("frigate", anchor + Vector2(rng.randf_range(-220.0, -120.0),
 		rng.randf_range(-120.0, 120.0)), rng)
-	tv._make_aggressive(f2)
+	tv._spawner._make_aggressive(f2)
 	SoundManager.wave_alarm()
 	tv._notif("REINFORCEMENTS DETECTED — %s" % src_name.to_upper(), 4.0)
 
@@ -337,7 +338,7 @@ func _check_mission() -> void:
 	# reinforcements + jump-out, DEFEND first wave) begin from the fight, not from
 	# the long 8x-map approach cruise. Spatial test → time-accel-immune.
 	if tv._mission != null and tv._mission_engaged_time < 0.0 \
-			and _mission_contact(TV.MISSION_ENGAGE_CONTACT_R):
+			and _mission_contact(Balance.MISSION_ENGAGE_CONTACT_R):
 		tv._mission_engaged_time = tv._mission_time
 		tv._notif("ENGAGED", 2.0)
 
@@ -362,11 +363,11 @@ func _check_mission() -> void:
 				# runner auto-escape nor heals the repairer to full before you arrive.
 				if (p.strike_armed_runner and not p.strike_runner) \
 						or (p.strike_repair_armed and not p.perk_damage_control):
-					if _any_player_near_enemy(TV.STRIKE_CONTACT_RADIUS):
+					if _any_player_near_enemy(Balance.STRIKE_CONTACT_RADIUS):
 						if p.strike_armed_runner and not p.strike_runner:
 							p.strike_runner = true
-							p.speed_mul = TV.STRIKE_WITHDRAW_SPEED_MUL
-							p.strike_jump_out = Vector2(TV.WORLD_W - TV.STRIKE_JUMP_OUT_X, p.position.y)
+							p.speed_mul = Balance.STRIKE_WITHDRAW_SPEED_MUL
+							p.strike_jump_out = Vector2(TV.WORLD_W - Balance.STRIKE_JUMP_OUT_X, p.position.y)
 							tv._notif("PRIMARY BREAKING CONTACT — INTERCEPT", 3.0)
 						if p.strike_repair_armed and not p.perk_damage_control:
 							p.perk_damage_control = true
@@ -374,7 +375,7 @@ func _check_mission() -> void:
 					if tv._mission:
 						tv._mission.outcome_tier = 2
 					_end_mission("PRIMARY TARGET DESTROYED", true)
-				elif p.position.x > TV.WORLD_W - TV.STRIKE_JUMP_OUT_X:
+				elif p.position.x > TV.WORLD_W - Balance.STRIKE_JUMP_OUT_X:
 					if p.strike_crippled:
 						if tv._mission:
 							tv._mission.outcome_tier = 1
@@ -455,7 +456,7 @@ func _check_mission() -> void:
 			# and allies take reduced damage (see _apply_damage) so the wounded
 			# line survives the now-short approach.
 			if not tv._relieve_relief_reached:
-				if tv._mission_time >= TV.RELIEVE_GRACE_SECONDS or _carrier_near_npc_ally(TV.RELIEVE_RELIEF_RANGE):
+				if tv._mission_time >= Balance.RELIEVE_GRACE_SECONDS or _carrier_near_npc_ally(Balance.RELIEVE_RELIEF_RANGE):
 					tv._relieve_relief_reached = true
 			if _all_enemies_dead():
 				_end_mission("ALLIED FLEET RELIEVED", true)
@@ -485,7 +486,7 @@ func _check_mission() -> void:
 			for tid in tv._resupply_transport_ids:
 				if tid in units and (units[tid] as TUnit).hull > 0.0:
 					live += 1
-			tv._resupply_lost = TV.RESUPPLY_CONVOY_SIZE - tv._resupply_delivered - live
+			tv._resupply_lost = Balance.RESUPPLY_CONVOY_SIZE - tv._resupply_delivered - live
 			if live == 0:
 				if tv._mission:
 					tv._mission.outcome_tier = tv._resupply_delivered
@@ -519,7 +520,7 @@ func _check_mission() -> void:
 					elif not t.is_decoy:
 						destroyed_real += 1
 			if live == 0 or tv._logistic_escaped > 0:
-				tv._resolve_logistic_strike(destroyed_real)
+				tv._tc_move._resolve_logistic_strike(destroyed_real)
 
 
 func _setup_jump_points() -> void:
@@ -608,7 +609,7 @@ func _setup_travel_jps() -> void:
 	# of an already-placed one is bumped by a fixed arc step. Walk in stable
 	# order so results don't depend on traversal randomness.
 	const ARC_STEP := 0.18   # rad — fixed nudge increment
-	const MIN_SEP := TV.TRAVEL_JP_RADIUS * 2.0
+	const MIN_SEP := Balance.TRAVEL_JP_RADIUS * 2.0
 	var placed: Array = []   # Array[Vector2]
 	for i in neighbors.size():
 		var ang: float = bearings[i]
@@ -646,7 +647,7 @@ func _defend_bastion_pos() -> Vector2:
 	# The live station position if spawned, else the deterministic bastion anchor.
 	if tv._station_id in units:
 		return units[tv._station_id].position
-	return Vector2(TV.WORLD_W * TV.DEFEND_BASTION_AX, TV.WORLD_H * 0.5)
+	return Vector2(TV.WORLD_W * Balance.DEFEND_BASTION_AX, TV.WORLD_H * 0.5)
 
 
 func _spawn_next_wave() -> void:
@@ -681,8 +682,8 @@ func _spawn_next_wave() -> void:
 	var bastion := _defend_bastion_pos()
 	if is_critical_defend and tv._wave_num == 3 and not is_boss_wave:
 		# Pincer wave — split composition in half across the top + bottom flanks.
-		var p0: Vector2 = bastion + Vector2(0.0, -TV.DEFEND_WAVE_STANDOFF)
-		var p1: Vector2 = bastion + Vector2(0.0,  TV.DEFEND_WAVE_STANDOFF)
+		var p0: Vector2 = bastion + Vector2(0.0, -Balance.DEFEND_WAVE_STANDOFF)
+		var p1: Vector2 = bastion + Vector2(0.0,  Balance.DEFEND_WAVE_STANDOFF)
 		_spawn_defend_wave_at(_split_wave(wave, 0), tv._clamp_world(p0), rng, is_boss_wave)
 		_spawn_defend_wave_at(_split_wave(wave, 1), tv._clamp_world(p1), rng, is_boss_wave)
 	else:
@@ -690,15 +691,15 @@ func _spawn_next_wave() -> void:
 		if is_critical_defend and tv._wave_num == 2:
 			# Opposite-flank push (top or bottom of the bastion).
 			# Deterministic flank flip (Agent #5) — was a bare randi() % 2.
-			var fy: float = -TV.DEFEND_WAVE_STANDOFF \
+			var fy: float = -Balance.DEFEND_WAVE_STANDOFF \
 				if SimRand.chance(SimRand.mix([wave_key, 1]), 0.5) \
-				else TV.DEFEND_WAVE_STANDOFF
+				else Balance.DEFEND_WAVE_STANDOFF
 			origin = bastion + Vector2(0.0, fy)
 		else:
 			# Enemy-side push (deeper map, right of the bastion). Used by standard
 			# waves and critical wave 1 / boss. Jittered in y so repeats vary.
 			# Deterministic jitter (Agent #5) — was a bare randf_range.
-			origin = bastion + Vector2(TV.DEFEND_WAVE_STANDOFF,
+			origin = bastion + Vector2(Balance.DEFEND_WAVE_STANDOFF,
 				SimRand.randf_range_key(SimRand.mix([wave_key, 2]),
 					-TV.WORLD_H * 0.18, TV.WORLD_H * 0.18))
 		_spawn_defend_wave_at(wave, tv._clamp_world(origin), rng, is_boss_wave)
@@ -719,7 +720,7 @@ func _spawn_defend_wave_at(wave: Dictionary, origin: Vector2,
 			var pos := (origin + Vector2(rng.randf_range(-60, 60), spread)).clamp(
 				Vector2(80, 80), Vector2(TV.WORLD_W - 80, TV.WORLD_H - 80))
 			var u := tv._new_enemy(entry[1], pos, rng)
-			tv._jump_in(pos)
+			tv._effects._jump_in(pos)
 			if tv._station_id in tv._units:
 				u.ai_state = "pursue"
 				u.target_id = tv._station_id
@@ -765,7 +766,7 @@ func _maybe_stealth_encounter() -> void:
 		var offset := Vector2(rng.randf_range(-50, 50), rng.randf_range(-50, 50))
 		var u := tv._new_enemy("frigate", jp + offset, rng)
 		u.is_stealth = true
-		tv._jump_in(jp + offset)
+		tv._effects._jump_in(jp + offset)
 
 
 func _all_enemies_dead() -> bool:
@@ -809,3 +810,139 @@ func _all_npc_friendlies_dead() -> bool:
 			if u.hull > 0.0:
 				return false
 	return any_spawned
+
+
+func tick_objectives(delta: float) -> void:
+	# DEFEND wave timer — mission-only ticker; hard-stops once the mission
+	# resolves so a dismissed-debrief player isn't fed fresh DEFEND waves.
+	# Mechanism A: the first wave is gated on the carrier reaching the bastion
+	# (_mission_engaged_time, set by _mission_contact's station test) so the 8x-map
+	# approach doesn't burn waves before the player arrives — with a wall-clock
+	# ceiling so a player who never closes is still eventually pressured.
+	if tv._mission_state == "active" and not tv._all_waves_spawned and not tv._wave_data.is_empty():
+		if tv._mission_engaged_time >= 0.0 or tv._mission_time >= Balance.DEFEND_WAVE_CEILING:
+			tv._wave_timer -= delta
+			if tv._wave_timer <= 0.0:
+				tv._wave_timer = Balance.WAVE_INTERVAL
+				_spawn_next_wave()
+	_tick_recon(delta)
+	_tick_encounters(delta)
+
+
+func _tick_recon(delta: float) -> void:
+	# RECON scan progress (multi-node) — mission-only ticker; hard-stops on
+	# resolution so nodes can't be scanned after the objective is over.
+	if tv._mission_state == "active" and not tv._scan_nodes.is_empty() and not tv._scan_done:
+		_update_scan_node_reveals()
+		var all_done := true
+		for node in tv._scan_nodes:
+			if node["done"]:
+				continue
+			# Hidden nodes can't be scanned — the 200 px scan radius is small
+			# enough that a player would never accidentally roll into one
+			# without first surfacing it (Scout sweep / Active Ping).
+			if not bool(node.get("revealed", false)):
+				all_done = false
+				continue
+			var in_zone := false
+			for u in tv._units.values():
+				if u.team == 0 and u.is_wing and not u.docked and u.hull > 0.0:
+					if u.position.distance_to(node["center"]) <= node["radius"]:
+						in_zone = true
+						break
+			if in_zone:
+				node["progress"] = minf(node["progress"] + delta, Balance.SCAN_NODE_DURATION)
+				if node["progress"] >= Balance.SCAN_NODE_DURATION:
+					node["done"] = true
+					tv._notif("NODE %d/3 SCANNED" % _nodes_done(), 2.5)
+			else:
+				node["progress"] = maxf(0.0, node["progress"] - delta * 0.4)
+			if not node["done"]:
+				all_done = false
+		if all_done:
+			tv._scan_done = true
+			tv._notif("SCAN COMPLETE", 3.0)
+
+
+func _tick_encounters(delta: float) -> void:
+	# Stealth encounter timer
+	if tv._jump_points.size() > 0 and tv._mission_state == "active":
+		tv._encounter_timer -= delta
+		if tv._encounter_timer <= 0.0:
+			tv._encounter_timer = 180.0
+			# Deterministic frame roll (Agent #3) — keyed on the sim tick (+ salt)
+			# so the encounter fires on the same tick for every lockstep peer.
+			# The sector index keeps two live instances (§11.2) from rolling the
+			# same encounter on the same tick (§11.9 hazard 5).
+			if SimRand.chance(SimRand.mix([tv._sim_tick, TV._SALT_STEALTH_ENC,
+					tv._current_sector_idx]), 0.03):
+				_maybe_stealth_encounter()
+
+
+func _scan_nodes_centroid() -> Vector2:
+	if tv._scan_nodes.is_empty():
+		return Vector2(TV.WORLD_W * 0.5, TV.WORLD_H * 0.5)
+	var sum := Vector2.ZERO
+	for node in tv._scan_nodes:
+		sum += node["center"] as Vector2
+	return sum / float(tv._scan_nodes.size())
+
+
+func _nodes_done() -> int:
+	var n := 0
+	for node in tv._scan_nodes:
+		if node["done"]:
+			n += 1
+	return n
+
+
+# RECON node reveal pass — runs every frame while scan is active. Hidden nodes
+# are surfaced by any of:
+#   1. Any friendly unit physically entering the node's scan radius (touch).
+#   2. A friendly sensor lead (detect_range > 700 — Scout 1000 / Stealth Fighter
+#      800) crossing within its detect_range of the node.
+#   3. An Active Ping ring whose centre is within PING_RADIUS of the node.
+# Reveal is permanent; once revealed, the small "?" cleared and the standard
+# scan-zone overlay draws.
+const SCAN_REVEAL_DETECT_THRESHOLD := 700.0
+# Sensor leads (Scout / Stealth Fighter) surface nodes from this range — wider
+# than their raw detect_range so the now-further-apart (ring 2400) nodes stay
+# findable by sweeping a lead near them.
+const SCAN_REVEAL_DETECT_RADIUS := 1400.0
+
+
+func _update_scan_node_reveals() -> void:
+	if tv._scan_nodes.is_empty():
+		return
+	for node in tv._scan_nodes:
+		if bool(node.get("revealed", false)):
+			continue
+		var npos: Vector2 = node["center"]
+		var nradius: float = float(node.get("radius", Balance.SCAN_NODE_RADIUS))
+		var found := false
+		# Reveal triggers, in priority order:
+		#   1. Any friendly unit physically touching the node (within scan radius).
+		#   2. A sensor lead with detect_range > 700 (Scout / Stealth Fighter).
+		for u: TUnit in tv._units.values():
+			if u.team != 0 or u.hull <= 0.0 or u.docked:
+				continue
+			var d: float = u.position.distance_to(npos)
+			if d <= nradius:
+				found = true
+				break
+			if u.detect_range > SCAN_REVEAL_DETECT_THRESHOLD \
+					and d <= maxf(u.detect_range, SCAN_REVEAL_DETECT_RADIUS):
+				found = true
+				break
+		# Active Ping reveal — any live ping whose centre is within PING_RADIUS
+		# of the node force-reveals it permanently.
+		if not found and not tv._pings.is_empty():
+			var pr2: float = Balance.PING_RADIUS * Balance.PING_RADIUS
+			for ping: Dictionary in tv._pings:
+				var ppos: Vector2 = ping["pos"]
+				if ppos.distance_squared_to(npos) <= pr2:
+					found = true
+					break
+		if found:
+			node["revealed"] = true
+			tv._notif("NODE LOCATED", 2.0)

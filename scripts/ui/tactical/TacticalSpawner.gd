@@ -5,6 +5,7 @@ extends RefCounted
 ## Moved out of TacticalView.gd (pure structural refactor). All state stays
 ## on the view: this helper reads and writes it through `tv`.
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 
 var tv: TV
@@ -42,7 +43,7 @@ func _spawn_all() -> void:
 	else:
 		# Persistent entities — minted once on first boot; guarded against re-mint
 		# so a sector reload keeps the same carrier + wings.
-		tv._spawn_carrier()
+		_spawn_carrier()
 		_spawn_wings()
 	# Transient battlefield — rebuilt on every sector load.
 	_spawn_sector_contents()
@@ -58,11 +59,11 @@ func _spawn_sector_contents() -> void:
 	# points must not exist in the first place. A networked CAMPAIGN match keeps
 	# all of it, exactly like single-player (§11.7 WP4).
 	if not _mp_skirmish():
-		tv._setup_jump_points()
-		tv._setup_travel_jps()
-		tv._spawn_friendly_base()
-	tv._spawn_hazards()
-	tv._generate_starfield()
+		tv._missions._setup_jump_points()
+		tv._missions._setup_travel_jps()
+		tv._logistics._spawn_friendly_base()
+	tv._tc_haz._spawn_hazards()
+	tv._renderer._generate_starfield()
 	tv._encounter_timer = 180.0
 
 	# Multiplayer skirmish: the match IS the battlefield (spec §8 — v1 networked
@@ -585,13 +586,13 @@ func _merge_battle_roster(spec, arrivals: Array) -> void:
 func _arrival_spawn_pos(team: int, pid: int) -> Vector2:
 	var base: Vector2 = _carrier_spawn_anchor(team, pid)
 	var margin: float = TV.WORLD_H * 0.1
-	for k in TV.ARRIVAL_PROBE_STEPS:
+	for k in Balance.ARRIVAL_PROBE_STEPS:
 		var ring: int = ceili(float(k) / 2.0)
 		var dir: float = 1.0 if k % 2 == 1 else -1.0
-		var y: float = clampf(base.y + dir * float(ring) * TV.ARRIVAL_CLEARANCE,
+		var y: float = clampf(base.y + dir * float(ring) * Balance.ARRIVAL_CLEARANCE,
 			margin, TV.WORLD_H - margin)
 		var cand := Vector2(base.x, y)
-		if _clear_of_carriers(cand, TV.ARRIVAL_CLEARANCE):
+		if _clear_of_carriers(cand, Balance.ARRIVAL_CLEARANCE):
 			return cand
 	return base
 
@@ -601,6 +602,44 @@ func _clear_of_carriers(pos: Vector2, radius: float) -> bool:
 		if u.is_carrier and u.hull > 0.0 and u.position.distance_to(pos) < radius:
 			return false
 	return true
+
+
+func _spawn_carrier() -> void:
+	# Persistent: if the carrier already exists (sector reload), keep it — never
+	# re-mint. Position / facing are reset by _reset_carrier_for_arrival instead.
+	if tv._carrier_id in tv._units and tv._units[tv._carrier_id].hull > 0.0:
+		return
+	var u := TV.TUnit.new()
+	u.id = tv._next_id; tv._next_id += 1
+	u.team = tv._local_team
+	tv._factions._stamp_faction(u, GameManager.faction)
+	u.owner_peer_id = GameManager.local_peer_id   # player carrier — controlling peer (0 in SP)
+	u.ai_controlled = false                       # human-commanded, whichever side
+	u.unit_type = "carrier"
+	u.is_carrier = true
+	u.position = _carrier_spawn_anchor(u.team, GameManager.local_peer_id)
+	u.facing = 0.0 if u.team == 0 else PI
+	u.hull = GameManager.carrier_hull_pct
+	u.speed = 28.0
+	u.accel = 18.0
+	u.turn_rate = 0.32
+	# Pull attack/defense from the active carrier class — defense is the evasion
+	# stat, smaller carriers are tougher to hit than supercarriers.
+	var c_stats: Dictionary = GameManager.CARRIER_STATS[GameManager.carrier_class]
+	u.attack_power = float(c_stats.get("attack", 0.45))
+	u.defense = float(c_stats.get("defense", 0.10))
+	u.attack_range = 160.0
+	u.detect_range = 200.0
+	tv._factions._apply_carrier_faction_stats(u)
+	u.initial_hull = u.hull
+	# One PD-curtain charge per mission. Reset implicitly — fresh TUnit per
+	# spawn means no save/load coupling needed.
+	u.pd_bubble_charges = 1
+	tv._factions._populate_weapons(u)
+	tv._units[u.id] = u
+	tv._factions._faction_spawned(u)
+	tv._carrier_id = u.id
+	tv._carrier_ids[u.owner_peer_id] = u.id
 
 
 func _spawn_wings() -> void:
@@ -798,7 +837,7 @@ func _launch_wing(wing: TV.TUnit) -> void:
 		if c.splits_until > 0.0:
 			c.splits_until = -1.0
 			c.speed_mul = 1.0
-			c.turn_rate = c.turn_rate / TV.FIGHTER_SPLITS_TURN_MUL
+			c.turn_rate = c.turn_rate / Balance.FIGHTER_SPLITS_TURN_MUL
 		c.fighter_tail_timer = 0.0
 		tv._factions._reset_weapon_cooldowns(c)
 	print("[Tactical] Wing %s launched from hangar (%d craft)." % [wing.unit_type, craft.size()])
@@ -862,7 +901,7 @@ func _spawn_enemy_fleet(fleet: Dictionary) -> void:
 
 func _apply_strike_posture(primary: TV.TUnit) -> void:
 	# Far-edge jump-out point for WITHDRAWING / escape-threshold runners.
-	primary.strike_jump_out = Vector2(TV.WORLD_W - TV.STRIKE_JUMP_OUT_X, primary.position.y)
+	primary.strike_jump_out = Vector2(TV.WORLD_W - Balance.STRIKE_JUMP_OUT_X, primary.position.y)
 	primary.strike_posture  = tv._mission.archetype
 	match tv._mission.archetype:
 		1:
@@ -928,7 +967,7 @@ func _new_enemy(type: String, pos: Vector2, rng: RandomNumberGenerator) -> TV.TU
 	tv._units[u.id] = u
 	tv._factions._faction_spawned(u)
 	# Carrier-class enemies populate their hangar with docked small-craft wings.
-	if TV.ENEMY_HANGAR_COMPOSITION.has(type):
+	if Balance.ENEMY_HANGAR_COMPOSITION.has(type):
 		_spawn_enemy_hangar(u, rng)
 	return u
 
@@ -948,7 +987,7 @@ func _max_weapon_range(u: TV.TUnit) -> float:
 # Weapons.WING_ORDNANCE used by player wings — enemies just fly the same airframes
 # in danger-red.
 func _spawn_enemy_hangar(parent: TV.TUnit, rng: RandomNumberGenerator) -> void:
-	var roster: Array = TV.ENEMY_HANGAR_COMPOSITION.get(parent.unit_type, [])
+	var roster: Array = Balance.ENEMY_HANGAR_COMPOSITION.get(parent.unit_type, [])
 	var slot := 0
 	for entry in roster:
 		# A faction that lacks the airframe launches its substitute, or nothing
@@ -1013,8 +1052,8 @@ func _new_enemy_wing(type_key: String, parent: TV.TUnit, slot: int,
 		# Per-craft attack_power preserves total wing DPS — five craft × 1/5
 		# match the existing single-blip damage budget. ENEMY_WING_ATK_MUL is
 		# the parity knockdown vs same-airframe player wings.
-		u.attack_power = stats[1] * TV.ENEMY_WING_ATK_MUL / max_craft_f
-		u.defense = stats[2] * TV.ENEMY_WING_DEF_MUL
+		u.attack_power = stats[1] * Balance.ENEMY_WING_ATK_MUL / max_craft_f
+		u.defense = stats[2] * Balance.ENEMY_WING_DEF_MUL
 		u.attack_range = stats[3]
 		u.accel = stats[4]
 		u.turn_rate = stats[5]

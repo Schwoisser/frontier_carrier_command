@@ -5,6 +5,7 @@ extends RefCounted
 ## Moved out of TacticalView.gd (pure structural refactor). All state stays
 ## on the view: this helper reads and writes it through `tv`.
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 
 var tv: TV
@@ -35,13 +36,13 @@ func _side_faction(team: int) -> int:
 # Federation WING_STATS line of a wing type, scaled for the faction.
 func _wing_stats(type_key: String, faction: int) -> Array:
 	return TV.FactionHulls.wing_stats(faction, type_key,
-		TV.WING_STATS.get(type_key, TV.WING_STATS["FIGHTER"]))
+		Balance.WING_STATS.get(type_key, Balance.WING_STATS["FIGHTER"]))
 
 
 # Federation ENEMY_STATS line of an NPC hull, scaled for the faction.
 func _npc_stats(unit_type: String, faction: int, fallback: String = "frigate") -> Array:
 	return TV.FactionHulls.npc_stats(faction, unit_type,
-		TV.ENEMY_STATS.get(unit_type, TV.ENEMY_STATS[fallback]))
+		Balance.ENEMY_STATS.get(unit_type, Balance.ENEMY_STATS[fallback]))
 
 
 # A commander carrier's stats are Federation scalars set at the spawn site;
@@ -79,7 +80,7 @@ func _faction_spawned(u: TV.TUnit) -> void:
 # HOOK dock_time. Seconds a craft stays docked to rearm and repair `damage`
 # (0..1 of hull). Its faction may change the time, and is told it docked.
 func _dock_time(u: TV.TUnit, damage: float) -> float:
-	var seconds: float = TV.REARM_TIME + damage * TV.REPAIR_TIME_SCALE
+	var seconds: float = Balance.REARM_TIME + damage * Balance.REPAIR_TIME_SCALE
 	if u.traits != null:
 		seconds = u.traits.dock_time(tv, u, seconds)
 	return seconds
@@ -308,14 +309,14 @@ func _apply_enemy_wing_perks(u: TV.TUnit, rng: RandomNumberGenerator) -> void:
 
 
 func _coop_difficulty() -> int:
-	return clampi(NetManager.coop_difficulty, 0, TV.COOP_DIFFICULTY_TIER.size() - 1)
+	return clampi(NetManager.coop_difficulty, 0, Balance.COOP_DIFFICULTY_TIER.size() - 1)
 
 
 # Which enemy-crew tier drives _ai_tuning. Co-op reads the lobby difficulty;
 # single-player and PvP keep the campaign's supply-tier ladder.
 func _enemy_tuning_tier() -> int:
 	if NetManager.is_coop():
-		return TV.COOP_DIFFICULTY_TIER[_coop_difficulty()]
+		return Balance.COOP_DIFFICULTY_TIER[_coop_difficulty()]
 	return WarStateManager.supply_tier
 
 
@@ -325,17 +326,17 @@ func _enemy_tuning_tier() -> int:
 # forming across the map rather than a scatter.
 func _spawn_coop_ai_fleet() -> void:
 	var humans: int = maxi(1, tv._spawner._peers_on_team(0).size())
-	var size_mul: float = TV.COOP_DIFFICULTY_SIZE[_coop_difficulty()]
+	var size_mul: float = Balance.COOP_DIFFICULTY_SIZE[_coop_difficulty()]
 	var rng := tv._sector_rng(31)
 
 	# Carriers first — they anchor the line and own the hangars.
-	var carriers: int = 2 if humans >= TV.COOP_SECOND_CARRIER_AT else 1
+	var carriers: int = 2 if humans >= Balance.COOP_SECOND_CARRIER_AT else 1
 	var ax: float = TV.WORLD_W - 1415.0
 	var span: float = TV.WORLD_H * 0.60
 	var placed: int = 0
 	var total: int = carriers
-	for cls: String in TV.COOP_FLEET_PER_HUMAN:
-		total += int(round(float(TV.COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
+	for cls: String in Balance.COOP_FLEET_PER_HUMAN:
+		total += int(round(float(Balance.COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
 
 	var primary_set := false
 	for i in carriers:
@@ -351,8 +352,8 @@ func _spawn_coop_ai_fleet() -> void:
 
 	# Escorts — laid out on a shallow arc behind the carrier line so the AI
 	# advances as a formation instead of a column.
-	for cls: String in TV.COOP_FLEET_PER_HUMAN:
-		var n: int = int(round(float(TV.COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
+	for cls: String in Balance.COOP_FLEET_PER_HUMAN:
+		var n: int = int(round(float(Balance.COOP_FLEET_PER_HUMAN[cls]) * float(humans) * size_mul))
 		for i in n:
 			var frac: float = float(placed) / float(maxi(1, total - 1))
 			var pos := Vector2(

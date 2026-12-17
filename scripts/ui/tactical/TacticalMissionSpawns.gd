@@ -5,6 +5,7 @@ extends RefCounted
 ## Moved out of TacticalView.gd (pure structural refactor). All state stays
 ## on the view: this helper reads and writes it through `tv`.
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 
 var tv: TV
@@ -130,7 +131,7 @@ func _find_hq_sector() -> int:
 # INTERCEPT escape penalty (war-state leak applied at _finish, mirroring the
 # LOGISTIC_STRIKE production-debit pattern).
 func _intercept_frigate_escape(unit: TV.TUnit) -> void:
-	tv._jump_in(unit.position)
+	tv._effects._jump_in(unit.position)
 	tv._intercept_escaped += 1
 	# Hand the primary-target ring to another live probe, if any.
 	if unit.is_primary_target:
@@ -272,7 +273,7 @@ func _spawn_defend() -> void:
 	# x≈1415 and the station was pinned at world-centre (x≈9900) — ~8.5k px away,
 	# so waves battered it before the player could arrive. DEFEND_BASTION_AX brings
 	# the stand within a short cruise while leaving a "push in to relieve it" beat.
-	var center := Vector2(TV.WORLD_W * TV.DEFEND_BASTION_AX, TV.WORLD_H * 0.5)
+	var center := Vector2(TV.WORLD_W * Balance.DEFEND_BASTION_AX, TV.WORLD_H * 0.5)
 	# Critical-DEFEND (HQ-adjacent under heavy push) is a fortified, four-wave
 	# stand. Standard-DEFEND (any friendly sector losing ground) is the
 	# baseline three-wave fight with thinner garrison.
@@ -440,7 +441,7 @@ func _spawn_recon(fleet: Dictionary) -> void:
 		pos = pos.clamp(Vector2(1130, 1130), Vector2(TV.WORLD_W - 1700, TV.WORLD_H - 1130))
 		tv._scan_nodes.append({
 			"center": pos,
-			"radius": TV.SCAN_NODE_RADIUS,
+			"radius": Balance.SCAN_NODE_RADIUS,
 			"progress": 0.0,
 			"done": false,
 			# Hidden by default — players must surface nodes by Scout/Stealth
@@ -499,7 +500,7 @@ func _spawn_battle() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(str(tv._mission.target_sector_idx if tv._mission else 7))
 
-	var archetype: int = tv._mission.archetype if tv._mission else TV.BATTLE_MIXED_SCRAP
+	var archetype: int = tv._mission.archetype if tv._mission else Balance.BATTLE_MIXED_SCRAP
 
 	# Enemy side — same layout as _spawn_enemy_fleet, primary = first capital.
 	var efleet := _cap_sector_fleet(tv._mission.enemy_fleet_snapshot if tv._mission \
@@ -513,7 +514,7 @@ func _spawn_battle() -> void:
 	# keeps a bounded ~4.1k px gap so force-launched wings actually arrive.
 	var ex: float
 	match archetype:
-		TV.BATTLE_CARRIER_DUEL:
+		Balance.BATTLE_CARRIER_DUEL:
 			ex = 6500.0
 		_:
 			ex = 5200.0
@@ -526,7 +527,7 @@ func _spawn_battle() -> void:
 	# the anchor, frigates trailing rear). row_spread_y controls the
 	# perpendicular gap between same-class siblings.
 	var enemy_layout: Array
-	if archetype == TV.BATTLE_CRUISER_LINE:
+	if archetype == Balance.BATTLE_CRUISER_LINE:
 		enemy_layout = [
 			["carriers",         ex,         ey, 360.0],
 			["support_carriers", ex,         ey, 360.0],
@@ -550,7 +551,7 @@ func _spawn_battle() -> void:
 	var enemy_carriers: Array = []   # Array[TUnit] — plain Array because TUnit is an inner class
 	# CARRIER_DUEL forces the carrier itself to be the primary target —
 	# overrides the default "first capital spawned wins primary" pick.
-	var force_primary_carrier := (archetype == TV.BATTLE_CARRIER_DUEL)
+	var force_primary_carrier := (archetype == Balance.BATTLE_CARRIER_DUEL)
 	for u: TV.TUnit in _lay_fleet_line(efleet, "enemy", enemy_layout, rng):
 		tv._spawner._make_aggressive(u)   # close the gap and engage the friendly line
 		if u.unit_type == "carrier":
@@ -582,7 +583,7 @@ func _spawn_battle() -> void:
 	var fx := 2400.0
 	var fy := TV.WORLD_H * 0.5
 	var friendly_layout: Array
-	if archetype == TV.BATTLE_CRUISER_LINE:
+	if archetype == Balance.BATTLE_CRUISER_LINE:
 		friendly_layout = [
 			["carriers",         fx,         fy, 360.0],
 			["support_carriers", fx,         fy, 360.0],
@@ -606,7 +607,7 @@ func _spawn_battle() -> void:
 	# t=0 instead of waiting for the standard trigger-range gate. The player
 	# carrier (NPC carrier on the friendly side, if any) is left alone — its
 	# hangar runs on its own schedule.
-	if archetype == TV.BATTLE_CARRIER_DUEL:
+	if archetype == Balance.BATTLE_CARRIER_DUEL:
 		for carrier: TV.TUnit in enemy_carriers:
 			_force_launch_enemy_hangar(carrier)
 
@@ -625,23 +626,23 @@ func _force_launch_enemy_hangar(parent: TV.TUnit) -> void:
 				and u.docked and u.hull > 0.0 and u.dock_timer <= 0.0:
 			leaders.append(u)
 	for wing: TV.TUnit in leaders:
-		tv._launch_enemy_wing(wing)
+		tv._tc_combat._launch_enemy_wing(wing)
 	# Subsequent launches (if hangar is somehow refilled) follow the normal
 	# cadence; reset cooldown so the next natural launch isn't double-gated.
-	parent.launch_cooldown = TV.ENEMY_LAUNCH_INTERVAL
+	parent.launch_cooldown = Balance.ENEMY_LAUNCH_INTERVAL
 
 
 func _cap_sector_fleet(fleet: Dictionary) -> Dictionary:
 	var total: int = 0
 	for k in fleet:
 		total += int(fleet.get(k, 0))
-	if total <= TV.SECTOR_FLEET_CAP:
+	if total <= Balance.SECTOR_FLEET_CAP:
 		return fleet
 	var capped := {
 		"carriers": 0, "support_carriers": 0, "cruisers": 0,
 		"destroyers": 0, "frigates": 0,
 	}
-	var remaining: int = TV.SECTOR_FLEET_CAP
+	var remaining: int = Balance.SECTOR_FLEET_CAP
 	for k in ["carriers", "support_carriers", "cruisers", "destroyers", "frigates"]:
 		var have: int = int(fleet.get(k, 0))
 		var take: int = mini(have, remaining)
@@ -719,7 +720,7 @@ func _spawn_relieve() -> void:
 	# reach it. Now the relief is a short cruise; the enemy line still spawns on
 	# the deep-map side (fx + 700) pursuing toward the carrier.
 	var ffleet: Dictionary = tv._mission.friendly_fleet_snapshot if tv._mission else {}
-	var fx := 1415.0 + TV.RELIEVE_ALLY_STANDOFF
+	var fx := 1415.0 + Balance.RELIEVE_ALLY_STANDOFF
 	var fy := TV.WORLD_H * 0.5
 	var allies: Array = []
 	for entry in [
@@ -752,7 +753,7 @@ func _spawn_relieve() -> void:
 	var critical_idx: int = -1
 	var critical_rank: int = -1
 	for i in allies.size():
-		var rank: int = int(TV._RELIEVE_CRITICAL_RANK.get(allies[i].unit_type, 0))
+		var rank: int = int(Balance._RELIEVE_CRITICAL_RANK.get(allies[i].unit_type, 0))
 		if rank > critical_rank:
 			critical_rank = rank
 			critical_idx = i
@@ -860,7 +861,7 @@ func _spawn_escort(is_resupply: bool) -> void:
 	# time-accel). Fictionally correct too — supply is pushed INTO the contested
 	# sector, not across the entire enemy hemisphere.
 	var start_pos := Vector2(620.0, TV.WORLD_H * 0.5 + rng.randf_range(-100, 100))
-	var dest_pos  := Vector2(TV.WORLD_W * TV.RESUPPLY_LANE_END_FRAC, TV.WORLD_H * 0.5 + rng.randf_range(-80, 80))
+	var dest_pos  := Vector2(TV.WORLD_W * Balance.RESUPPLY_LANE_END_FRAC, TV.WORLD_H * 0.5 + rng.randf_range(-80, 80))
 	tv._escort_dest = dest_pos
 
 	var et := TV.TUnit.new()
@@ -916,7 +917,7 @@ func _spawn_escort_resupply() -> void:
 	# Lane shortened to the left third (Hybrid) — see _spawn_escort. ~7.7k px at
 	# ~130 px/s ≈ 60 s: a tense gauntlet, not a cross-map commute.
 	var start_pos := Vector2(620.0, TV.WORLD_H * 0.5 + rng.randf_range(-100, 100))
-	var dest_pos  := Vector2(TV.WORLD_W * TV.RESUPPLY_LANE_END_FRAC, TV.WORLD_H * 0.5 + rng.randf_range(-80, 80))
+	var dest_pos  := Vector2(TV.WORLD_W * Balance.RESUPPLY_LANE_END_FRAC, TV.WORLD_H * 0.5 + rng.randf_range(-80, 80))
 	tv._escort_dest = dest_pos
 
 	# Spawn 3 transports in column, 220 px apart, all bound for the destination.
@@ -926,7 +927,7 @@ func _spawn_escort_resupply() -> void:
 	tv._resupply_transport_ids.clear()
 	tv._resupply_delivered = 0
 	tv._resupply_lost = 0
-	for i in TV.RESUPPLY_CONVOY_SIZE:
+	for i in Balance.RESUPPLY_CONVOY_SIZE:
 		var pos := start_pos - dir * float(i) * 220.0
 		var t := TV.TUnit.new()
 		t.id = tv._next_id; tv._next_id += 1
@@ -996,7 +997,7 @@ func _spawn_escort_resupply() -> void:
 			spawn_pos = spawn_pos.clamp(Vector2(100, 100),
 				Vector2(TV.WORLD_W - 100, TV.WORLD_H - 100))
 			var f := tv._spawner._new_enemy("frigate", spawn_pos, rng)
-			f.detect_range *= TV.NEBULA_SENSOR_MULT
+			f.detect_range *= Balance.NEBULA_SENSOR_MULT
 			f.patrol_center = spawn_pos
 			f.patrol_radius = minf(f.patrol_radius, maxf(60.0, inset_r * 0.5))
 			f.ai_state = "patrol"

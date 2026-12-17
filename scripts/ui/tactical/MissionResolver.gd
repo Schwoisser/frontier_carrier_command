@@ -20,6 +20,7 @@ extends RefCounted
 #  The player stays in the live sector throughout — no scene swap to DEBRIEF.
 # ===========================================================================
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 const TUnit = TV.TUnit
 const CampaignCmds = preload("res://scripts/net/CampaignCommands.gd")
@@ -46,7 +47,7 @@ func _end_battle_with_banner(label: String, success: bool, winning_team: int,
 	tv._battle_active = false
 	# A battle is a contested-sector engagement — settle its flip from the final
 	# rosters exactly like a flip-suppressed mission.
-	tv._settle_occupied_flip()
+	tv._sector_lifecycle._settle_occupied_flip()
 	print("[Tactical] %s" % label)
 	if local_won:
 		SoundManager.success()
@@ -211,7 +212,7 @@ func _resolve_mission_consequences() -> int:
 	var is_recon: bool = tv._mission != null \
 		and tv._mission.mission_type == MissionData.MissionType.RECON
 	if is_recon and tv._mission.outcome_tier == 0:
-		tv._mission.outcome_tier = tv._nodes_done()
+		tv._mission.outcome_tier = tv._missions._nodes_done()
 
 	# ── Score ──────────────────────────────────────────────────────────────
 	# Outcome tier gates score and missions_succeeded:
@@ -299,8 +300,8 @@ func _resolve_mission_consequences() -> int:
 		# Tactical withdrawal: 50% of per-kill score, no mission completion.
 		var kill_total := 0
 		for k in tv._enemy_killed_by_class:
-			kill_total += int(tv._enemy_killed_by_class[k]) * int(TV.KILL_SCORE.get(k, 0))
-		score_gained = int(float(kill_total) * TV.RETREAT_SCORE_MULT)
+			kill_total += int(tv._enemy_killed_by_class[k]) * int(Balance.KILL_SCORE.get(k, 0))
+		score_gained = int(float(kill_total) * Balance.RETREAT_SCORE_MULT)
 		if score_gained > 0:
 			_credit_mission_owner(score_gained, false)
 
@@ -346,9 +347,9 @@ func _resolve_mission_consequences() -> int:
 			for u: TUnit in tv._units.values():
 				if not u.is_npc_capital or u.hull <= 0.0:
 					continue
-				if not TV._ENEMY_TYPE_TO_CLASS.has(u.unit_type):
+				if not Balance._ENEMY_TYPE_TO_CLASS.has(u.unit_type):
 					continue
-				var k: String = TV._ENEMY_TYPE_TO_CLASS[u.unit_type]
+				var k: String = Balance._ENEMY_TYPE_TO_CLASS[u.unit_type]
 				by_class[k] = int(by_class.get(k, 0)) + 1
 			if not by_class.is_empty():
 				WarStateManager.apply_friendly_reinforcement(sector_idx, by_class)

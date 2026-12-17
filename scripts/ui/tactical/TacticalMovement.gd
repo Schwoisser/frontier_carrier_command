@@ -5,6 +5,7 @@ extends RefCounted
 # `tv`. Code is moved verbatim apart from the tv. / TV. prefixes, so RNG draw
 # order, iteration order and float expression order are unchanged.
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 const TUnit = TV.TUnit
 
@@ -13,6 +14,27 @@ var tv: TV
 
 func _init(view: TV) -> void:
 	tv = view
+
+
+func tick_movement(delta: float) -> void:
+	tv._profiler.begin("ai_friendly")
+	for unit: TUnit in tv._units.values():
+		if unit.hull <= 0.0 or unit.docked or unit.team != 0:
+			continue
+		_move_friendly(unit, delta)
+		unit.push_trail()
+	tv._profiler.finish("ai_friendly")
+
+	tv._profiler.begin("ai_enemy")
+	for unit: TUnit in tv._units.values():
+		if unit.hull <= 0.0 or unit.docked or unit.team != 1:
+			continue
+		if unit.ai_controlled:
+			_move_enemy(unit, delta)
+		else:
+			_move_friendly(unit, delta)
+		unit.push_trail()
+	tv._profiler.finish("ai_enemy")
 
 
 func _move_friendly(unit: TUnit, delta: float) -> void:
@@ -60,7 +82,7 @@ func _player_cluster_centroid(from: Vector2, radius: float) -> Vector2:
 	# applies hull/dock filters and the radius distance check.
 	var sum := Vector2.ZERO
 	var weight := 0.0
-	for u: TUnit in tv._bucket_unit_candidates(from, 0, radius):
+	for u: TUnit in tv._sensors._bucket_unit_candidates(from, 0, radius):
 		var w := maxf(0.05, u.hull)
 		sum += u.position * w
 		weight += w
@@ -81,7 +103,7 @@ func _carrier_standoff_drift(unit: TUnit, delta: float) -> bool:
 		centroid = unit.pcc_cache_value
 	else:
 		centroid = _player_cluster_centroid(
-			unit.position, TV.CARRIER_DRIFT_TRIGGER_RANGE
+			unit.position, Balance.CARRIER_DRIFT_TRIGGER_RANGE
 		)
 		unit.pcc_cache_value = centroid
 		unit.pcc_cache_until = tv._mission_time + 0.2
@@ -99,7 +121,7 @@ func _carrier_standoff_drift(unit: TUnit, delta: float) -> bool:
 	# at full speed; beyond that, ease off to half so the carrier doesn't
 	# disengage entirely from the brawl it just oriented on.
 	var away := -to_threat / dist
-	var push_mul := 1.0 if dist < TV.CARRIER_DRIFT_MIN_DIST else 0.5
+	var push_mul := 1.0 if dist < Balance.CARRIER_DRIFT_MIN_DIST else 0.5
 	var desired_v := away * unit.speed * push_mul
 	var dv := desired_v - unit.velocity
 	var max_dv := unit.accel * delta
@@ -116,7 +138,7 @@ func _carrier_standoff_drift(unit: TUnit, delta: float) -> bool:
 
 func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 	if unit.speed < 1.0:
-		var idle_tgt := _nearest_in_range(unit.position, enemy_team, unit.attack_range * 2.0)
+		var idle_tgt := tv._sensors.nearest_in_range(unit.position, enemy_team, unit.attack_range * 2.0)
 		if idle_tgt:
 			var desired := (idle_tgt.position - unit.position).angle()
 			unit.facing = tv._tc_combat._rotate_toward(unit.facing, desired, unit.turn_rate * delta)
@@ -138,12 +160,12 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 			# (and keeps engaging if it survives — won't fall back to "probe").
 			# Reaching the waypoint counts as an escape and despawns the unit.
 			tv._tc_combat._steer_toward(unit, unit.destination, delta)
-			if unit.position.distance_to(unit.destination) < TV.INTERCEPT_ESCAPE_DIST:
-				tv._intercept_frigate_escape(unit)
+			if unit.position.distance_to(unit.destination) < Balance.INTERCEPT_ESCAPE_DIST:
+				tv._mission_spawns._intercept_frigate_escape(unit)
 				return
-			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			var seen := tv._sensors.nearest_in_range(unit.position, enemy_team, unit.detect_range)
 			if seen:
-				tv._make_aggressive(unit)
+				tv._spawner._make_aggressive(unit)
 				unit.target_id = seen.id
 				unit.ai_state = "pursue"
 
@@ -153,7 +175,7 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 				cos(unit.patrol_angle), sin(unit.patrol_angle)
 			) * unit.patrol_radius
 			tv._tc_combat._steer_toward(unit, dest, delta)
-			var tgt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			var tgt := tv._sensors.nearest_in_range(unit.position, enemy_team, unit.detect_range)
 			if tgt:
 				unit.ai_state = "pursue"
 				unit.target_id = tgt.id
@@ -173,24 +195,24 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 			# Acquire at a felt range (floor ≥ SWEEP_AMBUSH_ACQUIRE), not knife
 			# distance, so the spring reads on the 8x map and survives large
 			# per-frame steps under time-acceleration.
-			var acq := maxf(unit.detect_range, TV.SWEEP_AMBUSH_ACQUIRE)
-			var seen := _nearest_in_range(unit.position, enemy_team, acq)
+			var acq := maxf(unit.detect_range, Balance.SWEEP_AMBUSH_ACQUIRE)
+			var seen := tv._sensors.nearest_in_range(unit.position, enemy_team, acq)
 			if seen:
 				# Spring the whole nest at once: wake every co-nebula ambusher so
 				# the trap reads as one dramatic beat, not a staggered trickle.
-				tv._wake_co_nebula_ambushers(unit, seen.id)
+				tv._mission_spawns._wake_co_nebula_ambushers(unit, seen.id)
 
 		"hunt":
 			# Repath every SEARCH_REPATH_INTERVAL toward the nearest opposing
 			# unit. Waypoint is committed between repaths so a fast wing can't
 			# outrun a constantly-recomputed search vector.
 			if unit.search_repath_timer <= 0.0:
-				var closest := tv._nearest_team_unit(unit.position, enemy_team)
-				unit.search_waypoint = closest.position if closest else tv._scan_nodes_centroid()
-				unit.search_repath_timer = TV.SEARCH_REPATH_INTERVAL
+				var closest := tv._sensors._nearest_team_unit(unit.position, enemy_team)
+				unit.search_waypoint = closest.position if closest else tv._missions._scan_nodes_centroid()
+				unit.search_repath_timer = Balance.SEARCH_REPATH_INTERVAL
 			unit.search_repath_timer -= delta
 			tv._tc_combat._steer_toward(unit, unit.search_waypoint, delta)
-			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			var seen := tv._sensors.nearest_in_range(unit.position, enemy_team, unit.detect_range)
 			if seen:
 				unit.ai_state = "pursue"
 				unit.target_id = seen.id
@@ -198,19 +220,19 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 		"advance":
 			# Close the distance toward the nearest opposing unit, no range
 			# cap. Flips to pursue once a target enters detect range.
-			var seen := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+			var seen := tv._sensors.nearest_in_range(unit.position, enemy_team, unit.detect_range)
 			if seen:
 				unit.ai_state = "pursue"
 				unit.target_id = seen.id
 			else:
-				var tgt := tv._nearest_team_unit(unit.position, enemy_team)
+				var tgt := tv._sensors._nearest_team_unit(unit.position, enemy_team)
 				if tgt:
 					tv._tc_combat._steer_toward(unit, tgt.position, delta)
 
 		"pursue":
 			var tgt: TUnit = tv._units.get(unit.target_id) as TUnit
 			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
-				var nxt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+				var nxt := tv._sensors.nearest_in_range(unit.position, enemy_team, unit.detect_range)
 				if nxt == null:
 					unit.ai_state = "advance" if unit.is_aggressive else "patrol"
 					unit.target_id = -1
@@ -229,7 +251,7 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 		"attack":
 			var tgt: TUnit = tv._units.get(unit.target_id) as TUnit
 			if tgt == null or tgt.hull <= 0.0 or tgt.docked:
-				var nxt := _nearest_in_range(unit.position, enemy_team, unit.detect_range)
+				var nxt := tv._sensors.nearest_in_range(unit.position, enemy_team, unit.detect_range)
 				if nxt == null:
 					unit.ai_state = "advance" if unit.is_aggressive else "patrol"
 					unit.target_id = -1
@@ -243,11 +265,6 @@ func _capital_ai_step(unit: TUnit, delta: float, enemy_team: int) -> void:
 			else:
 				var side := 1.0 if (unit.id % 2 == 0) else -1.0
 				tv._tc_combat._steer_toward(unit, tv._tc_combat._pursuit_aim_point(unit, tgt, side), delta)
-
-
-func _nearest_in_range(from: Vector2, team: int, max_dist: float) -> TUnit:
-	return tv._nearest_friendly_in_range(from, max_dist) if team == 0 \
-			else tv._nearest_enemy_to_pos(from, max_dist)
 
 
 # Friendly NPC capitals (BATTLE) — target team 1.
@@ -299,7 +316,7 @@ func _carrier_broadside_threat(carrier: TUnit) -> TUnit:
 	# Side-relative (a team-1 human or bot carrier broadsides team-0 capitals).
 	var seen: Dictionary = tv._vis_set_for(carrier.team)
 	var foe_team: int = 1 if carrier.team == 0 else 0
-	for u: TUnit in tv._bucket_unit_candidates(carrier.position, foe_team, TV.BROADSIDE_TRIGGER_RANGE):
+	for u: TUnit in tv._sensors._bucket_unit_candidates(carrier.position, foe_team, Balance.BROADSIDE_TRIGGER_RANGE):
 		if not tv._is_capital(u):
 			continue
 		if not seen.has(u.id):
@@ -334,7 +351,7 @@ func _try_carrier_broadside(carrier: TUnit, delta: float) -> bool:
 		carrier.broadside_target_id = -1
 		return false
 	carrier.broadside_target_id = threat.id
-	carrier.broadside_until = tv._mission_time + TV.BROADSIDE_RENEW_TTL
+	carrier.broadside_until = tv._mission_time + Balance.BROADSIDE_RENEW_TTL
 	# Pick the closer beam — whichever side requires less rotation. desired
 	# heading puts the threat at +PI/2 (starboard) or -PI/2 (port) in carrier-
 	# local space, i.e. carrier's facing is perpendicular to the threat axis.
@@ -362,10 +379,10 @@ func _try_carrier_pd_curtain(carrier: TUnit) -> void:
 		return
 	if tv._projectiles.is_empty():
 		return
-	var trigger_r2 := TV.PD_BUBBLE_TRIGGER_RANGE * TV.PD_BUBBLE_TRIGGER_RANGE
+	var trigger_r2 := Balance.PD_BUBBLE_TRIGGER_RANGE * Balance.PD_BUBBLE_TRIGGER_RANGE
 	var missiles := 0
 	var torps := 0
-	for p: Dictionary in tv._tc_combat._enemy_projectiles_near(carrier.position, TV.PD_BUBBLE_TRIGGER_RANGE):
+	for p: Dictionary in tv._ordnance._enemy_projectiles_near(carrier.position, Balance.PD_BUBBLE_TRIGGER_RANGE):
 		if int(p.get("target_id", -1)) != carrier.id:
 			continue
 		if Vector2(p["pos"]).distance_squared_to(carrier.position) > trigger_r2:
@@ -373,9 +390,9 @@ func _try_carrier_pd_curtain(carrier: TUnit) -> void:
 		match String(p["kind"]):
 			"missile": missiles += 1
 			"torpedo": torps += 1
-	if missiles >= TV.PD_BUBBLE_TRIGGER_MISSILES or torps >= TV.PD_BUBBLE_TRIGGER_TORPS:
+	if missiles >= Balance.PD_BUBBLE_TRIGGER_MISSILES or torps >= Balance.PD_BUBBLE_TRIGGER_TORPS:
 		carrier.pd_bubble_charges -= 1
-		carrier.pd_bubble_until = tv._mission_time + TV.PD_BUBBLE_DURATION
+		carrier.pd_bubble_until = tv._mission_time + Balance.PD_BUBBLE_DURATION
 		tv._notif("PD CURTAIN ENGAGED", 2.5)
 
 
@@ -426,17 +443,17 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 	# (enemy swarm or inbound missile) can fire any frame, not only when a
 	# threat is being engaged. Ticking here covers ESCORT idle and PATROL.
 	if wing.unit_type == "GUNSHIP":
-		tv._try_passive_flak_cloud(wing)
+		tv._abilities._try_passive_flak_cloud(wing)
 	# Fighter passive Split-S — wing-level reflex. Trigger evaluates on the
 	# leader (charges live there); on fire, the speed/turn boost and the
 	# missile-lock break stamp on every craft so the flight breaks together.
 	if wing.unit_type == "FIGHTER":
-		tv._try_passive_split_s(wing, delta)
+		tv._abilities._try_passive_split_s(wing, delta)
 	# Scout passive ping triggers — first-contact, RECON arrival, retreat.
 	# Order-agnostic for first-contact (always tick); the RECON-specific
 	# triggers gate on order inside the helper.
 	if wing.unit_type == "SCOUT":
-		tv._try_passive_scout_ping(wing)
+		tv._abilities._try_passive_scout_ping(wing)
 	# Hull-based RTB (player small craft only — capitals don't dock, enemies
 	# have their own RTB ladder in _move_enemy_wing). Mean-hull read across
 	# living craft matches the wings-panel HP bar, so the trigger fires when
@@ -450,27 +467,27 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 			var hull_sum := 0.0
 			for c: TUnit in crew:
 				hull_sum += c.hull
-			if hull_sum / float(crew.size()) <= TV.PLAYER_WING_RTB_HULL:
-				tv._assign_order(wing, TV.WingOrder.RECALL)
+			if hull_sum / float(crew.size()) <= Balance.PLAYER_WING_RTB_HULL:
+				tv._commands._assign_order(wing, TV.WingOrder.RECALL)
 				tv._notif("%s — DAMAGED, RTB" % tv._hull_label(wing), 3.0)
 	match wing.order:
 		TV.WingOrder.ESCORT:
 			var carrier: TUnit = tv._carrier_for(wing)
 			if carrier != null:
-				var threat: TUnit = tv._nearest_enemy_to_carrier(carrier, TV.ESCORT_THREAT_RANGE)
+				var threat: TUnit = tv._sensors._nearest_enemy_to_carrier(carrier, Balance.ESCORT_THREAT_RANGE)
 				if wing.unit_type == "GUNSHIP":
 					# Anchored Screen — orbit the protectee at SCREEN_ORBIT_RADIUS
 					# even when a threat exists. Omni cannons fire from the orbit
 					# arc; the flak passive handles burst defence. Falls through
 					# to standard pursuit only when no protectee is in range.
-					var protectee: TUnit = tv._gunship_protectee(wing)
+					var protectee: TUnit = tv._abilities._gunship_protectee(wing)
 					if protectee != null:
 						wing.patrol_angle = fmod(
 							wing.patrol_angle + delta * 0.9, TAU
 						)
 						var orbit_dest: Vector2 = protectee.position + Vector2(
 							cos(wing.patrol_angle), sin(wing.patrol_angle)
-						) * TV.GUNSHIP_SCREEN_ORBIT_RADIUS
+						) * Balance.GUNSHIP_SCREEN_ORBIT_RADIUS
 						tv._tc_combat._steer_toward(wing, orbit_dest, delta)
 						return
 					if threat != null:
@@ -482,7 +499,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 					# Picket — slot ahead of the carrier on the threat vector
 					# instead of trailing behind. AA screen meets the threat
 					# before it reaches the slow strikers / carrier.
-					var dest_p: Vector2 = tv._frigate_picket_dest(carrier)
+					var dest_p: Vector2 = tv._abilities._frigate_picket_dest(carrier)
 					if wing.position.distance_to(dest_p) > 15.0:
 						tv._tc_combat._steer_toward(wing, dest_p, delta)
 					else:
@@ -502,15 +519,15 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 							wing.turn_rate * delta)
 
 		TV.WingOrder.ATTACK:
-			var tgt: TUnit = tv._tc_combat._attack_pick_target(wing)
+			var tgt: TUnit = tv._targeting._attack_pick_target(wing)
 			if tgt:
 				tv._tc_combat._engage_target(wing, tgt, delta)
 			else:
 				# No visible target — head to nearest last-known position
-				var lk := tv._nearest_last_known_pos(wing.position, wing.team,
-					TV._ATTACK_PREFER_TYPES)
+				var lk := tv._sensors._nearest_last_known_pos(wing.position, wing.team,
+					Balance._ATTACK_PREFER_TYPES)
 				if lk == Vector2.ZERO:
-					lk = tv._nearest_last_known_pos(wing.position, wing.team, [])
+					lk = tv._sensors._nearest_last_known_pos(wing.position, wing.team, [])
 				if lk != Vector2.ZERO:
 					if wing.position.distance_to(lk) > 80.0:
 						tv._tc_combat._steer_toward(wing, lk, delta)
@@ -568,7 +585,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 					if not (eid in tv._units):
 						continue
 					var enemy: TUnit = tv._units[eid]
-					if enemy.hull > 0.0 and wing.position.distance_to(enemy.position) < TV.SCOUT_SAFE_DIST:
+					if enemy.hull > 0.0 and wing.position.distance_to(enemy.position) < Balance.SCOUT_SAFE_DIST:
 						var away := (wing.position - enemy.position).normalized()
 						tv._tc_combat._steer_toward(wing, wing.position + away * 300.0, delta)
 						break
@@ -596,7 +613,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 					wing.dock_timer  = tv._dock_time(wing, damage)
 					wing.dock_total  = wing.dock_timer
 					wing.repair_rate = damage / wing.dock_timer if wing.dock_timer > 0.0 else 0.0
-					tv._consume_carrier_ammo_on_dock(wing)
+					tv._logistics._consume_carrier_ammo_on_dock(wing)
 					print("[Tactical] Wing %s RTB — docked, %.0fs rearm." % [wing.unit_type, wing.dock_timer])
 				else:
 					tv._tc_combat._steer_toward(wing, carrier.position, delta)
@@ -604,7 +621,7 @@ func _move_wing(wing: TUnit, delta: float) -> void:
 
 func _move_enemy(unit: TUnit, delta: float) -> void:
 	# Carrier-class enemies tick their launch cadence regardless of speed.
-	if TV.ENEMY_HANGAR_COMPOSITION.has(unit.unit_type):
+	if Balance.ENEMY_HANGAR_COMPOSITION.has(unit.unit_type):
 		tv._tc_combat._tick_enemy_hangar(unit, delta)
 		# Focus broker — one pick per carrier, refreshed at FOCUS_BROKER_INTERVAL
 		# cadence with FOCUS_BROKER_LOCK hysteresis. Airborne wings of this
@@ -646,7 +663,7 @@ func _move_enemy(unit: TUnit, delta: float) -> void:
 # escape (one less kill toward the LOGISTIC_STRIKE objective). Spawns a
 # jump-out flash so the player sees the convoy slipping through.
 func _logistic_transport_escape(transport: TUnit) -> void:
-	tv._tc_combat._jump_in(transport.position)   # reuse the jump flash visual
+	tv._effects._jump_in(transport.position)   # reuse the jump flash visual
 	tv._logistic_escaped += 1
 	tv._logistic_transport_ids.erase(transport.id)
 	# Hand the primary-target ring to the next live transport, if any.
@@ -691,7 +708,7 @@ func _resolve_logistic_strike(destroyed_real: int) -> void:
 # Mirrors _logistic_transport_escape — jump flash, hand-off the primary tag
 # to the next live transport so the HUD keeps tracking the spearhead.
 func _resupply_transport_delivered(transport: TUnit) -> void:
-	tv._tc_combat._jump_in(transport.position)   # reuse jump flash visual
+	tv._effects._jump_in(transport.position)   # reuse jump flash visual
 	tv._resupply_delivered += 1
 	tv._resupply_transport_ids.erase(transport.id)
 	if transport.id == tv._escort_id:

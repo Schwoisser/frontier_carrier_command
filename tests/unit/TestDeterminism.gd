@@ -14,13 +14,9 @@ extends "res://tests/TestBase.gd"
 # canonical state hash catches the whole class. It is the cheap, fully automated
 # half of the determinism guarantee.
 #
-# What it does NOT prove, and why that is handled elsewhere: it cannot catch sim
-# logic that branches on PER-CLIENT state which happens to be constant within
-# one process (TacticalView._local_team, _selected_id, cam_zoom). That invariant
-# is held by construction instead — _local_team and the _is_local_unit /
-# _is_friendly_view / _fog_hidden helpers are documented as rendering-and-HUD
-# only, and the sim reads the side-indexed visibility sets, which are identical
-# on every peer. A reviewer checking a new sim branch should check that rule.
+# The second run varies local presentation state. Both runs still use the same
+# local team, so review new simulation branches for dependencies on local fog
+# or ownership. Simulation decisions should use the side-indexed visibility sets.
 #
 # The two sims are run SEQUENTIALLY rather than side-by-side: TacticalView talks
 # to the GameManager / WarStateManager autoload singletons, so two live instances
@@ -47,8 +43,8 @@ func _init() -> void:
 
 func run() -> void:
 	var a := _replay(_command_log())
-	var b := _replay(_command_log())
-	_compare("identical seed + command log", a, b)
+	var b := _replay(_command_log(), true)
+	_compare("same commands with different local presentation", a, b)
 
 	# A DIFFERENT command log must produce a different trajectory. Without this
 	# the suite would still pass if compute_state_hash were stubbed to a
@@ -97,7 +93,7 @@ func _test_twin_hardpoints_get_distinct_index() -> void:
 # Boot a fresh campaign + tactical view, apply `log` at its scheduled ticks,
 # step TICKS fixed steps, and return the checkpoint hashes.
 #   log: { tick:int -> Array[CommandData] }
-func _replay(log: Dictionary) -> Dictionary:
+func _replay(log: Dictionary, vary_presentation: bool = false) -> Dictionary:
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree == null:
 		return {"hashes": [], "units": 0}
@@ -110,6 +106,14 @@ func _replay(log: Dictionary) -> Dictionary:
 	# it by hand so the tick count is exact.
 	view.set_process(false)
 	tree.root.add_child(view)
+
+	if vary_presentation:
+		view.ui.selected_id = -1
+		view.ui.insysjump_armed = true
+		view.cam_zoom = 0.06
+		view._profiler.hud_visible = true
+		view._notif("Local replay message", 2.0)
+		view._effects.flashes.append({"pos": Vector2.ZERO, "ttl": 1.0})
 
 	var hashes: Array = []
 	for t in range(1, TICKS + 1):

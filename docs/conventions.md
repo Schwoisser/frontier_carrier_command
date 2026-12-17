@@ -37,7 +37,7 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 - **Single source of truth for canonical enums.**
   Why: e.g. `MissionData.MissionType` is *the* mission-type enum — every screen, mission generator, and save/load path imports it. Defining a parallel enum elsewhere drifts silently and corrupts saves. Each game enum has one canonical home, listed in `CLAUDE.md` § Data Classes.
 - **Reference a newly-added `class_name` via `const X = preload(...)`, not its bare global name.**
-  Why: the editor populates `.godot/global_script_class_cache.cfg` (gitignored) on import — that cache is what makes a bare `class_name` resolvable globally. A headless / CLI run from a clean checkout may not have regenerated it yet, so a bare-name reference to a *brand-new* class can fail to resolve on a cold boot. `const Foo = preload("res://path/Foo.gd")` (or preload the `.tscn`) resolves deterministically regardless of the cache. See `TacticalView.gd`'s `StrategicOverlayScene` / `DrydockOverlayScene` preloads (the classes declare `class_name`, but `TacticalView` preloads them rather than naming them globally).
+  Why: the editor populates `.godot/global_script_class_cache.cfg` (gitignored) on import — that cache is what makes a bare `class_name` resolvable globally. A headless / CLI run from a clean checkout may not have regenerated it yet, so a bare-name reference to a *brand-new* class can fail to resolve on a cold boot. `const Foo = preload("res://path/Foo.gd")` (or preload the `.tscn`) resolves deterministically regardless of the cache. See the `StrategicOverlayScene` and `DrydockOverlayScene` preloads in `TacticalOverlays.gd`.
 
 ## Misc Built-ins
 
@@ -73,6 +73,6 @@ Gotchas — things that fail at compile or runtime if you forget. For project an
 ## RNG
 
 - **Use a per-call `RandomNumberGenerator` for deterministic generation; `randi()` is global and unseeded across sessions.**
-  Why: campaign procedural systems (sector map, mission rolls) need reproducibility for testing and save-replay. Construct an `RNG` with an explicit `seed`, pass it down the call stack. In **deterministic generators** (sector map, mission rolls, save-replay) don't mix `randi()` / `randf()` with a seeded RNG — the global state pollutes the seed. In non-deterministic systems (combat resolution, hit rolls) the global RNG is fine and `TacticalView.gd` uses it freely.
+  Why: campaign procedural systems (sector map, mission rolls) need reproducibility for testing and save-replay. Construct an `RNG` with an explicit `seed`, pass it down the call stack. In **deterministic generators** (sector map, mission rolls, save-replay) don't mix `randi()` / `randf()` with a seeded RNG — the global state pollutes the seed. Tactical combat uses `SimRandom` keys derived from synchronized state. Keep hit, damage and evasion rolls deterministic across lockstep peers.
 - **`RandomNumberGenerator.new()` without `randomize()` produces the same sequence every run.**
   Why: useful for tests, surprising in production. Either call `rng.randomize()` for entropy, or seed explicitly: `rng.seed = mission_seed`.

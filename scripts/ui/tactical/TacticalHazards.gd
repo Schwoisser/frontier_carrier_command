@@ -5,6 +5,7 @@ extends RefCounted
 # `tv`. Code is moved verbatim apart from the tv. / TV. prefixes, so RNG draw
 # order, iteration order and float expression order are unchanged.
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 const TUnit = TV.TUnit
 const SimRand = preload("res://scripts/net/SimRandom.gd")
@@ -43,7 +44,7 @@ func _apply_hazard_pushback(delta: float) -> void:
 		var nudge := Vector2.ZERO
 		for h in tv._asteroid_hazards:
 			var hc: Vector2 = h["center"]
-			var hr: float   = float(h["radius"]) + TV.ASTEROID_PUSH_MARGIN
+			var hr: float   = float(h["radius"]) + Balance.ASTEROID_PUSH_MARGIN
 			var off := a.position - hc
 			var d := off.length()
 			if d > 0.01 and d < hr:

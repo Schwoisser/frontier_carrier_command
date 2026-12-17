@@ -5,6 +5,7 @@ extends RefCounted
 ## Moved out of TacticalView.gd (pure structural refactor). All state stays
 ## on the view: this helper reads and writes it through `tv`.
 
+const Balance = preload("res://scripts/ui/tactical/TacticalBalance.gd")
 const TV = preload("res://scripts/ui/TacticalView.gd")
 
 var tv: TV
@@ -93,10 +94,10 @@ func _load_sector(dest_idx: int, pid: int = -1) -> void:
 	tv._spawner._sync_co_located_battle()
 	# Re-select first airborne wing.
 	if is_local:
-		tv._selected_id = -1
+		tv.ui.selected_id = -1
 		for u: TV.TUnit in tv._units.values():
 			if u.is_wing and tv._is_local_unit(u) and not u.docked:
-				tv._selected_id = u.id
+				tv.ui.selected_id = u.id
 				break
 	tv._paused = false
 	tv.queue_redraw()
@@ -133,10 +134,10 @@ func _reciprocal_arrival(origin_idx: int) -> Array:
 func _apply_jump_cost(pid: int = GameManager.local_peer_id) -> void:
 	var target: Object = TV.CampaignCmds.commander(pid)
 	if target == GameManager:
-		GameManager.consume_resources(TV.JUMP_FUEL_COST, 0.0, 0.0, 0.0)
+		GameManager.consume_resources(Balance.JUMP_FUEL_COST, 0.0, 0.0, 0.0)
 		TV.CampaignCmds.sync_local(GameManager)
 	elif target != null:
-		target.fuel = maxf(0.0, float(target.fuel) - TV.JUMP_FUEL_COST)
+		target.fuel = maxf(0.0, float(target.fuel) - Balance.JUMP_FUEL_COST)
 
 
 # Inter-sector travel (Part 2), local entry point. Guards (valid neighbour,
@@ -156,7 +157,7 @@ func _begin_jump(neighbor_idx: int) -> void:
 	# navigation); the brief success/failure banner window blocks it.
 	if not tv._can_navigate():
 		return
-	if GameManager.fuel < TV.JUMP_FUEL_COST:
+	if GameManager.fuel < Balance.JUMP_FUEL_COST:
 		return
 	tv.submit_command(TV.CommandDataScript.travel_jump(tv._carrier_id, neighbor_idx))
 
@@ -177,7 +178,7 @@ func _apply_travel_jump(carrier: TV.TUnit, dest: int) -> void:
 		return
 	var pid: int = carrier.owner_peer_id
 	var cmdr: Object = TV.CampaignCmds.commander(pid)
-	if cmdr == null or float(cmdr.fuel) < TV.JUMP_FUEL_COST:
+	if cmdr == null or float(cmdr.fuel) < Balance.JUMP_FUEL_COST:
 		return
 	tv._get_driver().queue_travel(tv, pid, dest)
 
@@ -224,17 +225,9 @@ func _unload_sector() -> void:
 	# Transient visual / projectile lists — a shot must not cross sectors.
 	tv._projectiles.clear()
 	tv._proj_next_id = 0    # restart the deterministic projectile-id stream per sector
-	tv._tracers.clear()
-	tv._flashes.clear()
-	tv._explosions.clear()
-	tv._shield_seen.clear()
-	tv._shield_hit_at.clear()
-	tv._jump_flashes.clear()
-	tv._jump_fx.clear()          # hyperspace bursts — must not linger into the next sector
+	tv._effects.clear_sector()
+	tv._feedback.clear_sector()
 	tv._pings.clear()
-	# War-tick feedback chips are mission-only; don't leak onto the next sector's HUD.
-	tv._wartick_chips.clear()
-	tv._wartick_pending_flips.clear()
 	# Fog of war is per-sector.
 	tv._last_known_by_team = {0: {}, 1: {}}
 	tv._visible_enemy_ids.clear()
@@ -271,7 +264,7 @@ func _unload_sector() -> void:
 	tv._carrier_strike_reinforce_idx = 0
 	tv._encounter_timer = 0.0
 	tv._primary_id = -1
-	tv._inspect_id = -1
+	tv.ui.inspect_id = -1
 	tv._resupply_runs.clear()
 
 
@@ -473,12 +466,12 @@ func _abandon_mission_on_departure(pid: int) -> void:
 		# would — the jump path bypasses _end_mission.
 		var was_flip_suppressed := _flip_suppressed_for_mission()
 		if tv._mission.mission_type == MissionData.MissionType.RECON:
-			tv._mission.outcome_tier = tv._nodes_done()
-			tv._resolve_mission_consequences()
-			tv._notif("RECON BANKED — %d/3 NODES" % tv._nodes_done(), 3.0)
+			tv._mission.outcome_tier = tv._missions._nodes_done()
+			tv._mission_resolver._resolve_mission_consequences()
+			tv._notif("RECON BANKED — %d/3 NODES" % tv._missions._nodes_done(), 3.0)
 		else:
 			tv._retreated = true
-			tv._resolve_mission_consequences()
+			tv._mission_resolver._resolve_mission_consequences()
 			tv._notif("MISSION ABANDONED — TACTICAL WITHDRAWAL", 3.0)
 		if was_flip_suppressed:
 			_settle_occupied_flip()
@@ -536,7 +529,7 @@ func place_traveler(pid: int, origin_idx: int) -> void:
 func settle_and_release() -> void:
 	_settle_occupied_flip()
 	if tv._battle_roster != null:
-		tv._write_battle_result(-1)
+		tv._mission_resolver._write_battle_result(-1)
 	tv._battle_roster = null
 	tv._battle_active = false
 	tv._departed_owners.clear()
@@ -550,10 +543,10 @@ func focus_local_carrier() -> void:
 	if cid in tv._units:
 		tv._carrier_id = cid
 		tv.cam_pos = (tv._units[cid] as TV.TUnit).position
-	tv._selected_id = -1
+	tv.ui.selected_id = -1
 	for u: TV.TUnit in tv._units.values():
 		if u.is_wing and tv._is_local_unit(u) and not u.docked:
-			tv._selected_id = u.id
+			tv.ui.selected_id = u.id
 			break
 	tv.queue_redraw()
 
@@ -568,7 +561,7 @@ func _release_other_commanders(pid: int) -> void:
 		return
 	_flush_pending_kills()
 	tv._departed_owners[pid] = true   # not part of this settlement — it travels on
-	tv._write_battle_result(-1)
+	tv._mission_resolver._write_battle_result(-1)
 	for oid: int in tv._spawner._battle_owner_ids():
 		if oid != pid:
 			_remove_commander_units(oid)
@@ -629,10 +622,10 @@ func _remove_commander_units(pid: int) -> void:
 		tv._units.erase(id)
 	tv._carrier_ids.erase(pid)
 	_rebuild_wing_index()
-	if gone.has(tv._selected_id):
-		tv._selected_id = -1
-	if gone.has(tv._inspect_id):
-		tv._inspect_id = -1
+	if gone.has(tv.ui.selected_id):
+		tv.ui.selected_id = -1
+	if gone.has(tv.ui.inspect_id):
+		tv.ui.inspect_id = -1
 
 
 func _rebuild_wing_index() -> void:
