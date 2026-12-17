@@ -155,14 +155,14 @@ func _test_commander_outcome() -> void:
 	var v := _mount()
 	v._units[v._carrier_ids[BOT_FOE]].hull = 0.0
 	var spec = v._battle_roster
-	var human_out = v._build_commander_outcome(spec.commanders[0], 0)
-	var foe_out = v._build_commander_outcome(spec.commanders[2], 0)
+	var human_out = v._mission_resolver._build_commander_outcome(spec.commanders[0], 0)
+	var foe_out = v._mission_resolver._build_commander_outcome(spec.commanders[2], 0)
 	ok("human survived", human_out.survived)
 	eq("winner banks tier 2", int(human_out.objective_outcome_tier), 2)
 	ok("foe did not survive", not foe_out.survived)
 	eq("loser banks tier 0", int(foe_out.objective_outcome_tier), 0)
 	var roster_size: int = GameManager.player(BOT_ALLY).wings.size()
-	var ally_out = v._build_commander_outcome(spec.commanders[1], 0)
+	var ally_out = v._mission_resolver._build_commander_outcome(spec.commanders[1], 0)
 	var in_range: bool = not ally_out.wings_surviving.is_empty()
 	for w: Dictionary in ally_out.wings_surviving:
 		if int(w["wing_idx"]) < 0 or int(w["wing_idx"]) >= roster_size:
@@ -354,7 +354,7 @@ func _test_arrival_via_travel_jump() -> void:
 		_unmount(v)
 		return
 	GameManager.player(BOT_FOE).current_sector_idx = dest
-	v._load_sector(dest)
+	v._sector_lifecycle._load_sector(dest)
 	ok("travel into an occupied sector spawns its commander", v._carrier_ids.has(BOT_FOE))
 	ok("travel into an occupied sector starts the battle", v._battle_active)
 	eq("battle is for the destination", int(v._battle_roster.sector_idx), dest)

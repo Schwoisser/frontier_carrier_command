@@ -185,8 +185,8 @@ func run() -> void:
 
 	var scen0: Dictionary = SCENARIOS[0]
 	var a := _replay(_command_log(), scen0)
-	var b := _replay(_command_log(), scen0)
-	_compare("identical seed + command log", a, b)
+	var b := _replay(_command_log(), scen0, true)
+	_compare("same commands with different local presentation", a, b)
 
 	# A DIFFERENT command log must produce a different trajectory. Without this
 	# the suite would still pass if compute_state_hash were stubbed to a
@@ -245,7 +245,7 @@ func _test_twin_hardpoints_get_distinct_index() -> void:
 # ticks, step TICKS fixed steps, and return the checkpoint hashes keyed by tick.
 #   log:  { tick:int -> Array[CommandData] }
 #   scen: one entry of SCENARIOS
-func _replay(log: Dictionary, scen: Dictionary) -> Dictionary:
+func _replay(log: Dictionary, scen: Dictionary, vary_presentation: bool = false) -> Dictionary:
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree == null:
 		return {"hashes": {}, "units": 0}
@@ -270,6 +270,14 @@ func _replay(log: Dictionary, scen: Dictionary) -> Dictionary:
 	# it by hand so the tick count is exact.
 	view.set_process(false)
 	tree.root.add_child(view)
+
+	if vary_presentation:
+		view.ui.selected_id = -1
+		view.ui.insysjump_armed = true
+		view.cam_zoom = 0.06
+		view._profiler.hud_visible = true
+		view._notif("Local replay message", 2.0)
+		view._effects.flashes.append({"pos": Vector2.ZERO, "ttl": 1.0})
 
 	var hashes: Dictionary = {}
 	for t in range(1, TICKS + 1):

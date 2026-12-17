@@ -9,7 +9,6 @@ func run() -> void:
 	_test_fleet_strength()
 	_test_threat_level()
 	_test_control_label()
-	_test_recompute_strength()
 	_test_has_friendly_adjacent()
 	_test_enemy_intel_visible()
 
@@ -28,6 +27,11 @@ func _test_fleet_strength() -> void:
 	s.friendly_fleet = {"frigates": 2, "destroyers": 0, "cruisers": 0, "carriers": 0}
 	s.recompute_strength()
 	approx("friendly 2 frigates", s.friendly_strength, 2.0)
+
+	# One class alone pins its weight (the mixed sum above would not).
+	s.enemy_fleet = {"frigates": 0, "destroyers": 2, "cruisers": 0, "carriers": 0}
+	s.recompute_strength()
+	approx("enemy 2 destroyers = 4.0", s.enemy_strength, 4.0)
 
 
 func _test_threat_level() -> void:
@@ -62,15 +66,11 @@ func _test_control_label() -> void:
 	eq("CONTESTED label", s.control_label(), "CONTESTED")
 	s.control = SectorData.SectorControl.ENEMY
 	eq("ENEMY label", s.control_label(), "ENEMY")
-
-
-func _test_recompute_strength() -> void:
-	var s := SectorData.new()
-	s.enemy_fleet   = {"frigates": 0, "destroyers": 2, "cruisers": 0, "carriers": 0}
-	s.friendly_fleet = {"frigates": 3, "destroyers": 0, "cruisers": 0, "carriers": 0}
-	s.recompute_strength()
-	approx("enemy 2 destroyers = 4.0", s.enemy_strength, 4.0)
-	approx("friendly 3 frigates = 3.0", s.friendly_strength, 3.0)
+	# The ordinals are load-bearing: saves store them, and DebriefScreen's
+	# _ctrl_col / _ctrl_lbl match on the bare ints.
+	eq("FRIENDLY ordinal", int(SectorData.SectorControl.FRIENDLY), 0)
+	eq("CONTESTED ordinal", int(SectorData.SectorControl.CONTESTED), 1)
+	eq("ENEMY ordinal", int(SectorData.SectorControl.ENEMY), 2)
 
 
 func _test_has_friendly_adjacent() -> void:

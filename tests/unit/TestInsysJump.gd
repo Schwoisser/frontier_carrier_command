@@ -292,7 +292,7 @@ func _test_non_riders_stay_put() -> void:
 	# A team-0 NPC capital (owner 0, AI-driven) parked right beside the carrier.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 7
-	var npc: Object = v._new_npc_friendly("frigate", c.position + Vector2(150.0, 80.0), rng)
+	var npc: Object = v._mission_spawns._new_npc_friendly("frigate", c.position + Vector2(150.0, 80.0), rng)
 	# An enemy-side craft parked inside the formation radius, so proximity alone
 	# can't be what keeps it out.
 	var foe_wings: Array = _wings_of(v, FOE)

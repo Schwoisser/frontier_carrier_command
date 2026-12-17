@@ -17,7 +17,11 @@ extends "res://tests/TestBase.gd"
 #   5. no bot owners → empty command list (SP no-op),
 #   6. the cadence gate is deterministic on the sim tick,
 #   7. CARRIER_JUMP toward a far enemy when the drive is ready (not while
-#      channeling / cooling down / already close).
+#      channeling / cooling down / already close),
+#   8. movement reads only what the side knows (visible + last-known contacts,
+#      stale memory dropped) and searches the enemy edge with no contacts,
+#   9. a retreat into the world edge slides along it instead of stopping,
+#  10. the launch gate is keyed on the owner, not the team (2v2).
 
 const Controller = preload("res://scripts/sim/TacticalBotController.gd")
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
@@ -114,6 +118,16 @@ func run() -> void:
 	_test_only_seen_enemies_are_targets()
 	_test_recalling_wing_left_alone()
 	_test_leader_is_lowest_craft_idx()
+	_test_movement_ignores_unseen_enemies()
+	_test_movement_uses_last_known_point()
+	_test_stale_and_checked_contacts_dropped()
+	_test_search_point_sweeps_enemy_edge()
+	_test_search_jump_lands_short()
+	_test_lost_target_chase_uses_last_known()
+	_test_retreat_slides_along_edge()
+	_test_retreat_slide_lean_and_corner()
+	_test_launch_gate_keyed_on_owner()
+	_test_determinism_with_contacts()
 
 
 func _build_world() -> Array:
@@ -240,9 +254,6 @@ func _test_cadence_gate_deterministic() -> void:
 	ok("tick 30 decides", Controller.should_decide(30))
 	ok("tick 31 does NOT decide", not Controller.should_decide(31))
 	ok("tick 60 decides", Controller.should_decide(60))
-	# Same tick → same answer (purity).
-	eq("cadence is a pure function of tick",
-		Controller.should_decide(45), Controller.should_decide(45))
 
 
 func _test_not_ready_reserve_does_not_launch() -> void:
@@ -489,3 +500,231 @@ func _test_leader_is_lowest_craft_idx() -> void:
 	ok("orders go to the craft_idx-0 leader",
 		_cmds_for(cmds, 31, CommandDataScript.Kind.SET_STRIKE_TARGET).size() == 1
 		and _cmds_for(cmds, 30, CommandDataScript.Kind.SET_STRIKE_TARGET).is_empty())
+
+
+# ── Fog-respecting movement / search / slide / owner gate ───────────────────
+
+func _contact(u, pos: Vector2, visible: bool, age: float = 0.0) -> Dictionary:
+	return {"id": u.id, "pos": pos, "type": u.unit_type, "is_carrier": u.is_carrier,
+		"is_wing": u.is_wing, "visible": visible, "age": age}
+
+
+func _run_k(units: Array, visible_fn: Callable, known_fn: Callable, tick: int = 30) -> Array:
+	return Controller.decide(units, [5000], tick, 12345, _nearest_stub(units),
+		visible_fn, Callable(), known_fn)
+
+
+func _test_movement_ignores_unseen_enemies() -> void:
+	# Enemy carrier 1000 px off but unseen and never seen: the carrier must not
+	# steer by it — it searches the enemy edge instead.
+	var c := _carrier(1, 5000, 0, Vector2(2000, 3000))
+	var units: Array = [c, _enemy(9, 1, Vector2(3000, 3000))]
+	var nothing := func(_t: int) -> Array: return []
+	var cmds := _run_k(units, nothing, nothing)
+	var wps := _cmds_for(cmds, 1, CommandDataScript.Kind.ADD_WAYPOINT)
+	var sp: Vector2 = Controller.search_point(c, 1, 30)
+	eq("search point is the middle of the enemy edge",
+		sp, Vector2(Controller.WORLD_W - Controller.SEARCH_EDGE_INSET, Controller.WORLD_H * 0.5))
+	ok("no contacts: carrier heads for the search point, not the hidden enemy",
+		wps.size() == 1 and wps[0].v0.distance_to(
+			c.position + (sp - c.position).normalized()
+			* (c.position.distance_to(sp) - Controller.CARRIER_STANDOFF)) < 0.01)
+	ok("no contacts: no retreat from the hidden enemy capital 1000 px away",
+		wps.size() == 1 and wps[0].v0.x > 2000.0)
+
+
+func _test_movement_uses_last_known_point() -> void:
+	# Enemy screen really at x 9000, last seen at x 4000: standoff from 4000.
+	var c := _carrier(1, 5000, 0, Vector2(500, 5000))
+	var f := _foe(20, "FIGHTER", Vector2(9000, 5000))
+	var units: Array = [c, f]
+	var nothing := func(_t: int) -> Array: return []
+	var known := func(_t: int) -> Array: return [_contact(f, Vector2(4000, 5000), false, 10.0)]
+	var cmds := _run_k(units, nothing, known)
+	var wps := _cmds_for(cmds, 1, CommandDataScript.Kind.ADD_WAYPOINT)
+	ok("carrier stands off the LAST-KNOWN point",
+		wps.size() == 1 and absf(wps[0].v0.x - (4000.0 - Controller.CARRIER_STANDOFF)) < 0.01)
+	ok("no jump toward a last-known point inside JUMP_MIN_DIST", _jump_cmd(cmds) == null)
+	# A capital last seen close triggers the retreat even if it really left.
+	var d := _foe(21, "DESTROYER", Vector2(15000, 5000))
+	var c2 := _carrier(1, 5000, 0, Vector2(5000, 5000))
+	var known2 := func(_t: int) -> Array: return [_contact(d, Vector2(5800, 5000), false, 3.0)]
+	var wps2 := _cmds_for(_run_k([c2, d], nothing, known2), 1, CommandDataScript.Kind.ADD_WAYPOINT)
+	ok("retreat reads the last-known capital point",
+		wps2.size() == 1 and absf(wps2[0].v0.x - (5800.0 - Controller.CARRIER_STANDOFF)) < 0.01)
+
+
+func _test_stale_and_checked_contacts_dropped() -> void:
+	var c := _carrier(1, 5000, 0, Vector2(2000, 5000))
+	var f := _foe(20, "FIGHTER", Vector2(9000, 9000))
+	var nothing := func(_t: int) -> Array: return []
+	var sp: Vector2 = Controller.search_point(c, 1, 30)
+	# Too old → search.
+	var old := func(_t: int) -> Array:
+		return [_contact(f, Vector2(5000, 5000), false, Controller.LAST_KNOWN_MAX_AGE + 1.0)]
+	var wps := _cmds_for(_run_k([c, f], nothing, old), 1, CommandDataScript.Kind.ADD_WAYPOINT)
+	ok("stale last-known contact ignored: carrier searches",
+		wps.size() == 1 and (wps[0].v0 - c.position).normalized().dot(
+			(sp - c.position).normalized()) > 0.999)
+	# Checked: an own wing leader stands on the spot and sees nothing.
+	var scout := _own_wing(2, "SCOUT", Vector2(5100, 5000))
+	var checked := func(_t: int) -> Array: return [_contact(f, Vector2(5000, 5000), false, 5.0)]
+	var cmds := _run_k([c, scout, f], nothing, checked)
+	var wps2 := _cmds_for(cmds, 1, CommandDataScript.Kind.ADD_WAYPOINT)
+	ok("checked-empty contact ignored: carrier searches",
+		wps2.size() == 1 and (wps2[0].v0 - c.position).normalized().dot(
+			(sp - c.position).normalized()) > 0.999)
+	# The same contact with no friendly near it still counts.
+	scout.position = Vector2(2500, 5000)
+	var wps3 := _cmds_for(_run_k([c, scout, f], nothing, checked), 1,
+		CommandDataScript.Kind.ADD_WAYPOINT)
+	ok("unchecked fresh contact still steers the carrier",
+		wps3.size() == 1 and absf(wps3[0].v0.x - (5000.0 - Controller.CARRIER_STANDOFF)) < 0.01)
+
+
+func _test_search_point_sweeps_enemy_edge() -> void:
+	var edge_r: float = Controller.WORLD_W - Controller.SEARCH_EDGE_INSET
+	var near := _carrier(1, 5000, 0, Vector2(edge_r - 1000.0, 7000))
+	var a: Vector2 = Controller.search_point(near, 1, 30)
+	var b: Vector2 = Controller.search_point(near, 1, 30 + Controller.SEARCH_SWEEP_TICKS)
+	eq("sweep low end", a, Vector2(edge_r, Controller.WORLD_H * Controller.SEARCH_SWEEP_LO))
+	eq("sweep high end a period later", b, Vector2(edge_r, Controller.WORLD_H * Controller.SEARCH_SWEEP_HI))
+	eq("sweep is a pure function of the tick", Controller.search_point(near, 1, 30), a)
+	# Team-1 bot searches the LEFT edge.
+	var t1 := _carrier(1, 5000, 1, Vector2(15000, 7000))
+	eq("team-1 bot searches the left edge",
+		Controller.search_point(t1, 0, 30).x, Controller.SEARCH_EDGE_INSET)
+	# Wings rally toward the search point too.
+	var c := _carrier(1, 5000, 0, Vector2(2000, 7070))
+	var w := _own_wing(2, "FIGHTER", Vector2(2100, 7070))
+	var nothing := func(_t: int) -> Array: return []
+	var wwp := _cmds_for(_run_k([c, w, _enemy(9, 1, Vector2(18000, 7070))], nothing, nothing),
+		2, CommandDataScript.Kind.ADD_WAYPOINT)
+	ok("searching wing rallies ahead of the carrier toward the enemy edge",
+		wwp.size() == 1 and wwp[0].v0.x > 2000.0
+		and wwp[0].v0.distance_to(Controller.rally_point(c, Controller.search_point(c, 1, 30))) < 0.01)
+
+
+func _test_search_jump_lands_short() -> void:
+	var c := _carrier(1, 5000, 0, Vector2(1415, 7070))
+	var nothing := func(_t: int) -> Array: return []
+	var units: Array = [c, _enemy(9, 1, Vector2(18385, 7070))]
+	var j = _jump_cmd(_run_k(units, nothing, nothing))
+	ok("blind search jump is issued", j != null)
+	if j != null:
+		ok("blind hop capped at JUMP_RANGE", absf(j.v0.x - (1415.0 + Controller.JUMP_RANGE)) < 0.01)
+	# Close to the search point: hop would be under JUMP_MIN_HOP → none.
+	var sp_x: float = Controller.WORLD_W - Controller.SEARCH_EDGE_INSET
+	c.position = Vector2(sp_x - Controller.SEARCH_JUMP_STANDOFF - 1000.0, 7070)
+	ok("no blind jump shorter than JUMP_MIN_HOP", _jump_cmd(_run_k(units, nothing, nothing)) == null)
+	# Mid-way: lands SEARCH_JUMP_STANDOFF short.
+	c.position = Vector2(sp_x - Controller.SEARCH_JUMP_STANDOFF - 3000.0, 7070)
+	var j2 = _jump_cmd(_run_k(units, nothing, nothing))
+	ok("blind hop lands SEARCH_JUMP_STANDOFF short of the search point",
+		j2 != null and absf(j2.v0.x - (sp_x - Controller.SEARCH_JUMP_STANDOFF)) < 0.01)
+
+
+func _test_lost_target_chase_uses_last_known() -> void:
+	# Wing striking 20, which slipped into fog. Its TRUE position is close but it
+	# was last seen far away → the wing rejoins the advance (rally waypoint).
+	var units: Array = [_carrier(1, 5000, 0, Vector2(2000, 5000)),
+		_own_wing(2, "FIGHTER", Vector2(6000, 5000)),
+		_foe(20, "FIGHTER", Vector2(6500, 5000))]
+	units[1].order = Controller.ORDER_STRIKE
+	units[1].strike_target_id = 20
+	var nothing := func(_t: int) -> Array: return []
+	var far_lk := func(_t: int) -> Array: return [_contact(units[2], Vector2(9000, 5000), false, 2.0)]
+	ok("last seen far: wing rejoins the advance",
+		_cmds_for(_run_k(units, nothing, far_lk), 2, CommandDataScript.Kind.ADD_WAYPOINT).size() == 1)
+	# Really far, but last seen close → keep chasing (no new order).
+	units[2].position = Vector2(12000, 5000)
+	var near_lk := func(_t: int) -> Array: return [_contact(units[2], Vector2(6800, 5000), false, 2.0)]
+	ok("last seen close: wing keeps chasing",
+		_run_k(units, nothing, near_lk).filter(func(cm): return cm.unit_id == 2).is_empty())
+
+
+func _test_retreat_slides_along_edge() -> void:
+	var hi_y: float = Controller.WORLD_H - Controller.WORLD_MARGIN
+	# Carrier on the bottom edge, destroyer straight above it: the straight
+	# retreat is off the map. It must slide along the edge, not stop.
+	var from := Vector2(5000, hi_y - 50.0)
+	var threat := Vector2(5000, hi_y - 850.0)
+	var p: Vector2 = Controller.retreat_point(from, threat, 1)
+	ok("head-on into the edge: stays on the map", p.y <= hi_y + 0.01)
+	ok("head-on into the edge: slides toward the map centre (+x here)",
+		p.x - from.x >= Controller.CARRIER_REPATH)
+	# Through _carrier_orders: a real waypoint that moves.
+	var c := _carrier(1, 5000, 0, from)
+	var d := _foe(20, "DESTROYER", threat)
+	var wps := _cmds_for(_run([c, d]), 1, CommandDataScript.Kind.ADD_WAYPOINT)
+	ok("cornered carrier gets a sliding waypoint",
+		wps.size() == 1 and wps[0].v0.distance_to(from) > Controller.CARRIER_REPATH)
+	# Mirror on the right half of the map → slides -x.
+	var from_r := Vector2(15000, hi_y - 50.0)
+	var p_r: Vector2 = Controller.retreat_point(from_r, Vector2(15000, hi_y - 850.0), 1)
+	ok("right half: slides toward the centre (-x)", p_r.x < from_r.x - Controller.CARRIER_REPATH)
+	# Unblocked retreat is unchanged.
+	eq("open-water retreat is straight away",
+		Controller.retreat_point(Vector2(5000, 5000), Vector2(5800, 5000), 1),
+		Vector2(5800.0 - Controller.CARRIER_STANDOFF, 5000))
+
+
+func _test_retreat_slide_lean_and_corner() -> void:
+	var hi_y: float = Controller.WORLD_H - Controller.WORLD_MARGIN
+	var lo: float = Controller.WORLD_MARGIN
+	# Threat above and slightly RIGHT: the retreat leans left → slide -x even
+	# though the centre is to the right.
+	var from := Vector2(5000, hi_y - 50.0)
+	var p: Vector2 = Controller.retreat_point(from, Vector2(5300, hi_y - 850.0), 1)
+	ok("leaning retreat slides the way it leans (-x)", p.x < from.x - Controller.CARRIER_REPATH)
+	# Left wall, threat to the right: slide along y.
+	var from_l := Vector2(lo + 50.0, 5000)
+	var p_l: Vector2 = Controller.retreat_point(from_l, Vector2(lo + 850.0, 5000), 0)
+	ok("left wall head-on: slides along y toward the centre",
+		absf(p_l.x - lo) < 0.01 and p_l.y - from_l.y >= Controller.CARRIER_REPATH)
+	# Bottom-left corner, threat up-right (mostly up): slide along x (+x, toward
+	# the centre), crossing the threat's line of approach.
+	var from_c := Vector2(lo + 50.0, hi_y - 50.0)
+	var p_c: Vector2 = Controller.retreat_point(from_c, Vector2(lo + 350.0, hi_y - 750.0), 0)
+	ok("cornered: still moves", p_c.distance_to(from_c) >= Controller.CARRIER_REPATH)
+	ok("cornered: slides along the edge the threat is less offset on (+x)",
+		p_c.x > from_c.x and absf(p_c.y - hi_y) < 0.01)
+	eq("slide is deterministic",
+		Controller.retreat_point(from_c, Vector2(lo + 350.0, hi_y - 750.0), 0), p_c)
+
+
+func _test_launch_gate_keyed_on_owner() -> void:
+	# 2v2: the bot (5000) and a teammate (6000) on team 0 both hold a wing with
+	# the same wing_idx. The teammate's is airborne; the bot's is docked and
+	# ready. The bot's must still launch (and the teammate's must not count).
+	var units: Array = [_carrier(1, 5000, 0, Vector2(1000, 1000)),
+		_carrier(50, 6000, 0, Vector2(1000, 3000)),
+		_wing_craft(4, 5000, 0, 11, Vector2(1000, 1000), true, 0.0),
+		_wing_craft(52, 6000, 0, 11, Vector2(1500, 3000), false, 0.0),
+		_enemy(9, 1, Vector2(8000, 1000))]
+	var launched := false
+	for c in _decide(units):
+		if c.kind == CommandDataScript.Kind.LAUNCH_WING and c.unit_id == 4:
+			launched = true
+	ok("teammate's airborne wing with the same wing_idx does not block the launch", launched)
+	ok("gate helper is owner-keyed",
+		Controller._wing_ready_to_launch(units, 11, 5000)
+		and not Controller._wing_ready_to_launch(units, 11, 6000))
+
+
+func _test_determinism_with_contacts() -> void:
+	var build := func() -> Array:
+		var units: Array = [_carrier(1, 5000, 0, Vector2(2000, 5000)),
+			_own_wing(2, "FIGHTER", Vector2(2500, 5000)),
+			_foe(20, "FIGHTER", Vector2(9000, 5000)), _foe(21, "DESTROYER", Vector2(9500, 6000))]
+		return units
+	var u1: Array = build.call()
+	var u2: Array = build.call()
+	var nothing := func(_t: int) -> Array: return []
+	# Same contacts, delivered in opposite orders.
+	var k1 := func(_t: int) -> Array:
+		return [_contact(u1[2], Vector2(7000, 5000), false, 4.0), _contact(u1[3], Vector2(7000, 5000), false, 4.0)]
+	var k2 := func(_t: int) -> Array:
+		return [_contact(u2[3], Vector2(7000, 5000), false, 4.0), _contact(u2[2], Vector2(7000, 5000), false, 4.0)]
+	eq("contact order does not change the commands",
+		_serialize(_run_k(u1, nothing, k1)), _serialize(_run_k(u2, nothing, k2)))

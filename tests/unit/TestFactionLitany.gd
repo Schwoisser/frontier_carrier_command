@@ -387,8 +387,8 @@ func _test_shield() -> void:
 	# Litany capitals of the local side, far from everything else, and a
 	# Federation-built gun to hit them with.
 	var far: Vector2 = carrier.position + Vector2(6000.0, 0.0)
-	var basilica = v._new_npc_friendly("cruiser", far, _rng())
-	var verger = v._new_npc_friendly("frigate", far + Vector2(0.0, 300.0), _rng())
+	var basilica = v._mission_spawns._new_npc_friendly("cruiser", far, _rng())
+	var verger = v._mission_spawns._new_npc_friendly("frigate", far + Vector2(0.0, 300.0), _rng())
 	var foe = v._new_enemy("destroyer", far + Vector2(300.0, 0.0), _rng())
 	ok("an NPC cruiser of the side is Litany", basilica.traits == h and verger.traits == h)
 	for u in [carrier, basilica, verger, foe]:
@@ -551,7 +551,7 @@ func _test_plasma() -> void:
 	censer.facing = 0.0
 	var hulk = v._new_enemy("cruiser", here + Vector2(250.0, 0.0), _rng())
 	_plain(hulk)
-	var wing_lead = v._new_enemy_wing("FIGHTER", hulk, 0, _rng())
+	var wing_lead = v._spawner._new_enemy_wing("FIGHTER", hulk, 0, _rng())
 	var bandit = wing_lead
 	_plain(bandit)
 	bandit.position = here + Vector2(250.0, -400.0)
@@ -820,15 +820,15 @@ func _test_zeal_and_rout() -> void:
 	_tick(v, 1)
 	ok("a Federation capital inspires nobody", not _zeal(acolyte))
 	# Any Litany capital is an anchor: a Verger will do.
-	var verger = v._new_npc_friendly("frigate", at + Vector2(0.0, 9000.0), _rng())
+	var verger = v._mission_spawns._new_npc_friendly("frigate", at + Vector2(0.0, 9000.0), _rng())
 	_tick(v, 1)
 	ok("a Penitent beside a Verger is zealous", _zeal(penitent))
 	ok("the Verger, a capital, has no zeal", not verger.fstate.has(Litany.K_ZEAL))
 
 	# Rout: a Basilica dies. Small craft inside 1500 px lose 25 % for 20 s.
 	var where: Vector2 = at + Vector2(0.0, -9000.0)
-	var basilica = v._new_npc_friendly("cruiser", where, _rng())
-	var escort = v._new_npc_friendly("frigate", where + Vector2(700.0, 0.0), _rng())
+	var basilica = v._mission_spawns._new_npc_friendly("cruiser", where, _rng())
+	var escort = v._mission_spawns._new_npc_friendly("frigate", where + Vector2(700.0, 0.0), _rng())
 	basilica.perk_veteran_crew = false
 	verger.perk_veteran_crew = false
 	acolyte.position = where + Vector2(1500.0, 0.0)

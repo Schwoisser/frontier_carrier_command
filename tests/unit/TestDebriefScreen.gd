@@ -1,7 +1,7 @@
 extends "res://tests/TestBase.gd"
 
 const WingDataScript = preload("res://scripts/data/WingData.gd")
-const UIChrome = preload("res://scripts/ui/UIChrome.gd")
+const DebriefScript = preload("res://scripts/ui/DebriefScreen.gd")
 const Pal = preload("res://scripts/render/TacticalPalette.gd")
 
 # =============================================================================
@@ -12,8 +12,7 @@ const Pal = preload("res://scripts/render/TacticalPalette.gd")
 #    * _format_duration
 #    * the wing tag (now one table on WingData, shared with the hangar panel)
 #    * _ctrl_col / _ctrl_lbl
-#  Mirrors logic instead of instantiating Node2D — same pattern as
-#  TestUpgradeScreen / TestNewFeatures.
+#  Calls the real duration, label and colour helpers on an unmounted screen.
 # =============================================================================
 
 # Expected sector-control colours, written out as literals so this suite still
@@ -32,14 +31,16 @@ func _init() -> void:
 
 
 func run() -> void:
+	var screen: Node = DebriefScript.new()
 	_test_outcome_won_mapping()
 	_test_outcome_primary_label()
 	_test_outcome_verdict_label()
-	_test_format_duration()
-	_test_ctrl_col()
-	_test_ctrl_lbl()
+	_test_format_duration(screen)
+	_test_ctrl_col(screen)
+	_test_ctrl_lbl(screen)
 	_test_wing_tag_from_report()
 	_test_wing_tag_is_faction_independent()
+	screen.free()
 
 
 # ---------------------------------------------------------------------------
@@ -93,50 +94,26 @@ func _test_outcome_verdict_label() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Mirror of _format_duration
+# Duration formatting on the debrief screen
 # ---------------------------------------------------------------------------
-func _format_duration(secs: float) -> String:
-	if secs <= 0.0:
-		return "—"
-	var m := int(secs) / 60
-	var s := int(secs) % 60
-	return "%02d:%02d" % [m, s]
+func _test_format_duration(screen: Node) -> void:
+	eq("past an hour the minutes keep counting", screen._format_duration(3725.0), "62:05")
+	eq("fractions are truncated", screen._format_duration(59.9), "00:59")
+	eq("zero → em-dash",        screen._format_duration(0.0),    "—")
+	eq("negative → em-dash",    screen._format_duration(-5.0),   "—")
+	eq("under a minute",        screen._format_duration(45.0),   "00:45")
+	eq("exactly 1 minute",      screen._format_duration(60.0),   "01:00")
+	eq("65 seconds",            screen._format_duration(65.0),   "01:05")
+	eq("rounds via int trunc",  screen._format_duration(125.9),  "02:05")
+	eq("padded leading zero",   screen._format_duration(7.0),    "00:07")
 
 
-func _test_format_duration() -> void:
-	eq("zero → em-dash",        _format_duration(0.0),    "—")
-	eq("negative → em-dash",    _format_duration(-5.0),   "—")
-	eq("under a minute",        _format_duration(45.0),   "00:45")
-	eq("exactly 1 minute",      _format_duration(60.0),   "01:00")
-	eq("65 seconds",            _format_duration(65.0),   "01:05")
-	eq("rounds via int trunc",  _format_duration(125.9),  "02:05")
-	eq("padded leading zero",   _format_duration(7.0),    "00:07")
-
-
-# ---------------------------------------------------------------------------
-# _ctrl_col is no longer mirrored: DebriefScreen._ctrl_col is a one-liner onto
-# UIChrome.control_color(control, Pal.CTRL_TACTICAL), so the suite calls the
-# real shared helper with the real trio. _ctrl_lbl is still a mirror (it is a
-# plain string match living on the screen).
-# ---------------------------------------------------------------------------
-func _ctrl_col(control: int) -> Color:
-	return UIChrome.control_color(control, Pal.CTRL_TACTICAL)
-
-
-func _ctrl_lbl(control: int) -> String:
-	match control:
-		0: return "FRIENDLY"
-		1: return "CONTESTED"
-		2: return "ENEMY"
-	return "?"
-
-
-func _test_ctrl_col() -> void:
-	eq("0 → friendly blip green", _ctrl_col(0), C_FRIENDLY)
-	eq("1 → contested warn amber", _ctrl_col(1), C_CONTESTED)
-	eq("2 → enemy blip red",      _ctrl_col(2), C_ENEMY)
-	eq("out of range → text",     _ctrl_col(99), C_TEXT)
-	eq("negative → text",         _ctrl_col(-1), C_TEXT)
+func _test_ctrl_col(screen: Node) -> void:
+	eq("0 → friendly blip green", screen._ctrl_col(0), C_FRIENDLY)
+	eq("1 → contested warn amber", screen._ctrl_col(1), C_CONTESTED)
+	eq("2 → enemy blip red",      screen._ctrl_col(2), C_ENEMY)
+	eq("out of range → text",     screen._ctrl_col(99), C_TEXT)
+	eq("negative → text",         screen._ctrl_col(-1), C_TEXT)
 	# The tactical trio must stay distinct from the strategic one: a debrief
 	# that silently started drawing accent green would pass every test above.
 	var tac_friendly: Color = Pal.CTRL_TACTICAL[0]
@@ -201,12 +178,16 @@ func _test_wing_tag_is_faction_independent() -> void:
 			WingDataScript.TAG_LETTER.has(int(t_v)))
 
 
-func _test_ctrl_lbl() -> void:
-	eq("0 → FRIENDLY",  _ctrl_lbl(0), "FRIENDLY")
-	eq("1 → CONTESTED", _ctrl_lbl(1), "CONTESTED")
-	eq("2 → ENEMY",     _ctrl_lbl(2), "ENEMY")
-	eq("out of range → ?", _ctrl_lbl(99), "?")
-	eq("negative → ?",  _ctrl_lbl(-1), "?")
+func _test_ctrl_lbl(screen: Node) -> void:
+	var sector := SectorData.new()
+	for control: int in SectorData.SectorControl.values():
+		sector.control = control
+		eq("control %d matches SectorData" % control, screen._ctrl_lbl(control), sector.control_label())
+	eq("0 → FRIENDLY",  screen._ctrl_lbl(0), "FRIENDLY")
+	eq("1 → CONTESTED", screen._ctrl_lbl(1), "CONTESTED")
+	eq("2 → ENEMY",     screen._ctrl_lbl(2), "ENEMY")
+	eq("out of range → ?", screen._ctrl_lbl(99), "?")
+	eq("negative → ?",  screen._ctrl_lbl(-1), "?")
 	# Indices match SectorData.SectorControl constants
 	eq("FRIENDLY index = SectorData.SectorControl.FRIENDLY",
 		0, SectorData.SectorControl.FRIENDLY)

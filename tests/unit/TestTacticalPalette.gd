@@ -25,7 +25,7 @@ extends "res://tests/TestBase.gd"
 const Pal = preload("res://scripts/render/TacticalPalette.gd")
 const UIChrome = preload("res://scripts/ui/UIChrome.gd")
 
-const SCAN_DIRS: Array = ["res://scripts/ui", "res://scripts/render"]
+const SCAN_DIRS: Array = ["res://scripts/ui", "res://scripts/ui/tactical", "res://scripts/render"]
 
 # name -> number of distinct values across the scanned sources. Every entry is
 # a drift TacticalPalette documents, with a recommendation, in its section 2/3.

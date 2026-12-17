@@ -28,6 +28,8 @@ func run() -> void:
 	_test_passive_abilities_work_for_a_team1_human()
 	_test_view_helpers_are_side_relative()
 	_test_shot_colours_are_side_relative()
+	_test_attack_targets_enemy_player_capitals()
+	_test_bot_known_enemies_respects_fog()
 	_cleanup_net()
 	_test_sim_clock_runs_after_mission_resolves()
 	_test_wing_leader_peek_does_not_promote()
@@ -230,6 +232,88 @@ func _test_shot_colours_are_side_relative() -> void:
 	_unmount(v)
 
 
+# ATTACK used to prefer only the lowercase NPC capitals ("destroyer" /
+# "frigate"), so in PvP a wing on ATTACK flew past an enemy player's capital
+# wing (uppercase role key) to the nearest fighter. Either side.
+func _test_attack_targets_enemy_player_capitals() -> void:
+	var v := _mount("1v1", _roster(2, [0, 1]))
+	var mine: Array = []
+	var theirs: Array = []
+	for u in v._units.values():
+		if u.is_wing and not u.ai_controlled and u.craft_idx == 0:
+			if u.team == 0:
+				mine.append(u)
+			else:
+				theirs.append(u)
+	ok("two wings a side for the ATTACK fixture", mine.size() >= 2 and theirs.size() >= 2)
+	if mine.size() >= 2 and theirs.size() >= 2:
+		for side: int in [0, 1]:
+			var own: Array = mine if side == 0 else theirs
+			var foe: Array = theirs if side == 0 else mine
+			var w = own[0]
+			w.unit_type = "FIGHTER"
+			w.position = Vector2(5000, 5000)
+			var fighter = foe[0]
+			fighter.unit_type = "FIGHTER"
+			fighter.position = Vector2(5300, 5000)
+			for cap_type: String in ["DESTROYER", "FRIGATE", "CRUISER"]:
+				var cap = foe[1]
+				cap.unit_type = cap_type
+				cap.position = Vector2(6200, 5000)
+				for u in [fighter, cap]:
+					u.docked = false
+					u.hull = 1.0
+				v._vis_units_by_team[side] = [fighter, cap]
+				var t = v._tc_combat._attack_pick_target(w)
+				ok("team-%d ATTACK takes the enemy player's %s over a nearer fighter"
+					% [side, cap_type], t != null and t.id == cap.id)
+			v._vis_units_by_team[side] = [fighter]
+			var t2 = v._tc_combat._attack_pick_target(w)
+			ok("team-%d ATTACK with no capital in sight takes the fighter" % side,
+				t2 != null and t2.id == fighter.id)
+	_unmount(v)
+
+
+# Bot movement reads what its SIDE knows: visible units at their true position,
+# fogged ones only at their last-known point (TacticalView._bot_known_enemies).
+func _test_bot_known_enemies_respects_fog() -> void:
+	var v := _mount("1v1", _roster(2, [0, 1]))
+	var foe = null
+	for u in v._units.values():
+		if u.is_carrier and u.team == 1:
+			foe = u
+	ok("found the team-1 carrier", foe != null)
+	if foe != null:
+		foe.position = Vector2(9000, 7000)
+		v._visible_enemy_ids.clear()
+		v._vis_units_by_team[0] = []
+		var mem: Dictionary = v._last_known_for(0)
+		mem.clear()
+		mem[foe.id] = {"pos": Vector2(4000, 3000), "facing": 0.0, "type": foe.unit_type,
+			"faction": foe.faction, "last_seen": v._mission_time - 5.0}
+		var k: Array = v._bot_known_enemies(0)
+		eq("one contact from memory", k.size(), 1)
+		if k.size() == 1:
+			eq("fogged contact sits at its LAST-KNOWN point", k[0]["pos"], Vector2(4000, 3000))
+			ok("…flagged not visible", not bool(k[0]["visible"]))
+			ok("…with its age", absf(float(k[0]["age"]) - 5.0) < 0.001)
+			ok("…and its identity", bool(k[0]["is_carrier"]))
+		# Visible now: true position, and no duplicate from memory.
+		v._visible_enemy_ids[foe.id] = true
+		v._vis_units_by_team[0] = [foe]
+		k = v._bot_known_enemies(0)
+		eq("visible contact listed once", k.size(), 1)
+		if k.size() == 1:
+			eq("visible contact at its true position", k[0]["pos"], Vector2(9000, 7000))
+			ok("…flagged visible", bool(k[0]["visible"]))
+		# Dead and out of sight: gone.
+		v._visible_enemy_ids.clear()
+		v._vis_units_by_team[0] = []
+		foe.hull = 0.0
+		eq("a dead fogged contact is dropped", v._bot_known_enemies(0).size(), 0)
+	_unmount(v)
+
+
 # The sector stays live after its mission resolves (persistent hub): combat
 # continues, so every `*_until > _mission_time` gate and timed cache must keep
 # expiring. _mission_time used to advance only while _mission_state ==
@@ -243,7 +327,7 @@ func _test_sim_clock_runs_after_mission_resolves() -> void:
 	tree.root.add_child(v)
 	for i in 5:
 		v.sim_step_once()
-	v._clear_designated_mission()
+	v._mission_resolver._clear_designated_mission()
 	eq("mission resolved in place", v._mission_state, "resolved")
 	var t0: float = v._mission_time
 	var u = v._units[v._carrier_id]
@@ -303,24 +387,26 @@ func _test_wing_leader_peek_does_not_promote() -> void:
 # GameManager.player() lazily inserts into a registry whose insertion order
 # decides carrier spawn order (and so unit ids); _wing_leader() promotes.
 func _test_draw_paths_do_not_mutate_sim_state() -> void:
-	# EVERY file that holds draw code must be listed here. This guard used to
-	# scan TacticalView.gd alone; the Phase 4 step 15 HUD peel moves draw code
-	# into TacticalHud.gd, and a single-path scan would have kept PASSING over
-	# a shrinking root set — going blind without going red. Add the next HUD
-	# file here in the same commit that creates it.
-	const DRAW_SOURCES: Array = [
+	# Include per-sector helpers as well as the shared static HUD. Merge bodies
+	# with the same name so a view forwarder cannot hide its implementation.
+	var sources: Array[String] = [
 		"res://scripts/ui/TacticalView.gd",
 		"res://scripts/ui/TacticalHud.gd",
 	]
+	const HELPERS := "res://scripts/ui/tactical"
+	for file in DirAccess.get_files_at(HELPERS):
+		if file.ends_with(".gd"):
+			sources.append(HELPERS.path_join(file))
 	var bodies: Dictionary = {}
-	for src_v: Variant in DRAW_SOURCES:
+	for src_v: Variant in sources:
 		var src: String = String(src_v)
 		var part: Dictionary = _func_bodies(src)
-		ok("%s parsed" % src.get_file(), not part.is_empty())
+		ok("%s readable" % src.get_file(), FileAccess.file_exists(src))
 		for k_v: Variant in part:
-			bodies[String(k_v)] = part[k_v]
+			bodies[String(k_v)] = String(bodies.get(k_v, "")) + "\n" + String(part[k_v])
 	ok("TacticalView.gd parsed", bodies.size() > 100)
-	ok("the scanner found the draw entry points", bodies.has("_draw_world"))
+	ok("the scanner reached the renderer", String(bodies.get("_draw_world", "")).contains("StarfieldVisuals."))
+	ok("the scanner reached the sector HUD", String(bodies.get("_draw_hud", "")).contains("draw_rect("))
 	ok("the peeled HUD module's entries are parsed",
 		bodies.has("draw_perf_hud"))
 
@@ -328,12 +414,7 @@ func _test_draw_paths_do_not_mutate_sim_state() -> void:
 	# scanned only functions NAMED _draw*, and passed while _draw_hangar_panel
 	# reached a minting call one hop away through _wing_data_for. A helper
 	# called only from draw code is still a draw path.
-	# Roots: private `_draw*` on the view AND public `draw_*` module entries.
-	# Seeding the public ones is NOT belt-and-braces — `_callees` matches only
-	# underscore-prefixed names and explicitly excludes a preceding ".", so a
-	# `TacticalHud.draw_perf_hud(...)` call is invisible to the walk. Without
-	# this seed a peeled entry sits in `bodies` unscanned, and the assertion
-	# that it "parsed" would pass while nothing checked its body.
+	# Seed both private draw functions and public drawing entry points.
 	var reached: Dictionary = {}
 	var work: Array = []
 	for name_v in bodies:
@@ -374,12 +455,11 @@ func _test_draw_paths_do_not_mutate_sim_state() -> void:
 		not _mentions_identifier(spawn, "_local_team"))
 
 
-# Identifiers called as `name(` in a body, excluding method calls on another
-# object (`x.name(`), which cannot be TacticalView's own function.
+# Follow private calls both within a helper and across the view boundary.
 func _callees(body: String) -> Array:
 	var out: Array = []
 	var re := RegEx.new()
-	re.compile("(?<![A-Za-z0-9_.])(_[A-Za-z0-9_]+)\\s*\\(")
+	re.compile("(?<![A-Za-z0-9_])(_[A-Za-z0-9_]+)\\s*\\(")
 	for m in re.search_all(body):
 		out.append(m.get_string(1))
 	return out

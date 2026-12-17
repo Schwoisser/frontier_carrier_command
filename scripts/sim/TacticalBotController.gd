@@ -30,19 +30,29 @@ extends RefCounted
 #      two fleets meet between the carriers. Wings on RECALL (hull / winchester
 #      RTB) are left alone until they dock and relaunch.
 #   3. Carrier standoff. The carrier holds CARRIER_STANDOFF from the nearest
-#      enemy combat unit (wings and escort capitals — NOT the enemy carrier,
-#      which is only the fallback when nothing else is out), advancing only
-#      when further than that and stopping (no waypoint → auto-broadside) inside
-#      the band. It backs away when an enemy capital (incl. the enemy carrier)
-#      closes inside CARRIER_RETREAT_RANGE.
+#      KNOWN enemy combat unit (wings and escort capitals — NOT the enemy
+#      carrier, which is only the fallback when nothing else is known),
+#      advancing only when further than that and stopping (no waypoint →
+#      auto-broadside) inside the band. It backs away when a known enemy capital
+#      (incl. the enemy carrier) closes inside CARRIER_RETREAT_RANGE; a retreat
+#      that runs into the world edge slides along it instead of stopping.
 #   4. CARRIER_JUMP (in-system warp) toward the enemy front when it is far away
 #      and the drive is charged — the same command the WARP button submits.
+#   5. Search. With no known contact at all, the enemy front is replaced by a
+#      search point on the enemy's deployment side (search_point): the carrier
+#      advances on it (staying CARRIER_STANDOFF short), the wings rally ahead of
+#      the carrier, and once there the point sweeps the enemy edge.
 #
-# Knowledge model: carrier navigation, the rally point and the jump read enemy
-# positions FOG-FREE (canonical sim state — the bot knows which sector the enemy
-# fleet is in, as the strategic layer does); wing TARGET picks read only what
-# the bot's side can see (visible_fn wraps TacticalView._vis_units_for, which is
-# sim state, identical on every client — not the local render fog).
+# Knowledge model: everything reads only what the bot's SIDE knows. Wing target
+# picks use what the side sees now (visible_fn wraps TacticalView._vis_units_for).
+# The front, rally point, retreat threat and jump use "contacts" (known_fn wraps
+# TacticalView._bot_known_enemies): visible enemies at their true positions plus
+# the side's last-known memory (_last_known_for) for the ones in fog. Both are
+# sim state, identical on every client — never the local render fog. Stale
+# memory (older than LAST_KNOWN_MAX_AGE, or a spot a friendly unit is standing
+# on without seeing anything) is dropped so the bot searches instead of parking
+# on an empty ghost. The only fog-free read left is "is any enemy alive at all"
+# (nearest_enemy_fn), which only gates whether wings get orders.
 
 const CommandDataScript = preload("res://scripts/net/CommandData.gd")
 
@@ -74,6 +84,10 @@ const CARRIER_RETREAT_RANGE: float = 1100.0
 # Re-issue a carrier waypoint only when the wanted point moved this far from
 # the queued one (keeps the command stream quiet while holding).
 const CARRIER_REPATH: float = 250.0
+# A cornered retreat slides along the edge in the direction it already leaned
+# when that lean (the free-axis share of the unit retreat vector) is at least
+# this; below it (head-on into the wall) it slides toward the map centre.
+const SLIDE_MIN_LEAN: float = 0.05
 # Keep carrier destinations this far inside the world edge.
 const WORLD_W: float = 19800.0
 const WORLD_H: float = 14140.0
@@ -131,6 +145,31 @@ const JUMP_RANGE: float = 7000.0
 # diagonal (19800 × 14140 ≈ 24300), so it still covers the whole map.
 const ENEMY_SEARCH_RANGE: float = 25000.0
 
+# ── Contacts (last-known memory) and search ─────────────────────────────────
+# A last-known contact older than this (sim seconds since last seen) is dropped.
+const LAST_KNOWN_MAX_AGE: float = 60.0
+# A last-known contact with a live friendly unit (any commander on the side)
+# within this radius that still isn't visible is "checked, empty" and dropped.
+# Smaller than every sensor range in the game, so a friendly there would see it.
+const LAST_KNOWN_CLEAR_R: float = 500.0
+# Search point: the enemy's deployment edge. Mirrors the x inset of
+# TacticalView._carrier_spawn_anchor (team 0 left, team 1 right).
+const SEARCH_EDGE_INSET: float = 1415.0
+# Within this x distance of the enemy edge the search sweeps along it instead
+# of heading for its middle.
+const SEARCH_SWEEP_X: float = 3000.0
+# The sweep switches end (0.2 / 0.8 of the map height) every SEARCH_SWEEP_TICKS
+# sim ticks (a pure function of the tick, so every peer agrees).
+const SEARCH_SWEEP_TICKS: int = 1800     # 60 s at 30 Hz
+const SEARCH_SWEEP_LO: float = 0.2
+const SEARCH_SWEEP_HI: float = 0.8
+# A blind jump toward a search point lands this far short of it (further than
+# a jump at a known front: nobody knows what is there).
+const SEARCH_JUMP_STANDOFF: float = 5000.0
+# A jump shorter than this is not worth the cooldown (= the shortest hop the
+# known-front rule allows: JUMP_MIN_DIST - JUMP_STANDOFF).
+const JUMP_MIN_HOP: float = 1500.0
+
 
 # Returns true on the cadence ticks a bot should re-decide. Gated purely on the
 # sim tick so every lockstep peer agrees.
@@ -143,22 +182,29 @@ static func should_decide(sim_tick: int) -> bool:
 # Args (all canonical sim state):
 #   units            : the live unit collection (Dictionary id->unit or Array).
 #   bot_owner_ids    : Array[int] of owner_peer_ids whose commanders are bots.
-#   sim_tick         : TacticalView._sim_tick (SimRandom key part).
+#   sim_tick         : TacticalView._sim_tick (search sweep phase, SimRandom key part).
 #   match_seed       : NetManager.match_seed (SimRandom key part).
 #   nearest_enemy_fn : Callable(from: Vector2, target_team: int, max_dist: float) -> unit-or-null.
-#                      MUST be fog-free / sim-canonical (wrap _nearest_in_range).
+#                      Fog-free (wraps _nearest_in_range); only answers "is any
+#                      enemy alive at all", never where to go.
 #   visible_fn       : Callable(team: int) -> Array of the opposing units side
 #                      `team` can see (TacticalView._vis_units_for — sim state).
 #                      Invalid → every live enemy counts as seen (tests).
 #   score_fn         : Callable(wing, candidate, d2: float) -> float, lower is
 #                      better (TacticalView._target_score). Invalid → d2, with
 #                      any wing weighted ×0.5 (the default airframe arm).
+#   known_fn         : Callable(team: int) -> Array of contact Dictionaries
+#                      {id, pos, type, is_carrier, is_wing, visible, age}: what
+#                      side `team` sees plus its last-known memory
+#                      (TacticalView._bot_known_enemies). Invalid → the seen
+#                      units as visible contacts (no memory).
 #
 # Returns Array[CommandData] in a DETERMINISTIC order (sorted by owner id, then
 # unit id) so apply order is identical on every client.
 static func decide(units, bot_owner_ids: Array, sim_tick: int,
 		match_seed: int, nearest_enemy_fn: Callable,
-		visible_fn: Callable = Callable(), score_fn: Callable = Callable()) -> Array:
+		visible_fn: Callable = Callable(), score_fn: Callable = Callable(),
+		known_fn: Callable = Callable()) -> Array:
 	var cmds: Array = []
 	if bot_owner_ids.is_empty():
 		return cmds
@@ -169,55 +215,71 @@ static func decide(units, bot_owner_ids: Array, sim_tick: int,
 	var owners: Array = bot_owner_ids.duplicate()
 	owners.sort()
 
+	# What a side sees / knows is the same for every bot on it: build it once
+	# per team per decide().
+	var seen_by_team: Dictionary = {}
+	var contacts_by_team: Dictionary = {}
 	for owner_id: int in owners:
 		var carrier = _carrier_of(all_units, owner_id)
 		if carrier == null:
 			continue
+		var team: int = carrier.team
+		if not seen_by_team.has(team):
+			var enemy_team: int = _enemy_team_of(team)
+			var seen: Array = _seen_enemies(all_units, team, enemy_team, visible_fn)
+			seen_by_team[team] = seen
+			contacts_by_team[team] = _contacts(all_units, team, seen, known_fn)
 		cmds.append_array(_decide_for_carrier(
 			all_units, carrier, owner_id, sim_tick, match_seed, nearest_enemy_fn,
-			visible_fn, score_fn))
+			seen_by_team[team], contacts_by_team[team], score_fn))
 	return cmds
 
 
 # ── Per-carrier decision ────────────────────────────────────────────────────
 
 static func _decide_for_carrier(all_units: Array, carrier, owner_id: int,
-		_sim_tick: int, _match_seed: int, nearest_enemy_fn: Callable,
-		visible_fn: Callable, score_fn: Callable) -> Array:
+		sim_tick: int, _match_seed: int, nearest_enemy_fn: Callable,
+		seen: Array, contacts: Array, score_fn: Callable) -> Array:
 	var out: Array = []
 	var enemy_team: int = _enemy_team_of(carrier.team)
 
-	# Sim-canonical (fog-free) check: is there a reachable enemy at all?
+	# Fog-free "is the battle still on" check: is there any enemy at all? It
+	# only gates orders; it never tells the bot where the enemy is.
 	var have_enemy: bool = false
 	if nearest_enemy_fn.is_valid():
 		have_enemy = nearest_enemy_fn.call(carrier.position, enemy_team, ENEMY_SEARCH_RANGE) != null
 	else:
 		have_enemy = _enemy_centroid(all_units, enemy_team) != Vector2.INF
 
-	# The enemy front: nearest enemy combat unit (fog-free), else its carrier.
-	var front = _enemy_front(all_units, carrier, enemy_team)
-
-	# What this side can see (sim-canonical), once per carrier.
-	var seen: Array = _seen_enemies(all_units, carrier.team, enemy_team, visible_fn)
+	# The enemy front: the nearest known enemy combat unit, else a known enemy
+	# carrier, else (nothing known) a search point on the enemy's side.
+	var front: Dictionary = _enemy_front(contacts, carrier)
+	var searching: bool = front.is_empty()
+	var front_pos: Vector2 = Vector2.INF
+	if not searching:
+		front_pos = front["pos"]
+	elif have_enemy:
+		front_pos = search_point(carrier, enemy_team, sim_tick)
 
 	# 1) Owned wing leaders, in id order for deterministic command ordering.
 	var leaders: Array = _owned_wing_leaders(all_units, owner_id)
 	for lead in leaders:
 		if lead.docked:
 			# Reserve / docked wing that has finished its dock cycle → launch it.
-			if _wing_ready_to_launch(all_units, lead.wing_idx, lead.team):
+			if _wing_ready_to_launch(all_units, lead.wing_idx, owner_id):
 				out.append(CommandDataScript.launch_wing(lead.id))
 			continue
 		if not have_enemy or lead.order == ORDER_RECALL:
 			continue
-		out.append_array(_wing_orders(all_units, lead, carrier, front, seen, score_fn))
+		out.append_array(_wing_orders(all_units, lead, carrier, front_pos, seen,
+			contacts, score_fn))
 
 	# 2) Carrier standoff / retreat.
-	if front != null:
-		out.append_array(_carrier_orders(all_units, carrier, enemy_team, front))
+	if front_pos != Vector2.INF:
+		out.append_array(_carrier_orders(carrier, enemy_team, contacts, front_pos))
 
 	# 3) In-system jump toward the enemy when it is far and the drive is ready.
-	var jump = _jump_command(carrier, front)
+	var jump = _jump_command(carrier, front_pos, searching)
 	if jump != null:
 		out.append(jump)
 
@@ -226,8 +288,8 @@ static func _decide_for_carrier(all_units: Array, carrier, owner_id: int,
 
 # Orders for one airborne wing leader: strike a visible target, keep chasing a
 # target that just slipped out of sight, or advance to the rally point.
-static func _wing_orders(all_units: Array, lead, carrier, front, seen: Array,
-		score_fn: Callable) -> Array:
+static func _wing_orders(all_units: Array, lead, carrier, front_pos: Vector2,
+		seen: Array, contacts: Array, score_fn: Callable) -> Array:
 	var out: Array = []
 	var pick = pick_target(lead, carrier, seen, score_fn)
 	var cur = _unit_by_id(all_units, lead.strike_target_id) \
@@ -247,12 +309,16 @@ static func _wing_orders(all_units: Array, lead, carrier, front, seen: Array,
 			out.append(CommandDataScript.set_strike_target(lead.id, pick.id))
 		return out
 	# Nothing in sight. A target that just slipped into fog is still worth the
-	# chase while it is close (STRIKE flies to its last-known point).
-	if cur != null and lead.position.distance_to(cur.position) <= LOST_TARGET_KEEP:
+	# chase while its LAST-KNOWN point is close (STRIKE flies there). Its true
+	# position is not the side's to know.
+	if cur != null:
+		var lost: Dictionary = _contact_by_id(contacts, cur.id)
+		if not lost.is_empty() \
+				and lead.position.distance_to(lost["pos"]) <= LOST_TARGET_KEEP:
+			return out
+	if front_pos == Vector2.INF:
 		return out
-	if front == null:
-		return out
-	var rally: Vector2 = rally_point(carrier, front.position)
+	var rally: Vector2 = rally_point(carrier, front_pos)
 	var queued: Vector2 = lead.waypoints.back() if not lead.waypoints.is_empty() else Vector2.INF
 	if lead.order != ORDER_WAYPOINT or queued == Vector2.INF \
 			or queued.distance_to(rally) > RALLY_REPATH:
@@ -304,7 +370,7 @@ static func _bot_score(wing, cand, d2: float, carrier, score_fn: Callable) -> fl
 
 
 # Where wings with nothing in sight gather: ahead of the carrier toward the
-# enemy front, short of the front itself.
+# enemy front (or search point), short of the front itself.
 static func rally_point(carrier, front_pos: Vector2) -> Vector2:
 	var to_f: Vector2 = front_pos - carrier.position
 	var dist: float = to_f.length()
@@ -314,19 +380,32 @@ static func rally_point(carrier, front_pos: Vector2) -> Vector2:
 	return carrier.position + to_f / dist * minf(lead, maxf(dist - RALLY_SHORT, 0.0))
 
 
-# Carrier waypoint commands: retreat from a close enemy capital, advance to the
-# standoff, or stop inside the hold band.
-static func _carrier_orders(all_units: Array, carrier, enemy_team: int, front) -> Array:
+# Where to look when the side knows of no enemy at all: the enemy's deployment
+# edge (team 1 deploys on the right, team 0 on the left — see
+# TacticalView._carrier_spawn_anchor). Far from that edge, its middle; once
+# within SEARCH_SWEEP_X of it, a point that sweeps between SEARCH_SWEEP_LO and
+# SEARCH_SWEEP_HI of the map height, switching every SEARCH_SWEEP_TICKS. A pure
+# function of the carrier's position, its enemy team and the sim tick.
+static func search_point(carrier, enemy_team: int, sim_tick: int) -> Vector2:
+	var edge_x: float = WORLD_W - SEARCH_EDGE_INSET if enemy_team == 1 else SEARCH_EDGE_INSET
+	if absf(carrier.position.x - edge_x) > SEARCH_SWEEP_X:
+		return Vector2(edge_x, WORLD_H * 0.5)
+	var phase: int = (maxi(sim_tick, 0) / SEARCH_SWEEP_TICKS) % 2
+	return Vector2(edge_x, WORLD_H * (SEARCH_SWEEP_LO if phase == 0 else SEARCH_SWEEP_HI))
+
+
+# Carrier waypoint commands: retreat from a close known enemy capital, advance
+# to the standoff, or stop inside the hold band.
+static func _carrier_orders(carrier, enemy_team: int, contacts: Array,
+		front_pos: Vector2) -> Array:
 	var out: Array = []
 	var dest: Vector2 = Vector2.INF
-	var threat = _nearest_enemy_capital(all_units, carrier, enemy_team)
-	if threat != null and carrier.position.distance_to(threat.position) < CARRIER_RETREAT_RANGE:
-		var away: Vector2 = carrier.position - threat.position
-		if away.length() < 1.0:
-			away = Vector2.LEFT if enemy_team == 1 else Vector2.RIGHT
-		dest = threat.position + away.normalized() * CARRIER_STANDOFF
+	var threat: Dictionary = _nearest_capital_contact(contacts, carrier)
+	if not threat.is_empty() \
+			and carrier.position.distance_to(threat["pos"]) < CARRIER_RETREAT_RANGE:
+		dest = retreat_point(carrier.position, threat["pos"], enemy_team)
 	else:
-		var to_f: Vector2 = front.position - carrier.position
+		var to_f: Vector2 = front_pos - carrier.position
 		var dist: float = to_f.length()
 		if dist > CARRIER_STANDOFF + CARRIER_HOLD_FAR:
 			dest = carrier.position + to_f / dist * (dist - CARRIER_STANDOFF)
@@ -335,8 +414,7 @@ static func _carrier_orders(all_units: Array, carrier, enemy_team: int, front) -
 		if not carrier.waypoints.is_empty():
 			out.append(CommandDataScript.clear_waypoints(carrier.id))
 		return out
-	dest = Vector2(clampf(dest.x, WORLD_MARGIN, WORLD_W - WORLD_MARGIN),
-		clampf(dest.y, WORLD_MARGIN, WORLD_H - WORLD_MARGIN))
+	dest = dest.clamp(_world_lo(), _world_hi())
 	var queued: Vector2 = carrier.waypoints.back() if not carrier.waypoints.is_empty() else Vector2.INF
 	if queued == Vector2.INF or queued.distance_to(dest) > CARRIER_REPATH:
 		if not carrier.waypoints.is_empty():
@@ -345,25 +423,79 @@ static func _carrier_orders(all_units: Array, carrier, enemy_team: int, front) -
 	return out
 
 
-# CARRIER_JUMP toward the enemy front, or null. Reads only sim state (the
-# carrier's channel/cooldown timers and live enemy positions), so every lockstep
-# peer emits the same command on the same tick. _begin_insys_jump rejects a jump
-# that is channeling or cooling down; checking here too keeps the bot from
-# re-issuing a dead command every cadence tick.
-static func _jump_command(carrier, front):
-	if front == null:
+# Where a carrier at `from` backs off to from a capital at `threat_pos`:
+# CARRIER_STANDOFF from it, straight away. If that point is past the world edge,
+# the carrier SLIDES along the edge instead of stopping against it: the blocked
+# axis is clamped and the full retreat distance goes along the free axis, in
+# the direction the retreat already leaned. Head-on into a wall (no lean), or
+# boxed into a corner, it slides toward the map centre on that axis; in a corner
+# along the axis the threat is LESS offset on, which crosses the threat's line
+# of approach instead of running toward it. Pure geometry — deterministic.
+static func retreat_point(from: Vector2, threat_pos: Vector2, enemy_team: int) -> Vector2:
+	var away: Vector2 = from - threat_pos
+	if away.length() < 1.0:
+		away = Vector2.LEFT if enemy_team == 1 else Vector2.RIGHT
+	var dir: Vector2 = away.normalized()
+	var dest: Vector2 = threat_pos + dir * CARRIER_STANDOFF
+	var lo: Vector2 = _world_lo()
+	var hi: Vector2 = _world_hi()
+	var bx: bool = dest.x < lo.x or dest.x > hi.x
+	var by: bool = dest.y < lo.y or dest.y > hi.y
+	if not bx and not by:
+		return dest
+	var step: float = maxf(from.distance_to(dest), CARRIER_REPATH * 2.0)
+	var axis: int        # 0: slide along x, 1: slide along y
+	if bx and not by:
+		axis = 1
+	elif by and not bx:
+		axis = 0
+	else:
+		axis = 0 if absf(away.x) <= absf(away.y) else 1
+	var lean: float = dir.x if axis == 0 else dir.y
+	var s: float
+	if absf(lean) >= SLIDE_MIN_LEAN and not (bx and by):
+		s = signf(lean)
+	else:
+		var room: float = (WORLD_W * 0.5 - from.x) if axis == 0 else (WORLD_H * 0.5 - from.y)
+		s = 1.0 if room >= 0.0 else -1.0
+	var out: Vector2 = dest.clamp(lo, hi)
+	if axis == 0:
+		out.x = clampf(from.x + s * step, lo.x, hi.x)
+	else:
+		out.y = clampf(from.y + s * step, lo.y, hi.y)
+	return out
+
+
+static func _world_lo() -> Vector2:
+	return Vector2(WORLD_MARGIN, WORLD_MARGIN)
+
+
+static func _world_hi() -> Vector2:
+	return Vector2(WORLD_W - WORLD_MARGIN, WORLD_H - WORLD_MARGIN)
+
+
+# CARRIER_JUMP toward the enemy front (or, searching, toward the search point),
+# or null. Reads only sim state (the carrier's channel/cooldown timers and the
+# side's contacts), so every lockstep peer emits the same command on the same
+# tick. _begin_insys_jump rejects a jump that is channeling or cooling down;
+# checking here too keeps the bot from re-issuing a dead command every cadence.
+# A blind (search) jump lands SEARCH_JUMP_STANDOFF short of the point.
+static func _jump_command(carrier, front_pos: Vector2, searching: bool = false):
+	if front_pos == Vector2.INF:
 		return null
 	if carrier.insys_jump_remaining > 0.0 or carrier.insys_jump_cooldown > 0.0:
 		return null
-	var to_c: Vector2 = front.position - carrier.position
+	var to_c: Vector2 = front_pos - carrier.position
 	var dist: float = to_c.length()
-	if dist < JUMP_MIN_DIST:
+	if not searching and dist < JUMP_MIN_DIST:
 		return null
-	var hop: float = minf(dist - JUMP_STANDOFF, JUMP_RANGE)
+	var hop: float = minf(dist - (SEARCH_JUMP_STANDOFF if searching else JUMP_STANDOFF),
+		JUMP_RANGE)
+	if hop < JUMP_MIN_HOP:
+		return null
 	return CommandDataScript.carrier_jump(carrier.id, carrier.position + to_c / dist * hop)
 
-
-# ── Canonical-state helpers (fog-free, deterministic) ───────────────────────
+# ── Canonical-state helpers (deterministic) ───────────────────────────────
 
 static func _as_unit_list(units) -> Array:
 	# Accept either a Dictionary (id -> unit) or an Array of units.
@@ -406,10 +538,16 @@ static func _owned_wing_leaders(all_units: Array, owner_id: int) -> Array:
 
 # A wing is ready to launch when EVERY surviving craft of that wing is docked and
 # has finished its dock cycle (dock_timer <= 0). Mirrors the human LAUNCH gate.
-static func _wing_ready_to_launch(all_units: Array, wing_idx: int, team: int) -> bool:
+# Keyed on the OWNER, not the team: a wing belongs to one commander's carrier,
+# and a teammate's craft must never hold it back (or count for it). wing_idx is
+# already unique per side (TacticalView._peer_wing_offset strides each owner by
+# PEER_WING_STRIDE), so this matches the sim's (team, wing_idx) key whenever
+# that offset holds, and stays right if it ever doesn't.
+static func _wing_ready_to_launch(all_units: Array, wing_idx: int, owner_id: int) -> bool:
 	var any: bool = false
 	for u in all_units:
-		if not u.is_wing or u.wing_idx != wing_idx or u.team != team or u.hull <= 0.0:
+		if not u.is_wing or u.wing_idx != wing_idx or u.owner_peer_id != owner_id \
+				or u.hull <= 0.0:
 			continue
 		any = true
 		if not u.docked:
@@ -443,50 +581,108 @@ static func _is_capital_unit(u) -> bool:
 	return u.is_carrier or CAPITAL_TYPES.has(u.unit_type)
 
 
-# Enemy COMBAT unit: a live, undocked wing or escort capital — anything that
-# fights, but not the carrier itself (nor transports / props).
-static func _is_combat_unit(u, enemy_team: int) -> bool:
-	if u.team != enemy_team or u.hull <= 0.0 or u.docked or u.is_carrier:
+# Contacts: COMBAT contact = a wing or escort capital — anything that fights,
+# but not a carrier (nor transports / props).
+static func _is_combat_contact(c: Dictionary) -> bool:
+	if bool(c["is_carrier"]):
 		return false
-	return u.is_wing or CAPITAL_TYPES.has(u.unit_type)
+	return bool(c["is_wing"]) or CAPITAL_TYPES.has(String(c["type"]))
 
 
-# The enemy front for `carrier`: the nearest enemy combat unit (fog-free), or
-# the nearest live enemy carrier when no combat unit is out. null if neither.
-# Ties break on the lower id.
-static func _enemy_front(all_units: Array, carrier, enemy_team: int):
-	var best = null
+static func _is_capital_contact(c: Dictionary) -> bool:
+	return bool(c["is_carrier"]) or CAPITAL_TYPES.has(String(c["type"]))
+
+
+# A live unit as a visible contact (same shape as TacticalView._bot_known_enemies).
+static func _contact_of(u) -> Dictionary:
+	return {"id": u.id, "pos": u.position, "type": u.unit_type,
+		"is_carrier": u.is_carrier, "is_wing": u.is_wing, "visible": true, "age": 0.0}
+
+
+# What side `team` knows of its enemies: known_fn's contacts (visible + last-
+# known memory), or the seen units without one. Stale memory is dropped — a
+# last-known contact older than LAST_KNOWN_MAX_AGE, or one with a live friendly
+# carrier / wing leader within LAST_KNOWN_CLEAR_R that still can't see it
+# ("checked, empty"). Sorted by id so every consumer's tie-breaks are stable.
+static func _contacts(all_units: Array, team: int, seen: Array,
+		known_fn: Callable) -> Array:
+	var raw: Array = []
+	if known_fn.is_valid():
+		raw = known_fn.call(team)
+	else:
+		for u in seen:
+			raw.append(_contact_of(u))
+	var friends: Array = []
+	var friends_built: bool = false
+	var clear2: float = LAST_KNOWN_CLEAR_R * LAST_KNOWN_CLEAR_R
+	var out: Array = []
+	for c: Dictionary in raw:
+		if not bool(c.get("visible", true)):
+			if float(c.get("age", 0.0)) > LAST_KNOWN_MAX_AGE:
+				continue
+			if not friends_built:
+				friends_built = true
+				# Carriers and wing leaders only — followers fly on their leader.
+				for u in all_units:
+					if u.team == team and u.hull > 0.0 and not u.docked \
+							and (u.is_carrier or (u.is_wing and u.craft_idx == 0)):
+						friends.append(u.position)
+			var pos: Vector2 = c["pos"]
+			var checked: bool = false
+			for fp: Vector2 in friends:
+				if fp.distance_squared_to(pos) <= clear2:
+					checked = true
+					break
+			if checked:
+				continue
+		out.append(c)
+	out.sort_custom(func(a, b): return int(a["id"]) < int(b["id"]))
+	return out
+
+
+static func _contact_by_id(contacts: Array, id: int) -> Dictionary:
+	for c: Dictionary in contacts:
+		if int(c["id"]) == id:
+			return c
+	return {}
+
+
+# The enemy front for `carrier`: the nearest known enemy combat contact, or the
+# nearest known enemy carrier when no combat contact is known. {} if neither.
+# Contacts are id-sorted, so the strict < keeps the lower id on a tie.
+static func _enemy_front(contacts: Array, carrier) -> Dictionary:
+	var best: Dictionary = {}
 	var best_d2: float = INF
-	for u in all_units:
-		if not _is_combat_unit(u, enemy_team):
+	for c: Dictionary in contacts:
+		if not _is_combat_contact(c):
 			continue
-		var d2: float = carrier.position.distance_squared_to(u.position)
-		if d2 < best_d2 or (d2 == best_d2 and u.id < best.id):
+		var d2: float = carrier.position.distance_squared_to(c["pos"])
+		if d2 < best_d2:
 			best_d2 = d2
-			best = u
-	if best != null:
+			best = c
+	if not best.is_empty():
 		return best
-	for u in all_units:
-		if not u.is_carrier or u.team != enemy_team or u.hull <= 0.0:
+	for c: Dictionary in contacts:
+		if not bool(c["is_carrier"]):
 			continue
-		var d2: float = carrier.position.distance_squared_to(u.position)
-		if d2 < best_d2 or (d2 == best_d2 and u.id < best.id):
+		var d2: float = carrier.position.distance_squared_to(c["pos"])
+		if d2 < best_d2:
 			best_d2 = d2
-			best = u
+			best = c
 	return best
 
 
-# Nearest live enemy capital (escort capital or carrier), fog-free. null if none.
-static func _nearest_enemy_capital(all_units: Array, carrier, enemy_team: int):
-	var best = null
+# Nearest known enemy capital contact (escort capital or carrier). {} if none.
+static func _nearest_capital_contact(contacts: Array, carrier) -> Dictionary:
+	var best: Dictionary = {}
 	var best_d2: float = INF
-	for u in all_units:
-		if u.team != enemy_team or u.hull <= 0.0 or u.docked or not _is_capital_unit(u):
+	for c: Dictionary in contacts:
+		if not _is_capital_contact(c):
 			continue
-		var d2: float = carrier.position.distance_squared_to(u.position)
-		if d2 < best_d2 or (d2 == best_d2 and u.id < best.id):
+		var d2: float = carrier.position.distance_squared_to(c["pos"])
+		if d2 < best_d2:
 			best_d2 = d2
-			best = u
+			best = c
 	return best
 
 

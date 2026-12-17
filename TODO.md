@@ -433,13 +433,6 @@ a deliberate decision.
 
 ## Refactor follow-ups (2026-12-13)
 
-- `_move_wing` (194 lines, the PLAYER wing steering loop) is still on
-  `TacticalView` — the player-side mirror of `EnemyAI.move_enemy_wing` and the
-  obvious next `WingCombat` candidate.
-- `TestMultiplayerSim._test_draw_paths_do_not_mutate_sim_state` scans the literal
-  path `res://scripts/ui/TacticalView.gd`. **The moment HUD code moves to
-  `TacticalHud.gd` that guard goes blind without going red** — it must learn the
-  new file in the SAME commit as the first peel.
 - `TestStaticDraw._discover_entry_points` only finds
   `static func f(canvas: CanvasItem, …)`. Any new `TacticalHud` entry must use
   that shape, or it gets no auto-coverage at all.
@@ -449,7 +442,25 @@ a deliberate decision.
   `_layout_selection_panel`), because two rects are genuine draw side effects:
   `_btn_insysjump`'s width is font-measured from a four-way state ladder, and
   `_hangar_row_rects` rides a cursor advanced by the previous row.
-- `TacticalView._pct_col` is EXCLUSIVE (`> 0.6` / `> 0.3`); `UIChrome.pct_col` is
+- `scripts/ui/tactical/TacticalHud.gd → _pct_col` is EXCLUSIVE (`> 0.6` / `> 0.3`); `UIChrome.pct_col` is
   inclusive. Adopting the shared one changes the top bar at exactly 60 % and
   30 % hull — a behaviour change that needs its own commit, never folded into a
   move whose proof is byte-identity.
+
+## Tactical integration
+
+- [x] Move abilities, overlays, base services, jump effects, notifications and player wing steering into dedicated helpers. See [the tactical module map](docs/tactical-ui.md).
+- [x] Extend the multiplayer draw-path check to follow the per-sector helpers.
+- [ ] Keep the bot callbacks on the view while the controller binds them by name. Review the remaining forwarding methods alongside their simulation and test callers.
+- [x] **Exit leak** "3 ObjectDB instances leaked / 1 resources still in use" at the end of
+      the test suite. A test bug: one `TestLockstepEngine` test never freed its engine
+      node (the node, its script and the script's native-class ref made the three).
+- [x] **`mp_match_test.sh 2v2 4` is flaky:** harness, not lockstep. Each process loaded
+      the tactical scene inside the match-start handler; on a busy machine that blocked
+      it past ENet's 5 s timeout, a guest dropped the host and never ticked, the rest
+      stalled at tick 3. Fixed in `MpMatchTest.gd` (scene loaded before connecting, ENet
+      timeouts relaxed, fps capped, run timed from the first confirmed tick).
+- [ ] **Match start blocks the network for the length of the scene load** in the real
+      game too (`Main._load_screen` loads `TacticalView` on the main thread after the fade). Only
+      matters if a player's load takes over ~5 s (ENet's timeout); not seen outside the
+      loaded test machine. Options: threaded load in the lobby, or a longer ENet timeout.

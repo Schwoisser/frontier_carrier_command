@@ -10,7 +10,7 @@ extends "res://tests/TestBase.gd"
 
 # Data scripts hold names and labels the HUD draws. Autoloads are left out:
 # their non-ASCII is console print() decoration, not drawn text.
-const SCAN_DIRS := ["res://scripts/ui", "res://scripts/render", "res://scripts/data",
+const SCAN_DIRS := ["res://scripts/ui", "res://scripts/ui/tactical", "res://scripts/render", "res://scripts/data",
 	"res://scripts/data/factions"]
 
 

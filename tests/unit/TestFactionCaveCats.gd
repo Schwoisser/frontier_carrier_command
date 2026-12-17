@@ -425,7 +425,7 @@ func _test_spawned_fleet() -> void:
 	var npc_cv = v._new_enemy("carrier", fighter.position + Vector2(0.0, -900.0), _rng())
 	eq("an NPC Den Ship has no PD curtain", int(npc_cv.pd_bubble_charges), 0)
 	# The flights an NPC Den Ship launches are Cave Cats craft with the same traits.
-	var npc_wing = v._new_enemy_wing("FIGHTER", npc_cv, 0, _rng())
+	var npc_wing = v._spawner._new_enemy_wing("FIGHTER", npc_cv, 0, _rng())
 	eq("an NPC flight is a Cave Cats flight", int(npc_wing.faction), CAT)
 	approx("…with thin hulls", npc_wing.hull_damage_mul, 1.25)
 	for w: Dictionary in npc_wing.weapons:
@@ -550,7 +550,7 @@ func _test_pounce() -> void:
 	v._engage_target(maul, foe, DT)
 	ok("the sim starts a pounce when a craft engages (even on a bombing run)",
 		maul.fstate.has(CaveCats.K_POUNCE))
-	var fed_wing = v._new_enemy_wing("FIGHTER", foe, 0, _rng())
+	var fed_wing = v._spawner._new_enemy_wing("FIGHTER", foe, 0, _rng())
 	var cat_scout = _craft(v, "SCOUT")
 	fed_wing.position = cat_scout.position + Vector2(650.0, 0.0)
 	v._engage_target(fed_wing, cat_scout, DT)
@@ -795,7 +795,7 @@ func _test_rockets() -> void:
 	v._projectiles.clear()
 
 	# Rockets only go for capitals, like the torpedoes they replace.
-	var fed_wing = v._new_enemy_wing("FIGHTER", foe, 0, _rng())
+	var fed_wing = v._spawner._new_enemy_wing("FIGHTER", foe, 0, _rng())
 	fed_wing.position = at + Vector2(200.0, 0.0)
 	fed_wing.docked = false
 	foe.position = at + Vector2(0.0, 5000.0)

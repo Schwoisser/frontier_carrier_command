@@ -108,6 +108,7 @@ func _test_empty_marker_completes_silent_tick() -> void:
 	eq("silent tick completes via markers — advanced", advanced, 1)
 	eq("silent tick applies zero commands", view.applied.size(), 0)
 	eq("silent tick still steps the sim", view.steps, 1)
+	e.free()
 
 
 # ---------------------------------------------------------------------------

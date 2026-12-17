@@ -29,6 +29,7 @@ func run() -> void:
 	_test_apply_mission_kills_decrements()
 	_test_apply_mission_kills_floors_at_zero()
 	_test_apply_mission_kills_recomputes_strength()
+	_test_apply_mission_kills_out_of_range_is_noop()
 	_test_hq_loss_signal_emits_on_flip()
 
 
@@ -428,6 +429,20 @@ func _test_apply_mission_kills_recomputes_strength() -> void:
 	w.apply_mission_kills(0, {"frigates": 2, "destroyers": 1})
 	# After: 2*1 + 1*2 + 1*4 = 8.0
 	approx("strength after recomputed", s.enemy_strength, 8.0)
+	w.free()
+
+
+func _test_apply_mission_kills_out_of_range_is_noop() -> void:
+	var w: Node = _new_war()
+	var s := _new_sector(3, SectorData.SectorControl.ENEMY)
+	s.enemy_fleet = {"frigates": 4, "destroyers": 2, "cruisers": 1, "support_carriers": 0, "carriers": 0}
+	s.recompute_strength()
+	w.sectors = [s]
+	w.apply_mission_kills(99, {"frigates": 1, "destroyers": 1})
+	w.apply_mission_kills(-1, {"frigates": 1})
+	eq("out-of-range kills leave frigates",   int(s.enemy_fleet["frigates"]),   4)
+	eq("out-of-range kills leave destroyers", int(s.enemy_fleet["destroyers"]), 2)
+	approx("out-of-range kills leave strength", s.enemy_strength, 12.0)
 	w.free()
 
 
